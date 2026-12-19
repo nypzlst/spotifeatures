@@ -984,15 +984,42 @@
             if (cinemaEl.getAttribute("data-sf-cinema-lyrics") !== "true") {
                 cinemaEl.setAttribute("data-sf-cinema-lyrics", "true");
             }
+
+            // Гарантируем, что преобладающий цвет текущей обложки уже извлечён (даже для трека, загруженного при старте)
+            const { coverUrl } = extractTrackVisualData();
+            if (coverUrl && coverUrl !== lastAnalyzedCoverSrc) {
+                syncTrackArtworkToCss();
+            }
+
+            // Делаем прозрачными все структурные обёртки и фоновые полосы-соседи внутри Cinema Mode (вкл. верхнюю полосу)
+            const skipNode = (el) =>
+                !el ||
+                el.classList.contains("sf-lyrics-hud") ||
+                el.closest(".sf-lyrics-hud") ||
+                el.classList.contains("ROfvcnNlxs6JfVH_rwuP") ||
+                el.closest(".ROfvcnNlxs6JfVH_rwuP") ||
+                el.tagName === "BUTTON" ||
+                el.getAttribute("role") === "button" ||
+                el.getAttribute("role") === "menu";
+
+            const walkShallow = (parent, depth) => {
+                if (!parent || depth > 4) return;
+                for (const child of parent.children) {
+                    if (skipNode(child)) continue;
+                    const tag = child.tagName;
+                    if (tag === "DIV" || tag === "SECTION" || tag === "MAIN" || tag === "HEADER") {
+                        child.classList.add("sf-cinema-transparent");
+                    }
+                    walkShallow(child, depth + 1);
+                }
+            };
+            walkShallow(cinemaEl, 0);
+
             if (firstLine?.parentElement) {
                 firstLine.parentElement.classList.add("sf-lyrics-lines-wrap");
-                // Делаем прозрачными предков текста внутри Cinema Mode без дорогих CSS-селекторов
                 let p = firstLine.parentElement;
                 while (p && p !== cinemaEl) {
-                    if (
-                        !p.classList.contains("ROfvcnNlxs6JfVH_rwuP") &&
-                        p.getAttribute("role") !== "button"
-                    ) {
+                    if (!skipNode(p)) {
                         p.classList.add("sf-cinema-transparent");
                     }
                     p = p.parentElement;
