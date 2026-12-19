@@ -195,20 +195,25 @@
 .ge-card .ge-play{position:absolute;right:18px;top:calc(100% - 92px);width:40px;height:40px;border-radius:50%;border:0;background:#1ed760;color:#000;font-size:16px;cursor:pointer;opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s;}
 .ge-card:hover .ge-play{opacity:1;transform:none;}
 .ge-msg{color:var(--spice-subtext,#b3b3b3);font-size:14px;padding:12px 0;}
-#${MAP_ID}{position:fixed;inset:0;z-index:9999;background:rgba(10,10,14,.96);display:flex;flex-direction:column;}
-#${MAP_ID} .ge-map-top{display:flex;align-items:center;gap:10px;padding:14px 20px;}
+#${MAP_ID}{position:fixed;inset:0;z-index:9999;background:rgb(12,12,16);display:flex;flex-direction:column;}
+#${MAP_ID} .ge-map-top{display:flex;align-items:center;gap:10px;padding:14px 160px 14px 20px;}
 #${MAP_ID} .ge-map-top h2{margin:0;font-size:22px;color:#fff;flex:0 0 auto;}
 #${MAP_ID} input{flex:1;max-width:320px;background:rgba(255,255,255,.08);border:0;border-radius:999px;padding:8px 14px;color:#fff;font-size:14px;outline:none;}
 #${MAP_ID} .ge-map-body{flex:1;display:flex;min-height:0;}
-#${MAP_ID} .ge-canvas{flex:1;position:relative;overflow:hidden;}
+#${MAP_ID} .ge-canvas{flex:1;position:relative;overflow:hidden;cursor:grab;}
+#${MAP_ID} .ge-canvas.ge-drag{cursor:grabbing;}
+#${MAP_ID} .ge-layer{position:absolute;inset:0;transform-origin:0 0;will-change:transform;}
+#${MAP_ID} .ge-hint{position:absolute;left:12px;bottom:10px;font-size:11px;color:#555;pointer-events:none;}
 #${MAP_ID} .ge-dot{position:absolute;transform:translate(-50%,-50%);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;padding:2px 6px;border-radius:6px;transition:transform .12s,background .12s;user-select:none;}
 #${MAP_ID} .ge-dot:hover,#${MAP_ID} .ge-dot.ge-active{transform:translate(-50%,-50%) scale(1.25);background:rgba(255,255,255,.12);z-index:2;}
 #${MAP_ID} .ge-dot.ge-dim{opacity:.15;}
 #${MAP_ID} .ge-famlabel{position:absolute;transform:translate(-50%,-50%);font-size:20px;font-weight:800;opacity:.13;pointer-events:none;white-space:nowrap;}
 #${MAP_ID} .ge-axis{position:absolute;font-size:11px;color:#666;}
-#${MAP_ID} .ge-side{width:340px;border-left:1px solid rgba(255,255,255,.08);padding:16px;overflow-y:auto;}
+#${MAP_ID} .ge-side{width:clamp(200px,24vw,360px);flex:0 0 auto;border-left:1px solid rgba(255,255,255,.08);padding:16px;overflow-y:auto;overflow-x:hidden;}
 #${MAP_ID} .ge-side h3{margin:0 0 4px;color:#fff;font-size:20px;}
-#${MAP_ID} .ge-side .ge-list{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;}
+#${MAP_ID} .ge-side .ge-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-top:12px;}
+#${MAP_ID} .ge-side .ge-card{min-width:0;}
+#${MAP_ID} .ge-side .ge-play{top:auto;bottom:56px;}
 `;
     document.head.appendChild(style);
 
@@ -362,12 +367,15 @@
     // Карта жанров (полноэкранный оверлей)
     // ------------------------------------------------------------------
     let escHandler = null;
+    let mapCleanup = null;
 
     function closeMap() {
         const m = document.getElementById(MAP_ID);
         if (m) m.remove();
         if (escHandler) document.removeEventListener("keydown", escHandler);
         escHandler = null;
+        if (mapCleanup) mapCleanup();
+        mapCleanup = null;
     }
 
     function openMap(focusGenre) {
@@ -386,6 +394,9 @@
 
         const body = el("div", "ge-map-body");
         const canvas = el("div", "ge-canvas");
+        const layer = el("div", "ge-layer");
+        canvas.appendChild(layer);
+        canvas.appendChild(el("div", "ge-hint", "колесо — зум · перетаскивание — сдвиг · двойной клик — сброс"));
         const side = el("div", "ge-side");
         body.append(canvas, side);
         root.append(top, body);
@@ -412,13 +423,99 @@
         const dots = new Map();
         for (const g of GENRES) {
             const d = el("div", "ge-dot", g.name);
-            d.style.left = g.x * 100 + "%";
-            d.style.top = g.y * 100 + "%";
             d.style.color = g.family.color;
-            d.addEventListener("click", () => select(g));
-            canvas.appendChild(d);
+            d.addEventListener("click", () => {
+                if (!dragMoved) select(g);
+            });
+            layer.appendChild(d);
             dots.set(g.name, d);
         }
+        canvas.querySelectorAll(".ge-famlabel").forEach((l) => layer.appendChild(l));
+
+        // Раскладка без наложений: метки в пикселях, пересекающиеся расталкиваем
+        function layoutDots() {
+            const W = canvas.clientWidth || 1000;
+            const H = canvas.clientHeight || 700;
+            const nodes = GENRES.map((g) => {
+                const d = dots.get(g.name);
+                return { d, x: g.x * W, y: g.y * H, w: d.offsetWidth + 6, h: d.offsetHeight + 4 };
+            });
+            for (let it = 0; it < 80; it++) {
+                let moved = false;
+                for (let i = 0; i < nodes.length; i++) {
+                    for (let j = i + 1; j < nodes.length; j++) {
+                        const a = nodes[i], b = nodes[j];
+                        const ox = (a.w + b.w) / 2 - Math.abs(a.x - b.x);
+                        const oy = (a.h + b.h) / 2 - Math.abs(a.y - b.y);
+                        if (ox <= 0 || oy <= 0) continue;
+                        moved = true;
+                        if (oy < ox) {
+                            const s = (a.y <= b.y ? -1 : 1) * (oy / 2 + 0.5);
+                            a.y += s; b.y -= s;
+                        } else {
+                            const s = (a.x <= b.x ? -1 : 1) * (ox / 2 + 0.5);
+                            a.x += s; b.x -= s;
+                        }
+                    }
+                }
+                for (const n of nodes) {
+                    n.x = Math.min(W - n.w / 2, Math.max(n.w / 2, n.x));
+                    n.y = Math.min(H - n.h / 2, Math.max(n.h / 2, n.y));
+                }
+                if (!moved) break;
+            }
+            for (const n of nodes) {
+                n.d.style.left = n.x + "px";
+                n.d.style.top = n.y + "px";
+            }
+        }
+
+        // Зум колесом и сдвиг перетаскиванием
+        let scale = 1, tx = 0, ty = 0, dragging = false, dragMoved = false, sx = 0, sy = 0;
+        function applyView() {
+            layer.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+        }
+        canvas.addEventListener("wheel", (e) => {
+            e.preventDefault();
+            const r = canvas.getBoundingClientRect();
+            const mx = e.clientX - r.left, my = e.clientY - r.top;
+            const next = Math.min(5, Math.max(0.6, scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+            tx = mx - ((mx - tx) * next) / scale;
+            ty = my - ((my - ty) * next) / scale;
+            scale = next;
+            applyView();
+        }, { passive: false });
+        canvas.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
+            dragging = true; dragMoved = false;
+            sx = e.clientX - tx; sy = e.clientY - ty;
+        });
+        const onMove = (e) => {
+            if (!dragging) return;
+            const nx = e.clientX - sx, ny = e.clientY - sy;
+            if (Math.abs(nx - tx) + Math.abs(ny - ty) > 2) {
+                dragMoved = true;
+                canvas.classList.add("ge-drag");
+            }
+            tx = nx; ty = ny;
+            applyView();
+        };
+        const onUp = () => {
+            dragging = false;
+            canvas.classList.remove("ge-drag");
+            setTimeout(() => (dragMoved = false), 0);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+        canvas.addEventListener("dblclick", () => {
+            scale = 1; tx = 0; ty = 0;
+            applyView();
+        });
+        mapCleanup = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+        };
+
 
         function select(g) {
             dots.forEach((d) => d.classList.remove("ge-active"));
@@ -464,6 +561,7 @@
         document.addEventListener("keydown", escHandler);
 
         document.body.appendChild(root);
+        layoutDots();
         select(findGenre(focusGenre) || randomGenre());
         search.focus();
     }

@@ -490,6 +490,15 @@
                 opacity: 0.28 !important;
             }
 
+            /* Липкая полоска фильтров на главной («Все / Музыка / Подкасты») — прозрачная */
+            html[data-sf-theme-active="true"] .main-home-filterChipsSection,
+            html[data-sf-theme-active="true"] .main-home-filterChipsSection > div,
+            html[data-sf-theme-active="true"] .main-home-filterChipsContainer {
+                background: transparent !important;
+                background-color: transparent !important;
+                box-shadow: none !important;
+            }
+
             html[data-sf-theme-active="true"] .main-view-container__scroll-node-child,
             html[data-sf-theme-active="true"] section[data-testid="playlist-page"],
             html[data-sf-theme-active="true"] .contentSpacing {

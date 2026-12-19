@@ -1,0 +1,63 @@
+#!/bin/sh
+# Pre-commit проверки SpotiFeatures. Включение: git config core.hooksPath .githooks
+# Пропустить разово (не рекомендуется): git commit --no-verify
+
+fail=0
+err() { echo "  ✗ $1"; fail=1; }
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
+
+echo "pre-commit: проверка..."
+
+# 1. Бинарники, логи, локальные конфиги и бэкапы не должны попадать в репо
+for f in $staged; do
+  case "$f" in
+    *.exe|*.dll|*.log|config.ini|*/config.ini|backup-*/*) err "запрещённый файл: $f" ;;
+  esac
+done
+
+# 2. Конфликт-маркеры и секреты
+for f in $staged; do
+  [ -f "$f" ] || continue
+  case "$f" in .githooks/*) continue ;; esac
+  if grep -nE '^(<<<<<<<|>>>>>>>)( |$)' "$f" >/dev/null; then err "маркеры конфликта: $f"; fi
+  if grep -nEi '(BQ[A-Za-z0-9_-]{60,}|client_secret|refresh_token\s*[:=]|sp_dc\s*[:=]|Bearer [A-Za-z0-9._-]{20,})' "$f" >/dev/null; then
+    err "похоже на токен/секрет: $f"
+  fi
+done
+
+# 3. Регрессия безопасности трей-агента: CORS-звёздочка
+if echo "$staged" | grep -q 'tray-helper/.*\.cs$'; then
+  if git show :tray-helper/SpotifyQuickAddTray.cs | grep -q 'Access-Control-Allow-Origin: \*'; then
+    err "в SpotifyQuickAddTray.cs вернулся Access-Control-Allow-Origin: *"
+  fi
+  if ! git show :tray-helper/SpotifyQuickAddTray.cs | grep -q 'IsAllowedOrigin(origin)'; then
+    err "в SpotifyQuickAddTray.cs пропала проверка Origin"
+  fi
+
+  # 4. C# должен компилироваться
+  csc="/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+  [ -x "$csc" ] || csc="/c/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe"
+  if [ -x "$csc" ]; then
+    tmp="${TMPDIR:-/tmp}/sqa-precommit.exe"
+    if ! "$csc" /nologo /codepage:65001 /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$(cygpath -w "$tmp" 2>/dev/null || echo "$tmp")" tray-helper/SpotifyQuickAddTray.cs >/tmp/sqa-csc.txt 2>&1; then
+      err "SpotifyQuickAddTray.cs не компилируется:"; grep -i 'error' /tmp/sqa-csc.txt | head -5
+    fi
+    rm -f "$tmp"
+  fi
+fi
+
+# 5. JS: синтаксис (если установлен Node) и шапка расширения
+for f in $(echo "$staged" | grep '^extension/.*\.js$'); do
+  head -1 "$f" | grep -q '^// NAME:' || err "$f: нет шапки '// NAME:'"
+  if grep -nE '\beval\(|new Function\(' "$f" >/dev/null; then err "$f: eval/new Function запрещены"; fi
+  if command -v node >/dev/null 2>&1; then node --check "$f" 2>/dev/null || err "$f: синтаксическая ошибка"; fi
+done
+
+if [ $fail -ne 0 ]; then
+  echo "pre-commit: коммит остановлен."
+  exit 1
+fi
+echo "pre-commit: ок"
+exit 0
