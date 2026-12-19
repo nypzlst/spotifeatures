@@ -30,9 +30,9 @@
     const LIKED_SONGS_URI = "spotify:collection:tracks";
     const DEFAULT_PORT = 29741;
 
-    // SVG-иконка молнии с плюсом (viewBox 0 0 16 16)
+    // SVG-иконка молнии с плюсом (явно белая 16x16, чтобы отлично читалась на любой теме)
     const ICON_BOLT_PLUS =
-        '<path d="M8.6 1L2.2 8.5h4.3L5.5 15l6.5-7.5H7.8L8.6 1zm3.9 8.5v2h-2V13h2v2H14v-2h2v-1.5h-2v-2h-1.5z"/>';
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="#ffffff"><path fill="#ffffff" d="M8.6 1L2.2 8.5h4.3L5.5 15l6.5-7.5H7.8L8.6 1zm3.9 8.5v2h-2V13h2v2H14v-2h2v-1.5h-2v-2h-1.5z"/></svg>';
 
     // Кэш недавно добавленных треков (защита от двойного нажатия в замесе)
     const recentSessionAdds = new Map(); // playlistUri -> Set<trackUri>
@@ -428,6 +428,15 @@
         if (!el) {
             setTimeout(bindPlaybarContextMenu, 500);
             return;
+        }
+        el.style.color = "#ffffff";
+        const svg = el.querySelector("svg");
+        if (svg) {
+            svg.style.width = "16px";
+            svg.style.height = "16px";
+            svg.style.fill = "#ffffff";
+            svg.style.color = "#ffffff";
+            svg.style.display = "block";
         }
         el.addEventListener("contextmenu", (e) => {
             e.preventDefault();
