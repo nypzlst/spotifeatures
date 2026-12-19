@@ -17,9 +17,10 @@
     }
 
     const STORAGE_GENRE = "ge:currentGenre_v1";
-    const STORAGE_HIDDEN = "ge:rowHidden_v1";
+    const STORAGE_ROW_ENABLED = "ge:rowEnabled_v2"; // "1" = показывать строку на главной, по умолчанию выключена (открывается кнопкой в шапке)
     const ROW_ID = "ge-genre-row";
     const MAP_ID = "ge-genre-map";
+    const ICON_MAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1.4a5.6 5.6 0 1 1 0 11.2A5.6 5.6 0 0 1 8 2.4zm3.2 2.4-4.3 1.9-1.9 4.3 4.3-1.9 1.9-4.3zM8 7.2a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6z"/></svg>`;
     const FALLBACK_SEARCH_PLAYLISTS_HASH =
         "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58";
 
@@ -312,7 +313,7 @@
         const hide = el("button", "ge-btn", "✕");
         hide.title = "Скрыть строку (вернуть — в меню профиля)";
         hide.addEventListener("click", () => {
-            Spicetify.LocalStorage.set(STORAGE_HIDDEN, "1");
+            Spicetify.LocalStorage.set(STORAGE_ROW_ENABLED, "0");
             row.remove();
         });
         head.append(dice, map, hide);
@@ -327,7 +328,6 @@
             document.querySelector('[data-testid="home-page"] section') ||
             document.querySelector('[data-testid="home-page"]') ||
             document.querySelector(".main-home-content") ||
-            document.querySelector(".main-view-container__scroll-node-child main") ||
             null
         );
     }
@@ -337,24 +337,45 @@
         return p === "/" || p === "/home" || p.startsWith("/home");
     }
 
+    function isRowEnabled() {
+        return Spicetify.LocalStorage.get(STORAGE_ROW_ENABLED) === "1";
+    }
+
+    function removeRowIfPresent() {
+        document.getElementById(ROW_ID)?.remove();
+    }
+
     function ensureRow() {
-        if (Spicetify.LocalStorage.get(STORAGE_HIDDEN) === "1") return;
-        if (!isHome()) return;
-        if (document.getElementById(ROW_ID)) return;
+        if (!isRowEnabled() || !isHome()) {
+            removeRowIfPresent();
+            return;
+        }
+        const existing = document.getElementById(ROW_ID);
         const home = findHomeContainer();
-        if (!home) return;
+        if (!home) {
+            if (existing) existing.remove();
+            return;
+        }
+        if (existing) {
+            if (!home.contains(existing)) existing.remove();
+            else return;
+        }
         const row = el("div");
         row.id = ROW_ID;
-        // Вставляем после первого блока главной (шапка с фильтрами), иначе в начало
+        // Вставляем строго внутрь контейнера главной страницы
         const anchor = home.querySelector(":scope > section, :scope > div");
         if (anchor && anchor.nextSibling) home.insertBefore(row, anchor.nextSibling);
         else home.prepend(row);
         renderRow(row);
     }
 
-    // Лёгкое наблюдение: проверка максимум раз в 700 мс, только на главной
+    // Лёгкое наблюдение: проверка максимум раз в 700 мс, и мгновенная очистка при уходе с главной
     let pending = false;
     function scheduleEnsure() {
+        if (!isRowEnabled() || !isHome()) {
+            removeRowIfPresent();
+            return;
+        }
         if (pending) return;
         pending = true;
         setTimeout(() => {
@@ -364,9 +385,12 @@
     }
     const mainRoot = document.querySelector(".Root__main-view") || document.body;
     new MutationObserver(() => {
-        if (isHome() && !document.getElementById(ROW_ID)) scheduleEnsure();
+        if (isRowEnabled() && isHome() && !document.getElementById(ROW_ID)) scheduleEnsure();
     }).observe(mainRoot, { childList: true, subtree: true });
-    Spicetify.Platform.History.listen(scheduleEnsure);
+    Spicetify.Platform.History.listen(() => {
+        if (!isHome()) removeRowIfPresent();
+        else scheduleEnsure();
+    });
     scheduleEnsure();
 
     // ------------------------------------------------------------------
@@ -534,9 +558,10 @@
             actions.style.cssText = "display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;";
             const pin = el("button", "ge-btn", "📌 На главную");
             pin.addEventListener("click", () => {
-                Spicetify.LocalStorage.set(STORAGE_HIDDEN, "0");
+                Spicetify.LocalStorage.set(STORAGE_ROW_ENABLED, "1");
                 setCurrentGenre(g);
-                Spicetify.showNotification?.(`«${g.name}» теперь на главной`);
+                scheduleEnsure();
+                Spicetify.showNotification?.(`«${g.name}» закреплён на главной`);
             });
             const srch = el("button", "ge-btn", "🔎 Поиск Spotify");
             srch.addEventListener("click", () => {
@@ -572,12 +597,31 @@
         search.focus();
     }
 
-    // Пункт в меню профиля: открыть карту и вернуть скрытую строку
+    // Отдельная кнопка в верхней панели Spotify (как отдельная вкладка — не перекрывает вёрстку)
+    try {
+        if (Spicetify.Topbar?.Button) {
+            new Spicetify.Topbar.Button(
+                "🗺 Карта жанров и нишевые жанры",
+                ICON_MAP_SVG,
+                () => openMap(getCurrentGenre().name),
+                false
+            );
+        }
+    } catch (_) {}
+
+    // Пункт в меню профиля: открыть карту и при желании включить строку на главной
     try {
         new Spicetify.Menu.Item("🗺 Карта жанров", false, () => openMap()).register();
-        new Spicetify.Menu.Item("🎲 Показать строку нишевых жанров", false, () => {
-            Spicetify.LocalStorage.set(STORAGE_HIDDEN, "0");
-            scheduleEnsure();
+        new Spicetify.Menu.Item("🎲 Вкл/выкл строку жанров на главной", false, () => {
+            const next = isRowEnabled() ? "0" : "1";
+            Spicetify.LocalStorage.set(STORAGE_ROW_ENABLED, next);
+            if (next === "1") {
+                scheduleEnsure();
+                Spicetify.showNotification?.("Строка нишевых жанров включена на главной");
+            } else {
+                removeRowIfPresent();
+                Spicetify.showNotification?.("Строка нишевых жанров скрыта");
+            }
         }).register();
     } catch (_) {}
 

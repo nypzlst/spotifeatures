@@ -25,7 +25,7 @@
         "sqa:preventDuplicates",
         "sqa:bridgePort",
         "ge:currentGenre_v1",
-        "ge:rowHidden_v1",
+        "ge:rowEnabled_v2",
     ];
 
     function injectStyles() {
@@ -247,27 +247,27 @@
         const genreLabel = el("div", "sf-sc-label");
         genreLabel.append(
             el("b", null, "Нишевые жанры на главной"),
-            el("span", null, "Случайный редкий жанр и быстрые плейлисты")
+            el("span", null, "По умолчанию выключено — открывается кнопкой компаса в шапке")
         );
-        const isGenreHidden = Spicetify.LocalStorage.get("ge:rowHidden_v1") === "1";
+        const isGenreEnabled = Spicetify.LocalStorage.get("ge:rowEnabled_v2") === "1";
         const genreToggle = el(
             "button",
-            "sf-sc-btn" + (!isGenreHidden ? " active" : ""),
-            !isGenreHidden ? "Включено" : "Скрыто"
+            "sf-sc-btn" + (isGenreEnabled ? " active" : ""),
+            isGenreEnabled ? "Включено" : "Скрыто"
         );
         genreToggle.type = "button";
         genreToggle.addEventListener("click", () => {
-            const hiddenNow = Spicetify.LocalStorage.get("ge:rowHidden_v1") === "1";
-            const nextHidden = !hiddenNow;
-            Spicetify.LocalStorage.set("ge:rowHidden_v1", nextHidden ? "1" : "0");
-            genreToggle.classList.toggle("active", !nextHidden);
-            genreToggle.textContent = !nextHidden ? "Включено" : "Скрыто";
-            if (nextHidden) {
+            const enabledNow = Spicetify.LocalStorage.get("ge:rowEnabled_v2") === "1";
+            const nextEnabled = !enabledNow;
+            Spicetify.LocalStorage.set("ge:rowEnabled_v2", nextEnabled ? "1" : "0");
+            genreToggle.classList.toggle("active", nextEnabled);
+            genreToggle.textContent = nextEnabled ? "Включено" : "Скрыто";
+            if (!nextEnabled) {
                 document.getElementById("ge-genre-row")?.remove();
             }
-            statusEl.textContent = nextHidden
-                ? "Строка жанров скрыта"
-                : "Строка жанров включена (появится на главной)";
+            statusEl.textContent = nextEnabled
+                ? "Строка жанров включена (появится на главной)"
+                : "Строка жанров скрыта";
         });
         genreRow.append(genreLabel, genreToggle);
         cardUi.appendChild(genreRow);
