@@ -220,46 +220,87 @@
     function extractDominantColors(ctx, sz) {
         try {
             const data = ctx.getImageData(0, 0, sz, sz).data;
-            // Группируем пиксели в 24 цветовых корзины по оттенку (hue) + одна для нейтральных
-            const buckets = Array.from({ length: 25 }, () => ({ r: 0, g: 0, b: 0, w: 0 }));
+            // 24 корзины по оттенку (hue) для цветных пикселей
+            const hueBuckets = Array.from({ length: 24 }, () => ({ r: 0, g: 0, b: 0, w: 0 }));
+            let totalLum = 0;
+            let pixelCount = 0;
+            let totalColorWeight = 0;
 
             for (let i = 0; i < data.length; i += 4) {
+                const a = data[i + 3];
+                if (a < 128) continue;
                 const r = data[i], g = data[i + 1], b = data[i + 2];
                 const [h, s, l] = rgbToHsl(r, g, b);
-                if (l < 0.06 || l > 0.94) continue;
-                const isNeutral = s < 0.14;
-                const bi = isNeutral ? 24 : Math.min(23, Math.floor(h * 24));
-                // Отдаём приоритет насыщенным и не слишком тёмным пикселям
-                const weight = isNeutral ? 0.35 : (0.5 + s * 2.4) * (1 - Math.abs(l - 0.5) * 0.9);
-                buckets[bi].r += r * weight;
-                buckets[bi].g += g * weight;
-                buckets[bi].b += b * weight;
-                buckets[bi].w += weight;
+                totalLum += l;
+                pixelCount++;
+
+                // Игнорируем совсем выжженный белый и абсолютный чёрный при поиске оттенка
+                if (l < 0.045 || l > 0.965) continue;
+                if (s < 0.12) continue;
+
+                const bi = Math.min(23, Math.floor(h * 24));
+                // Сильный приоритет насыщенным цветам (даже если их 5% на ч/б обложке, как красный логотип bôa!)
+                const lumFactor = 1 - Math.min(0.75, Math.abs(l - 0.5) * 1.3);
+                const weight = (0.4 + s * s * 3.8) * lumFactor;
+                hueBuckets[bi].r += r * weight;
+                hueBuckets[bi].g += g * weight;
+                hueBuckets[bi].b += b * weight;
+                hueBuckets[bi].w += weight;
+                totalColorWeight += weight;
             }
 
-            const ranked = buckets
+            const avgLum = pixelCount > 0 ? totalLum / pixelCount : 0.3;
+            const ranked = hueBuckets
                 .map((bk, idx) => ({ ...bk, idx }))
                 .filter((bk) => bk.w > 0)
                 .sort((a, b) => b.w - a.w);
 
-            if (!ranked.length) return null;
+            // Случай 1: Чисто чёрно-белая / белая / серая обложка (как VOGUE — почти нет цветных пикселей)
+            const minColorThreshold = Math.max(4, pixelCount * 0.012);
+            if (!ranked.length || totalColorWeight < minColorThreshold) {
+                // Не слишком белый для белых обложек и не слишком чёрный для чёрных!
+                // Светлая обложка -> мягкий стальной графит (L=26%), тёмная -> глубокий бархатный слейт (L=21%)
+                const monoHue = avgLum > 0.55 ? 0.61 : 0.64; // благородный холодный оттенок ~220-230°
+                const monoSat = 0.14;
+                const monoLum = avgLum > 0.65 ? 0.27 : avgLum < 0.22 ? 0.21 : 0.24;
+                const domRgb = hslToRgb(monoHue, monoSat, monoLum);
+                const domDarkRgb = hslToRgb(monoHue, monoSat + 0.04, monoLum - 0.08);
+                const secRgb = hslToRgb(monoHue - 0.04, monoSat + 0.06, monoLum + 0.06);
+                return {
+                    dom: domRgb.join(", "),
+                    domDark: domDarkRgb.join(", "),
+                    sec: secRgb.join(", "),
+                };
+            }
 
+            // Случай 2: На обложке есть выраженный цвет (или яркий цветовой акцент)
             const top = ranked[0];
             const [th, ts, tl] = rgbToHsl(top.r / top.w, top.g / top.w, top.b / top.w);
-            // Нормализуем яркость и насыщенность для сочного, но читаемого фона Cinema Mode
-            const domSat = ts < 0.12 ? ts : Math.min(0.76, Math.max(0.42, ts * 1.1));
-            const domLum = Math.min(0.32, Math.max(0.18, tl * 0.65));
-            const domRgb = hslToRgb(th, domSat, domLum);
-            const domDarkRgb = hslToRgb(th, Math.min(0.7, domSat * 0.9), Math.max(0.08, domLum * 0.45));
 
-            // Вторичный цвет — отличающийся по оттенку (или сдвинутый на +30°, если обложка монохромная)
-            const second = ranked.find((bk) => bk.idx < 24 && Math.abs(bk.idx - top.idx) >= 3 && Math.abs(bk.idx - top.idx) <= 21);
+            // Жёсткий безопасный коридор яркости: [0.22 .. 0.30]
+            // -> Светлые обложки НЕ слепят и белый текст идеально читается;
+            // -> Тёмные обложки НЕ проваливаются в чёрный и сохраняют сочный оттенок!
+            const clampedLum = Math.min(0.30, Math.max(0.22, 0.23 + (tl - 0.35) * 0.16));
+            const clampedSat = Math.min(0.70, Math.max(0.36, ts * 0.95));
+            const darkLum = Math.max(0.13, clampedLum - 0.09);
+
+            const domRgb = hslToRgb(th, clampedSat, clampedLum);
+            const domDarkRgb = hslToRgb(th, Math.min(0.74, clampedSat * 1.04), darkLum);
+
+            // Вторичный оттенок из палитры обложки для мягкого объёма
+            const second = ranked.find(
+                (bk) => Math.abs(bk.idx - top.idx) >= 3 && Math.abs(bk.idx - top.idx) <= 21
+            );
             let secRgb;
-            if (second && second.w > top.w * 0.15) {
+            if (second && second.w > top.w * 0.14) {
                 const [sh, ss] = rgbToHsl(second.r / second.w, second.g / second.w, second.b / second.w);
-                secRgb = hslToRgb(sh, Math.min(0.78, Math.max(0.45, ss * 1.1)), Math.min(0.38, domLum + 0.08));
+                secRgb = hslToRgb(
+                    sh,
+                    Math.min(0.72, Math.max(0.38, ss * 0.95)),
+                    Math.min(0.35, clampedLum + 0.05)
+                );
             } else {
-                secRgb = hslToRgb(th + 0.08, Math.min(0.72, domSat), Math.min(0.36, domLum + 0.07));
+                secRgb = hslToRgb(th + 0.06, Math.min(0.68, clampedSat), Math.min(0.34, clampedLum + 0.05));
             }
 
             return {
@@ -384,13 +425,18 @@
                 color: #fff !important;
             }
 
-            /* Фон страницы /lyrics для треков без текста (преобладающий цвет обложки + живой слой) */
+            /* Фон страницы /lyrics (неподвижный цвет палитры обложки — двигается ТОЛЬКО текст!) */
             html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view {
+                container-type: inline-size;
+                container-name: sf-lyrics;
                 position: relative !important;
                 overflow: clip !important;
                 isolation: isolate !important;
-                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 24, 34, 52)) 0%, rgb(var(--sf-lyrics-dom-dark, 11, 14, 22)) 100%) !important;
+                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 38, 44, 58)) 0%, rgb(var(--sf-lyrics-dom-dark, 22, 26, 36)) 100%) !important;
                 border: none !important;
+            }
+            html[data-sf-on-lyrics-page="true"] .Root__main-view:hover .sf-lyrics-mode-btn {
+                opacity: 1;
             }
             html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view::before {
                 content: "";
@@ -399,7 +445,7 @@
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
-                opacity: 0.36;
+                opacity: 0.22;
                 pointer-events: none;
                 z-index: -2;
                 transform: translateZ(0) scale(1.26);
@@ -473,24 +519,38 @@
                 isolation: isolate !important;
             }
 
-            /* Живой фон в преобладающем цвете обложки трека (режимы cinema и ambient) — без рамок и окантовок! */
+            /* Полностью отключаем автоматический фон текста самого Spotify (.Ii0P5lvVrAzHgsutQTVz и --lyrics-color-background),
+               который ехал вместе со скроллом текста и создавал горизонтальный шов! */
+            html:not([data-sf-lyrics-mode="classic"]) .Ii0P5lvVrAzHgsutQTVz {
+                display: none !important;
+                background: transparent !important;
+                background-color: transparent !important;
+            }
+
+            html:not([data-sf-lyrics-mode="classic"]) .wYWhVPZoG93lR7ogMIug {
+                --lyrics-color-background: transparent !important;
+                --lyrics-color-active: #ffffff !important;
+                --lyrics-color-inactive: rgba(255, 255, 255, 0.48) !important;
+                --lyrics-color-passed: rgba(255, 255, 255, 0.28) !important;
+                --show-gradient-over-lyrics: none !important;
+                background: transparent !important;
+                background-color: transparent !important;
+            }
+
+            /* Неподвижный фон в цвете палитры обложки — двигается ТОЛЬКО текст! */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
-                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 24, 34, 52)) 0%, rgb(var(--sf-lyrics-dom-dark, 11, 14, 22)) 100%) !important;
+                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 38, 44, 58)) 0%, rgb(var(--sf-lyrics-dom-dark, 22, 26, 36)) 100%) !important;
                 --lyrics-color-background: transparent !important;
                 --background-base: transparent !important;
-                --cinema-container-radius: 0px !important;
                 border: none !important;
                 outline: none !important;
                 box-shadow: none !important;
-                border-radius: 0 !important;
             }
 
-            /* Убираем зазор/окантовку по краям Cinema Mode, чтобы фон заливал экран от края до края */
+            /* В обычном окне оставляем штатные границы сетки Spotify (чтобы справа не вылезал край на 8px) */
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
-                margin: calc(var(--panel-gap, 8px) * -1) !important;
-                width: calc(100% + var(--panel-gap, 8px) * 2) !important;
-                height: calc(100% + var(--panel-gap, 8px) * 2) !important;
+                border-radius: 8px !important;
             }
 
             /* В полноэкранном режиме (Fullscreen / скрытые контролы) заливаем ровно 100vw x 100vh без полос сверху и снизу */
@@ -501,15 +561,17 @@
                 width: 100vw !important;
                 height: 100vh !important;
                 margin: 0 !important;
+                border-radius: 0 !important;
             }
 
-            /* Убираем плоские цветные подложки и слой .u4PjicuGRiEreoWYhnTT (который давал горизонтальный разрыв при скролле!) */
+            /* Убираем все внутренние подложки внутри Cinema Mode и /lyrics — скроллится только сам текст поверх неподвижного фона */
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wtCMUhX_QmNKSCghbq4h,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .jGYHNMjn1dKKjOUSxUdN,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0 > div,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .uRpr5LrqAsucAgaGRb9W,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u42Yq3ZaAiFZXbkvIpwy,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wYWhVPZoG93lR7ogMIug,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-cinema-transparent,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] > div:not(.sf-lyrics-hud),
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
@@ -522,6 +584,7 @@
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u4PjicuGRiEreoWYhnTT,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .Ii0P5lvVrAzHgsutQTVz,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .Ke_cNZcH3Yvd2QEbgKJk::before {
                 display: none !important;
                 opacity: 0 !important;
@@ -533,7 +596,7 @@
                 pointer-events: none !important;
             }
 
-            /* Предразмытая в Canvas текстура поверх преобладающего цвета: плавное дыхание БЕЗ вращения */
+            /* Мягкая неподвижная текстура обложки поверх подобранного цвета палитры (слабая прозрачность 0.22, чтобы цвет палитры доминировал и не пересвечивал!) */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"]::before {
                 content: "";
@@ -542,7 +605,7 @@
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
-                opacity: 0.38;
+                opacity: 0.22;
                 pointer-events: none;
                 z-index: -2;
                 transform: translateZ(0) scale(1.26);
@@ -745,7 +808,8 @@
                     margin-left: clamp(275px, 31cqw, 415px) !important;
                     max-width: min(760px, 60cqw) !important;
                 }
-                html[data-sf-lyrics-mode="cinema"] .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-lyrics-lines-wrap {
+                html[data-sf-lyrics-mode="cinema"] .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-lyrics-lines-wrap,
+                html[data-sf-on-lyrics-page="true"][data-sf-lyrics-mode="cinema"] .Root__main-view .sf-lyrics-lines-wrap {
                     margin-left: 0 !important;
                     padding-left: clamp(290px, 32cqw, 430px) !important;
                     padding-right: clamp(24px, 4cqw, 64px) !important;
@@ -853,7 +917,7 @@
         document.documentElement.setAttribute("data-sf-on-lyrics-page", onLyrics ? "true" : "false");
         if (!onLyrics) {
             document.documentElement.removeAttribute("data-sf-empty-lyrics");
-            document.querySelectorAll(".sf-lyrics-empty-hud").forEach((n) => n.remove());
+            document.querySelectorAll(".Root__main-view > .sf-lyrics-hud").forEach((n) => n.remove());
         }
     }
 
@@ -1050,10 +1114,26 @@
         unlockLyricsButtons();
 
         if (isOnLyricsPage()) {
+            const mainView = document.querySelector(".Root__main-view");
+            if (mainView) {
+                const { coverUrl } = extractTrackVisualData();
+                if (coverUrl && coverUrl !== lastAnalyzedCoverSrc) {
+                    syncTrackArtworkToCss();
+                }
+                const firstLine = mainView.querySelector(".J4_kkGYm5hjbZlztykxr");
+                if (firstLine?.parentElement) {
+                    firstLine.parentElement.classList.add("sf-lyrics-lines-wrap");
+                    mainView.querySelector(":scope > .sf-lyrics-empty-hud")?.remove();
+                    document.documentElement.removeAttribute("data-sf-empty-lyrics");
+                    ensureHudInBackground(mainView);
+                } else {
+                    mainView.querySelector(":scope > .sf-lyrics-hud:not(.sf-lyrics-empty-hud)")?.remove();
+                    ensureEmptyLyricsHud();
+                }
+            }
             document
                 .querySelectorAll(".lyrics-lyrics-container > .lyrics-lyrics-background")
                 .forEach((bgEl) => ensureHudInBackground(bgEl));
-            ensureEmptyLyricsHud();
         }
 
         const cinemaEl = document.querySelector(".Root__cinema-view");
