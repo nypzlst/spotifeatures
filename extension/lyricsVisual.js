@@ -493,6 +493,16 @@
                 height: calc(100% + var(--panel-gap, 8px) * 2) !important;
             }
 
+            /* В полноэкранном режиме (Fullscreen / скрытые контролы) заливаем ровно 100vw x 100vh без полос сверху и снизу */
+            :fullscreen .Root__cinema-view[data-sf-cinema-lyrics="true"],
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view--controls-hidden[data-sf-cinema-lyrics="true"] {
+                position: fixed !important;
+                inset: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                margin: 0 !important;
+            }
+
             /* Убираем плоские цветные подложки внутри Cinema Mode (без тяжёлых :has() и :not(... *) селекторов!) */
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-cinema-transparent,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] > div:not(.sf-lyrics-hud),
