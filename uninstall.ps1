@@ -24,7 +24,8 @@ $allExtensionFiles = @(
     "focusDj.js",
     "themeStudio.js",
     "genreExplorer.js",
-    "volumeSaver.js"
+    "volumeSaver.js",
+    "uiTweaks.js"
 )
 
 if ($spicetifyExe) {
