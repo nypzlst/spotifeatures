@@ -1,0 +1,6 @@
+# Runtime config & logs
+config.ini
+*.log
+
+# Compiled binaries (install.ps1 builds SpotifyQuickAddTray.exe automatically via built-in .NET csc.exe)
+*.exe

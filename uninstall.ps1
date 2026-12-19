@@ -1,0 +1,27 @@
+﻿$ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+Write-Host "Удаление Spotify Quick Add..." -ForegroundColor Yellow
+
+Get-Process -Name "SpotifyQuickAddTray" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "SpotifyQuickAddTray" -Confirm:$false -ErrorAction SilentlyContinue
+
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+Remove-ItemProperty -Path $runKey -Name "SpotifyQuickAddTray" -ErrorAction SilentlyContinue
+
+$spicetifyExe = (Get-Command spicetify -ErrorAction SilentlyContinue).Source
+if (-not $spicetifyExe) {
+    $candidate = Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe"
+    if (Test-Path $candidate) { $spicetifyExe = $candidate }
+}
+
+if ($spicetifyExe) {
+    & $spicetifyExe config extensions quickAddPlaylist.js-
+    & $spicetifyExe apply
+}
+
+$userdataDir = Join-Path $env:APPDATA "spicetify"
+Remove-Item -Path (Join-Path $userdataDir "Extensions\quickAddPlaylist.js") -Force -ErrorAction SilentlyContinue
+Remove-Item -Path (Join-Path $userdataDir "QuickAddTray") -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host "✅ Spotify Quick Add полностью удалён." -ForegroundColor Green
