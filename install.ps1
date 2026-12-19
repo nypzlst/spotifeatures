@@ -10,6 +10,7 @@ Write-Host ""
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $extSource = Join-Path $scriptDir "extension\quickAddPlaylist.js"
+$searchExtSource = Join-Path $scriptDir "extension\searchDropdown.js"
 $trayExeSource = Join-Path $scriptDir "SpotifyQuickAddTray.exe"
 $trayCsSource = Join-Path $scriptDir "tray-helper\SpotifyQuickAddTray.cs"
 
@@ -90,10 +91,14 @@ New-Item -ItemType Directory -Force -Path $extensionsDir | Out-Null
 
 $extTarget = Join-Path $extensionsDir "quickAddPlaylist.js"
 Copy-Item -Path $extSource -Destination $extTarget -Force
-Write-Host "[2/4] Расширение скопировано в: $extTarget" -ForegroundColor Cyan
+if (Test-Path $searchExtSource) {
+    Copy-Item -Path $searchExtSource -Destination (Join-Path $extensionsDir "searchDropdown.js") -Force
+}
+Write-Host "[2/4] Расширения скопированы в: $extensionsDir" -ForegroundColor Cyan
 
-Write-Host "[3/4] Активация расширения в Spotify..." -ForegroundColor Cyan
+Write-Host "[3/4] Активация расширений в Spotify..." -ForegroundColor Cyan
 & $spicetifyExe config extensions quickAddPlaylist.js
+& $spicetifyExe config extensions searchDropdown.js
 
 $ErrorActionPreference = "Continue"
 & $spicetifyExe apply

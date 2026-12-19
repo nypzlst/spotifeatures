@@ -17,11 +17,13 @@ if (-not $spicetifyExe) {
 
 if ($spicetifyExe) {
     & $spicetifyExe config extensions quickAddPlaylist.js-
+    & $spicetifyExe config extensions searchDropdown.js-
     & $spicetifyExe apply
 }
 
 $userdataDir = Join-Path $env:APPDATA "spicetify"
 Remove-Item -Path (Join-Path $userdataDir "Extensions\quickAddPlaylist.js") -Force -ErrorAction SilentlyContinue
+Remove-Item -Path (Join-Path $userdataDir "Extensions\searchDropdown.js") -Force -ErrorAction SilentlyContinue
 Remove-Item -Path (Join-Path $userdataDir "QuickAddTray") -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "✅ Spotify Quick Add полностью удалён." -ForegroundColor Green
