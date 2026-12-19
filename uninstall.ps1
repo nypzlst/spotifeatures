@@ -21,7 +21,8 @@ $allExtensionFiles = @(
     "lyricsVisual.js",
     "smartSplitter.js",
     "smartDeduplicator.js",
-    "focusDj.js"
+    "focusDj.js",
+    "themeStudio.js"
 )
 
 if ($spicetifyExe) {
