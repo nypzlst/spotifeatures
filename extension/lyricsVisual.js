@@ -519,37 +519,14 @@
                 isolation: isolate !important;
             }
 
-            /* Полностью отключаем автоматический фон текста самого Spotify (.Ii0P5lvVrAzHgsutQTVz и --lyrics-color-background),
-               который ехал вместе со скроллом текста и создавал горизонтальный шов! */
-            html:not([data-sf-lyrics-mode="classic"]) .Ii0P5lvVrAzHgsutQTVz {
-                display: none !important;
-                background: transparent !important;
-                background-color: transparent !important;
-            }
-
-            html:not([data-sf-lyrics-mode="classic"]) .wYWhVPZoG93lR7ogMIug {
-                --lyrics-color-background: transparent !important;
-                --lyrics-color-active: #ffffff !important;
-                --lyrics-color-inactive: rgba(255, 255, 255, 0.48) !important;
-                --lyrics-color-passed: rgba(255, 255, 255, 0.28) !important;
-                --show-gradient-over-lyrics: none !important;
-                background: transparent !important;
-                background-color: transparent !important;
-            }
-
-            /* Неподвижный фон в цвете палитры обложки — двигается ТОЛЬКО текст! */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container,
+            /* В Cinema Mode льём ТОЧНО тем же цветом, который даёт сам Spotify (--sf-spotify-lyrics-bg),
+               без конкурирующих слоёв — благодаря этому верх и низ 100% единого цвета без швов! */
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
-                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 38, 44, 58)) 0%, rgb(var(--sf-lyrics-dom-dark, 22, 26, 36)) 100%) !important;
-                --lyrics-color-background: transparent !important;
-                --background-base: transparent !important;
+                background: var(--sf-spotify-lyrics-bg, #181818) !important;
+                background-color: var(--sf-spotify-lyrics-bg, #181818) !important;
                 border: none !important;
                 outline: none !important;
                 box-shadow: none !important;
-            }
-
-            /* В обычном окне оставляем штатные границы сетки Spotify (чтобы справа не вылезал край на 8px) */
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
                 border-radius: 8px !important;
             }
 
@@ -564,71 +541,45 @@
                 border-radius: 0 !important;
             }
 
-            /* Убираем все внутренние подложки внутри Cinema Mode и /lyrics — скроллится только сам текст поверх неподвижного фона */
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wtCMUhX_QmNKSCghbq4h,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .jGYHNMjn1dKKjOUSxUdN,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0 > div,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .uRpr5LrqAsucAgaGRb9W,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u42Yq3ZaAiFZXbkvIpwy,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wYWhVPZoG93lR7ogMIug,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-cinema-transparent,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] > div:not(.sf-lyrics-hud),
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
-                background: transparent !important;
-                background-color: transparent !important;
-                background-image: none !important;
+            /* Убираем только чёрный outline у контейнера скролла и верхнее затемнение при скролле, не ломая цвет Spotify */
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wtCMUhX_QmNKSCghbq4h {
                 outline: none !important;
-                --lyrics-color-background: transparent !important;
-                --cinema-mode-bg-image: none !important;
+                background: var(--sf-spotify-lyrics-bg, #181818) !important;
             }
 
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u4PjicuGRiEreoWYhnTT,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .Ii0P5lvVrAzHgsutQTVz,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .Ke_cNZcH3Yvd2QEbgKJk::before {
-                display: none !important;
                 opacity: 0 !important;
             }
 
+            /* На старой странице /lyrics (.lyrics-lyrics-container) оставляем мягкий живой фон */
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container {
+                background: var(--sf-spotify-lyrics-bg, #181818) !important;
+            }
+
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
+                background: transparent !important;
                 overflow: visible !important;
                 z-index: auto !important;
                 pointer-events: none !important;
             }
 
-            /* Мягкая неподвижная текстура обложки поверх подобранного цвета палитры (слабая прозрачность 0.22, чтобы цвет палитры доминировал и не пересвечивал!) */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"]::before {
+            /* В режиме "ambient" (если выбран вручную) можно включить мягкую текстуру обложки */
+            html[data-sf-lyrics-mode="ambient"] .lyrics-lyrics-background::before {
                 content: "";
                 position: absolute;
                 inset: -12%;
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
-                opacity: 0.22;
+                opacity: 0.28;
                 pointer-events: none;
                 z-index: -2;
                 transform: translateZ(0) scale(1.26);
                 animation: sfLyricsOrbA 36s ease-in-out infinite;
             }
 
-            html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before,
-            html[data-sf-window-hidden="true"] .Root__cinema-view[data-sf-cinema-lyrics="true"]::before {
+            html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before {
                 animation-play-state: paused !important;
-            }
-
-            /* Мягкий акцентный перелив вторичного цвета обложки + лёгкая виньетка для читаемости */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container::before,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"]::after {
-                content: "";
-                position: absolute;
-                inset: 0;
-                background:
-                    radial-gradient(circle at 22% 46%, rgba(var(--sf-lyrics-sec, 48, 68, 96), 0.36) 0%, transparent 56%),
-                    radial-gradient(circle at 78% 74%, rgba(var(--sf-lyrics-dom, 24, 34, 52), 0.32) 0%, transparent 60%),
-                    linear-gradient(180deg, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.08) 48%, rgba(0, 0, 0, 0.32) 100%);
-                pointer-events: none;
-                z-index: -1;
             }
 
             /* Плавное затухание текста у верхнего и нижнего краёв Cinema Mode */
@@ -1055,6 +1006,18 @@
         populateHudElement(hud);
     }
 
+    function syncSpotifyNativeLyricsColor(rootEl) {
+        if (!rootEl) return;
+        const lyricsBox = rootEl.querySelector(".wYWhVPZoG93lR7ogMIug") || rootEl;
+        const raw =
+            lyricsBox.style?.getPropertyValue("--lyrics-color-background") ||
+            getComputedStyle(lyricsBox).getPropertyValue("--lyrics-color-background");
+        const color = (raw || "").trim();
+        if (color && color !== "transparent" && color !== "rgba(0, 0, 0, 0)") {
+            document.documentElement.style.setProperty("--sf-spotify-lyrics-bg", color);
+        }
+    }
+
     function markCinemaLyricsState(cinemaEl) {
         const firstLine = cinemaEl.querySelector(".J4_kkGYm5hjbZlztykxr");
         const hasLyrics = Boolean(firstLine || cinemaEl.querySelector(".lyrics-lyricsContent-text"));
@@ -1063,45 +1026,11 @@
                 cinemaEl.setAttribute("data-sf-cinema-lyrics", "true");
             }
 
-            // Гарантируем, что преобладающий цвет текущей обложки уже извлечён (даже для трека, загруженного при старте)
-            const { coverUrl } = extractTrackVisualData();
-            if (coverUrl && coverUrl !== lastAnalyzedCoverSrc) {
-                syncTrackArtworkToCss();
-            }
-
-            // Делаем прозрачными все структурные обёртки и фоновые полосы-соседи внутри Cinema Mode (вкл. верхнюю полосу)
-            const skipNode = (el) =>
-                !el ||
-                el.classList.contains("sf-lyrics-hud") ||
-                el.closest(".sf-lyrics-hud") ||
-                el.classList.contains("ROfvcnNlxs6JfVH_rwuP") ||
-                el.closest(".ROfvcnNlxs6JfVH_rwuP") ||
-                el.tagName === "BUTTON" ||
-                el.getAttribute("role") === "button" ||
-                el.getAttribute("role") === "menu";
-
-            const walkShallow = (parent, depth) => {
-                if (!parent || depth > 4) return;
-                for (const child of parent.children) {
-                    if (skipNode(child)) continue;
-                    const tag = child.tagName;
-                    if (tag === "DIV" || tag === "SECTION" || tag === "MAIN" || tag === "HEADER") {
-                        child.classList.add("sf-cinema-transparent");
-                    }
-                    walkShallow(child, depth + 1);
-                }
-            };
-            walkShallow(cinemaEl, 0);
+            // Копируем родной цвет текста самого Spotify на весь контейнер, чтобы верх и низ совпадали 1-в-1
+            syncSpotifyNativeLyricsColor(cinemaEl);
 
             if (firstLine?.parentElement) {
                 firstLine.parentElement.classList.add("sf-lyrics-lines-wrap");
-                let p = firstLine.parentElement;
-                while (p && p !== cinemaEl) {
-                    if (!skipNode(p)) {
-                        p.classList.add("sf-cinema-transparent");
-                    }
-                    p = p.parentElement;
-                }
             }
             ensureHudInBackground(cinemaEl);
         } else if (cinemaEl.hasAttribute("data-sf-cinema-lyrics")) {
