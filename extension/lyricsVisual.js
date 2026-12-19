@@ -175,48 +175,168 @@
         return { coverUrl, title, artist, album };
     }
 
-    // Кэш предрендеренного размытого фона (считается 1 раз на смену трека в крошечном Canvas 96x96 -> 0% нагрузки на GPU!)
-    let lastBlurredCoverSrc = "";
-    let lastBlurredDataUrl = "";
+    // Кэш предрендеренного размытого фона и преобладающих цветов обложки (считается 1 раз на смену трека -> 0% нагрузки на GPU!)
+    let lastAnalyzedCoverSrc = "";
+    let lastAnalyzedResult = null;
 
-    function preblurCoverOnce(coverUrl) {
+    function rgbToHsl(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h = 0, s = 0;
+        const l = (max + min) / 2;
+        if (max !== min) {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+            else if (max === g) h = ((b - r) / d + 2) / 6;
+            else h = ((r - g) / d + 4) / 6;
+        }
+        return [h, s, l];
+    }
+
+    function hslToRgb(h, s, l) {
+        h = ((h % 1) + 1) % 1;
+        if (s === 0) {
+            const v = Math.round(l * 255);
+            return [v, v, v];
+        }
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        const hue2rgb = (t) => {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1 / 6) return p + (q - p) * 6 * t;
+            if (t < 1 / 2) return q;
+            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+            return p;
+        };
+        return [
+            Math.round(hue2rgb(h + 1 / 3) * 255),
+            Math.round(hue2rgb(h) * 255),
+            Math.round(hue2rgb(h - 1 / 3) * 255),
+        ];
+    }
+
+    function extractDominantColors(ctx, sz) {
+        try {
+            const data = ctx.getImageData(0, 0, sz, sz).data;
+            // Группируем пиксели в 24 цветовых корзины по оттенку (hue) + одна для нейтральных
+            const buckets = Array.from({ length: 25 }, () => ({ r: 0, g: 0, b: 0, w: 0 }));
+
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                const [h, s, l] = rgbToHsl(r, g, b);
+                if (l < 0.06 || l > 0.94) continue;
+                const isNeutral = s < 0.14;
+                const bi = isNeutral ? 24 : Math.min(23, Math.floor(h * 24));
+                // Отдаём приоритет насыщенным и не слишком тёмным пикселям
+                const weight = isNeutral ? 0.35 : (0.5 + s * 2.4) * (1 - Math.abs(l - 0.5) * 0.9);
+                buckets[bi].r += r * weight;
+                buckets[bi].g += g * weight;
+                buckets[bi].b += b * weight;
+                buckets[bi].w += weight;
+            }
+
+            const ranked = buckets
+                .map((bk, idx) => ({ ...bk, idx }))
+                .filter((bk) => bk.w > 0)
+                .sort((a, b) => b.w - a.w);
+
+            if (!ranked.length) return null;
+
+            const top = ranked[0];
+            const [th, ts, tl] = rgbToHsl(top.r / top.w, top.g / top.w, top.b / top.w);
+            // Нормализуем яркость и насыщенность для сочного, но читаемого фона Cinema Mode
+            const domSat = ts < 0.12 ? ts : Math.min(0.76, Math.max(0.42, ts * 1.1));
+            const domLum = Math.min(0.32, Math.max(0.18, tl * 0.65));
+            const domRgb = hslToRgb(th, domSat, domLum);
+            const domDarkRgb = hslToRgb(th, Math.min(0.7, domSat * 0.9), Math.max(0.08, domLum * 0.45));
+
+            // Вторичный цвет — отличающийся по оттенку (или сдвинутый на +30°, если обложка монохромная)
+            const second = ranked.find((bk) => bk.idx < 24 && Math.abs(bk.idx - top.idx) >= 3 && Math.abs(bk.idx - top.idx) <= 21);
+            let secRgb;
+            if (second && second.w > top.w * 0.15) {
+                const [sh, ss] = rgbToHsl(second.r / second.w, second.g / second.w, second.b / second.w);
+                secRgb = hslToRgb(sh, Math.min(0.78, Math.max(0.45, ss * 1.1)), Math.min(0.38, domLum + 0.08));
+            } else {
+                secRgb = hslToRgb(th + 0.08, Math.min(0.72, domSat), Math.min(0.36, domLum + 0.07));
+            }
+
+            return {
+                dom: domRgb.join(", "),
+                domDark: domDarkRgb.join(", "),
+                sec: secRgb.join(", "),
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    async function loadCoverImageSource(coverUrl) {
+        try {
+            const resp = await fetch(coverUrl);
+            if (resp.ok) {
+                const blob = await resp.blob();
+                if (typeof createImageBitmap === "function") {
+                    return await createImageBitmap(blob);
+                }
+            }
+        } catch (_) {}
+
         return new Promise((resolve) => {
-            if (!coverUrl) {
-                resolve("");
-                return;
-            }
-            if (coverUrl === lastBlurredCoverSrc && lastBlurredDataUrl) {
-                resolve(lastBlurredDataUrl);
-                return;
-            }
             const img = new Image();
             img.crossOrigin = "Anonymous";
-            const timer = setTimeout(() => resolve(coverUrl), 2500);
+            const timer = setTimeout(() => resolve(null), 2500);
             img.onload = () => {
                 clearTimeout(timer);
-                try {
-                    const c = document.createElement("canvas");
-                    const sz = 96;
-                    c.width = sz;
-                    c.height = sz;
-                    const ctx = c.getContext("2d");
-                    ctx.filter = "blur(13px) saturate(1.65) brightness(0.6)";
-                    // Рисуем с запасом по краям, чтобы blur не давал тёмной рамки
-                    ctx.drawImage(img, -14, -14, sz + 28, sz + 28);
-                    const dataUrl = c.toDataURL("image/jpeg", 0.84);
-                    lastBlurredCoverSrc = coverUrl;
-                    lastBlurredDataUrl = dataUrl;
-                    resolve(dataUrl);
-                } catch (_) {
-                    resolve(coverUrl);
-                }
+                resolve(img);
             };
             img.onerror = () => {
                 clearTimeout(timer);
-                resolve(coverUrl);
+                resolve(null);
             };
             img.src = coverUrl;
         });
+    }
+
+    async function analyzeCoverAndPreblur(coverUrl) {
+        if (!coverUrl) return { dataUrl: "", colors: null };
+        if (coverUrl === lastAnalyzedCoverSrc && lastAnalyzedResult) {
+            return lastAnalyzedResult;
+        }
+
+        const source = await loadCoverImageSource(coverUrl);
+        if (!source) return { dataUrl: coverUrl, colors: null };
+
+        try {
+            // 1. Считываем преобладающий цвет на 48x48 (без blur)
+            const sampleCanvas = document.createElement("canvas");
+            sampleCanvas.width = 48;
+            sampleCanvas.height = 48;
+            const sCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+            sCtx.drawImage(source, 0, 0, 48, 48);
+            const colors = extractDominantColors(sCtx, 48);
+
+            // 2. Предрендерим мягкий размытый фон 96x96
+            const blurCanvas = document.createElement("canvas");
+            const sz = 96;
+            blurCanvas.width = sz;
+            blurCanvas.height = sz;
+            const bCtx = blurCanvas.getContext("2d");
+            bCtx.filter = "blur(14px) saturate(1.45) brightness(0.82)";
+            bCtx.drawImage(source, -16, -16, sz + 32, sz + 32);
+            const dataUrl = blurCanvas.toDataURL("image/jpeg", 0.85);
+
+            if (typeof source.close === "function") source.close();
+
+            const res = { dataUrl, colors };
+            lastAnalyzedCoverSrc = coverUrl;
+            lastAnalyzedResult = res;
+            return res;
+        } catch (_) {
+            if (typeof source.close === "function") source.close();
+            return { dataUrl: coverUrl, colors: null };
+        }
     }
 
     async function syncTrackArtworkToCss() {
@@ -226,9 +346,14 @@
             document.documentElement.style.setProperty("--sf-lyrics-cover", "none");
             return;
         }
-        const preblurred = await preblurCoverOnce(coverUrl);
-        const cssVal = preblurred ? `url("${preblurred.replace(/"/g, '\\"')}")` : "none";
+        const { dataUrl, colors } = await analyzeCoverAndPreblur(coverUrl);
+        const cssVal = dataUrl ? `url("${dataUrl.replace(/"/g, '\\"')}")` : "none";
         document.documentElement.style.setProperty("--sf-lyrics-cover", cssVal);
+        if (colors) {
+            document.documentElement.style.setProperty("--sf-lyrics-dom", colors.dom);
+            document.documentElement.style.setProperty("--sf-lyrics-dom-dark", colors.domDark);
+            document.documentElement.style.setProperty("--sf-lyrics-sec", colors.sec);
+        }
     }
 
     // ---------------------------------------------------------
@@ -259,12 +384,13 @@
                 color: #fff !important;
             }
 
-            /* Фон страницы /lyrics для треков без текста (когда Spotify рендерит пустую заглушку без .lyrics-lyrics-container) */
+            /* Фон страницы /lyrics для треков без текста (преобладающий цвет обложки + живой слой) */
             html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view {
                 position: relative !important;
                 overflow: clip !important;
                 isolation: isolate !important;
-                background: #0b0c10 !important;
+                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 24, 34, 52)) 0%, rgb(var(--sf-lyrics-dom-dark, 11, 14, 22)) 100%) !important;
+                border: none !important;
             }
             html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view::before {
                 content: "";
@@ -273,6 +399,7 @@
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
+                opacity: 0.36;
                 pointer-events: none;
                 z-index: -2;
                 transform: translateZ(0) scale(1.26);
@@ -283,8 +410,8 @@
                 position: absolute;
                 inset: 0;
                 background:
-                    radial-gradient(circle at 26% 48%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.6) 100%),
-                    linear-gradient(180deg, rgba(8, 9, 12, 0.42) 0%, rgba(8, 9, 12, 0.2) 50%, rgba(8, 9, 12, 0.56) 100%);
+                    radial-gradient(circle at 22% 45%, rgba(var(--sf-lyrics-sec, 48, 68, 96), 0.38) 0%, transparent 58%),
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.1) 50%, rgba(0, 0, 0, 0.34) 100%);
                 pointer-events: none;
                 z-index: -1;
             }
@@ -337,13 +464,24 @@
                 isolation: isolate !important;
             }
 
-            /* Живой размытый фон из обложки трека (режимы cinema и ambient) — работает и на /lyrics, и в Cinema Mode! */
+            /* Живой фон в преобладающем цвете обложки трека (режимы cinema и ambient) — без рамок и окантовок! */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) {
-                background: #0b0c10 !important;
+                background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 24, 34, 52)) 0%, rgb(var(--sf-lyrics-dom-dark, 11, 14, 22)) 100%) !important;
                 --lyrics-color-background: transparent !important;
                 --background-base: transparent !important;
+                --cinema-container-radius: 0px !important;
+                border: none !important;
                 outline: none !important;
+                box-shadow: none !important;
+                border-radius: 0 !important;
+            }
+
+            /* Убираем зазор/окантовку по краям Cinema Mode, чтобы фон заливал экран от края до края */
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) {
+                margin: calc(var(--panel-gap, 8px) * -1) !important;
+                width: calc(100% + var(--panel-gap, 8px) * 2) !important;
+                height: calc(100% + var(--panel-gap, 8px) * 2) !important;
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) * {
@@ -367,7 +505,7 @@
                 pointer-events: none !important;
             }
 
-            /* Предразмытая в Canvas текстура: плавное дыхание БЕЗ вращения (100% заливка экрана без углов/обводок!) */
+            /* Предразмытая в Canvas текстура поверх преобладающего цвета: плавное дыхание БЕЗ вращения */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::before {
                 content: "";
@@ -376,6 +514,7 @@
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
+                opacity: 0.38;
                 pointer-events: none;
                 z-index: -2;
                 transform: translateZ(0) scale(1.26);
@@ -387,15 +526,16 @@
                 animation-play-state: paused !important;
             }
 
-            /* Мягкая тёмная виньетка поверх размытой обложки для идеальной читаемости текста */
+            /* Мягкий акцентный перелив вторичного цвета обложки + лёгкая виньетка для читаемости */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container::before,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::after {
                 content: "";
                 position: absolute;
                 inset: 0;
                 background:
-                    radial-gradient(circle at 26% 48%, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.58) 100%),
-                    linear-gradient(180deg, rgba(8, 9, 12, 0.44) 0%, rgba(8, 9, 12, 0.18) 48%, rgba(8, 9, 12, 0.56) 100%);
+                    radial-gradient(circle at 22% 46%, rgba(var(--sf-lyrics-sec, 48, 68, 96), 0.36) 0%, transparent 56%),
+                    radial-gradient(circle at 78% 74%, rgba(var(--sf-lyrics-dom, 24, 34, 52), 0.32) 0%, transparent 60%),
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.08) 48%, rgba(0, 0, 0, 0.32) 100%);
                 pointer-events: none;
                 z-index: -1;
             }
