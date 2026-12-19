@@ -16,7 +16,8 @@ $allExtensionFiles = @(
     "smartSplitter.js",
     "smartDeduplicator.js",
     "focusDj.js",
-    "themeStudio.js"
+    "themeStudio.js",
+    "genreExplorer.js"
 )
 $extSource = Join-Path $scriptDir "extension\quickAddPlaylist.js"
 $trayExeSource = Join-Path $scriptDir "SpotifyQuickAddTray.exe"
