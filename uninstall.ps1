@@ -22,7 +22,9 @@ $allExtensionFiles = @(
     "smartSplitter.js",
     "smartDeduplicator.js",
     "focusDj.js",
-    "themeStudio.js"
+    "themeStudio.js",
+    "genreExplorer.js",
+    "volumeSaver.js"
 )
 
 if ($spicetifyExe) {

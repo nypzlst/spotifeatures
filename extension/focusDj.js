@@ -239,6 +239,7 @@
 
         if (isCrossfading) return;
         isCrossfading = true;
+        window.__sfVolumeCrossfading = true;
 
         try {
             const currentVol = Spicetify.Player.getVolume?.();
@@ -316,6 +317,7 @@
             } catch (_) {}
         } finally {
             isCrossfading = false;
+            window.__sfVolumeCrossfading = false;
         }
     }
 
