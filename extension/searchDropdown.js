@@ -7,7 +7,8 @@
         !window.Spicetify ||
         !Spicetify.Platform ||
         !Spicetify.Platform.History ||
-        !Spicetify.CosmosAsync ||
+        !Spicetify.GraphQL ||
+        !Spicetify.GraphQL.Request ||
         !Spicetify.Player ||
         !Spicetify.LocalStorage
     ) {
@@ -379,70 +380,147 @@
         return sorted[0]?.url || "";
     }
 
+    const SEARCH_DESKTOP_FALLBACK_DEF = {
+        name: "searchDesktop",
+        operation: "query",
+        sha256Hash: "f1f1c151cd392433ef4d2683a10deb9adeefd660f29692d8539ce450d2dfdb96",
+        value: null,
+    };
+
+    function parseGraphqlEntity(wrapper) {
+        const d = wrapper?.data || wrapper;
+        const type = d?.__typename;
+        if (!d || !d.uri || !type) return null;
+
+        if (type === "Track") {
+            const artists = Array.isArray(d.artists?.items)
+                ? d.artists.items
+                      .map((a) => a?.profile?.name || a?.name)
+                      .filter(Boolean)
+                      .join(", ")
+                : "";
+            const sources = d.albumOfTrack?.coverArt?.sources || [];
+            return {
+                kind: "track",
+                uri: d.uri,
+                title: d.name || "Трек",
+                subtitle: artists ? `Трек • ${artists}` : "Трек",
+                imageUrl: pickSmallestImage(sources),
+            };
+        }
+
+        if (type === "Artist") {
+            const sources =
+                d.visuals?.avatarImage?.sources ||
+                d.avatar?.sources ||
+                d.coverArt?.sources ||
+                [];
+            return {
+                kind: "artist",
+                uri: d.uri,
+                title: d.profile?.name || d.name || "Исполнитель",
+                subtitle: "Исполнитель",
+                imageUrl: pickSmallestImage(sources),
+            };
+        }
+
+        if (type === "Album") {
+            const artists = Array.isArray(d.artists?.items)
+                ? d.artists.items
+                      .map((a) => a?.profile?.name || a?.name)
+                      .filter(Boolean)
+                      .join(", ")
+                : "";
+            const sources = d.coverArt?.sources || [];
+            return {
+                kind: "album",
+                uri: d.uri,
+                title: d.name || "Альбом",
+                subtitle: artists ? `Альбом • ${artists}` : "Альбом",
+                imageUrl: pickSmallestImage(sources),
+            };
+        }
+
+        if (type === "Playlist") {
+            const owner =
+                d.ownerV2?.data?.name ||
+                d.ownerV2?.data?.username ||
+                d.owner?.display_name ||
+                "";
+            const sources = Array.isArray(d.images?.items)
+                ? d.images.items.flatMap((img) => img?.sources || [])
+                : [];
+            return {
+                kind: "playlist",
+                uri: d.uri,
+                title: d.name || "Плейлист",
+                subtitle: owner ? `Плейлист • ${owner}` : "Плейлист",
+                imageUrl: pickSmallestImage(sources),
+            };
+        }
+
+        return null;
+    }
+
     async function fetchSearchSuggestions(query) {
-        const encoded = encodeURIComponent(query);
-        const url = `https://api.spotify.com/v1/search?type=track,artist,album,playlist&limit=4&q=${encoded}`;
-        const data = await Spicetify.CosmosAsync.get(url);
+        const def =
+            Spicetify.GraphQL?.Definitions?.searchDesktop || SEARCH_DESKTOP_FALLBACK_DEF;
+
+        const resp = await Spicetify.GraphQL.Request(def, {
+            searchTerm: query,
+            offset: 0,
+            limit: 6,
+            numberOfTopResults: 5,
+            includeAudiobooks: false,
+            includeArtistHasConcertsField: false,
+            includePreReleases: true,
+            includeLocalConcertsField: false,
+        });
+
+        const u = resp?.data?.searchV2;
+        if (!u) return [];
 
         const items = [];
+        const seen = new Set();
 
-        const topArtist = data?.artists?.items?.[0];
-        if (topArtist?.uri) {
-            items.push({
-                kind: "artist",
-                uri: topArtist.uri,
-                title: topArtist.name || "Исполнитель",
-                subtitle: "Исполнитель",
-                imageUrl: pickSmallestImage(topArtist.images),
-            });
+        function pushUnique(parsed) {
+            if (!parsed || !parsed.uri || seen.has(parsed.uri)) return;
+            seen.add(parsed.uri);
+            items.push(parsed);
         }
 
-        const tracks = Array.isArray(data?.tracks?.items) ? data.tracks.items.slice(0, 4) : [];
-        for (const t of tracks) {
-            if (!t?.uri) continue;
-            const artists = Array.isArray(t.artists)
-                ? t.artists.map((a) => a?.name).filter(Boolean).join(", ")
-                : "";
-            items.push({
-                kind: "track",
-                uri: t.uri,
-                title: t.name || "Трек",
-                subtitle: artists ? `Трек • ${artists}` : "Трек",
-                imageUrl: pickSmallestImage(t.album?.images),
-            });
-        }
-
-        const albums = Array.isArray(data?.albums?.items) ? data.albums.items.slice(0, 2) : [];
-        for (const al of albums) {
-            if (!al?.uri) continue;
-            const artists = Array.isArray(al.artists)
-                ? al.artists.map((a) => a?.name).filter(Boolean).join(", ")
-                : "";
-            items.push({
-                kind: "album",
-                uri: al.uri,
-                title: al.name || "Альбом",
-                subtitle: artists ? `Альбом • ${artists}` : "Альбом",
-                imageUrl: pickSmallestImage(al.images),
-            });
-        }
-
-        const playlists = Array.isArray(data?.playlists?.items)
-            ? data.playlists.items.filter(Boolean).slice(0, 2)
+        // 1. Лучшие совпадения Spotify (topResultsV2 — именно то, что Spotify ставит на 1-е место)
+        const topWrappers = Array.isArray(u.topResultsV2?.itemsV2)
+            ? u.topResultsV2.itemsV2
             : [];
-        for (const pl of playlists) {
-            if (!pl?.uri) continue;
-            const owner = pl.owner?.display_name || "";
-            items.push({
-                kind: "playlist",
-                uri: pl.uri,
-                title: pl.name || "Плейлист",
-                subtitle: owner ? `Плейлист • ${owner}` : "Плейлист",
-                imageUrl: pickSmallestImage(pl.images),
-            });
+        for (const entry of topWrappers.slice(0, 4)) {
+            pushUnique(parseGraphqlEntity(entry?.item || entry));
         }
 
-        return items;
+        // 2. Треки (tracksV2 — чтобы всегда было много подходящих и похожих треков, как Fool — bôa)
+        const trackWrappers = Array.isArray(u.tracksV2?.items) ? u.tracksV2.items : [];
+        for (const entry of trackWrappers.slice(0, 6)) {
+            pushUnique(parseGraphqlEntity(entry?.item || entry));
+        }
+
+        // 3. Артисты
+        const artistWrappers = Array.isArray(u.artists?.items) ? u.artists.items : [];
+        for (const entry of artistWrappers.slice(0, 2)) {
+            pushUnique(parseGraphqlEntity(entry?.item || entry));
+        }
+
+        // 4. Альбомы и плейлисты
+        const albumWrappers = Array.isArray(u.albumsV2?.items) ? u.albumsV2.items : [];
+        for (const entry of albumWrappers.slice(0, 2)) {
+            pushUnique(parseGraphqlEntity(entry?.item || entry));
+        }
+
+        const playlistWrappers = Array.isArray(u.playlists?.items) ? u.playlists.items : [];
+        for (const entry of playlistWrappers.slice(0, 2)) {
+            pushUnique(parseGraphqlEntity(entry?.item || entry));
+        }
+
+        return items.slice(0, 9);
     }
 
     function renderRecentView() {
@@ -746,8 +824,15 @@
 
     // Закрытие при клике вне строки поиска и списка
     document.addEventListener("mousedown", (e) => {
-        if (!isOpen) return;
         const t = e.target;
+        if (activeInput && activeInput.closest("form[role='search']")?.contains(t) && t !== activeInput) {
+            setTimeout(() => {
+                if (activeInput && document.activeElement === activeInput) {
+                    handleQueryTyped(activeInput);
+                }
+            }, 20);
+        }
+        if (!isOpen) return;
         if (dropdownEl && dropdownEl.contains(t)) return;
         if (activeInput && (t === activeInput || activeInput.closest("form[role='search']")?.contains(t))) {
             return;
