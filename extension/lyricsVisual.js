@@ -250,7 +250,8 @@
                 100% { transform: translate3d(9%, 7%, 0) scale(1.28) rotate(0deg); }
             }
 
-            .lyrics-lyrics-container {
+            .lyrics-lyrics-container,
+            .Root__cinema-view:has(.lyrics-lyricsContent-text) {
                 container-type: inline-size;
                 container-name: sf-lyrics;
                 position: relative !important;
@@ -258,20 +259,34 @@
                 isolation: isolate !important;
             }
 
-            /* Живой размытый фон из обложки трека (режимы cinema и ambient) */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container {
+            /* Живой размытый фон из обложки трека (режимы cinema и ambient) — работает и на /lyrics, и в Cinema Mode! */
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) {
                 background: #0b0c10 !important;
+                --lyrics-color-background: transparent !important;
+                outline: none !important;
+            }
+
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) * {
+                --lyrics-color-background: transparent !important;
+            }
+
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) > div:not(.sf-lyrics-hud),
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) > div:not(.sf-lyrics-hud) > div:not(button):not([role="button"]),
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
+                background: transparent !important;
+                background-color: transparent !important;
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
-                background: transparent !important;
                 overflow: visible !important;
                 z-index: auto !important;
                 pointer-events: none !important;
             }
 
             /* Предразмытая в Canvas текстура: БЕЗ тяжёлых filter: blur(95px) и mix-blend-mode на каждом кадре! */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::before {
                 content: "";
                 position: absolute;
                 inset: -14%;
@@ -280,24 +295,32 @@
                 background-position: center;
                 pointer-events: none;
                 z-index: -2;
-                transform: translateZ(0) scale(1.12);
+                transform: translateZ(0) scale(1.14);
                 animation: sfLyricsOrbA 48s linear infinite;
             }
 
-            html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before {
+            html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before,
+            html[data-sf-window-hidden="true"] .Root__cinema-view:has(.lyrics-lyricsContent-text)::before {
                 animation-play-state: paused !important;
             }
 
             /* Мягкая тёмная виньетка поверх размытой обложки для идеальной читаемости текста */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container::before {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container::before,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::after {
                 content: "";
                 position: absolute;
                 inset: 0;
                 background:
-                    radial-gradient(circle at 28% 45%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.56) 100%),
-                    linear-gradient(180deg, rgba(8, 9, 12, 0.36) 0%, rgba(8, 9, 12, 0.2) 50%, rgba(8, 9, 12, 0.52) 100%);
+                    radial-gradient(circle at 26% 48%, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.58) 100%),
+                    linear-gradient(180deg, rgba(8, 9, 12, 0.44) 0%, rgba(8, 9, 12, 0.18) 48%, rgba(8, 9, 12, 0.56) 100%);
                 pointer-events: none;
                 z-index: -1;
+            }
+
+            /* Плавное затухание текста у верхнего и нижнего краёв Cinema Mode */
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) .os-viewport {
+                -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 86%, transparent 100%);
+                mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 86%, transparent 100%);
             }
 
             .lyrics-lyrics-contentContainer {
@@ -306,7 +329,8 @@
             }
 
             /* Современная типографика — только лёгкие композитные свойства transform + opacity (0 лагов при скролле!) */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric,
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr {
                 transition:
                     transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
                     opacity 0.28s ease,
@@ -314,42 +338,60 @@
                 transform-origin: left center;
                 padding-top: 6px;
                 padding-bottom: 6px;
+                cursor: pointer;
             }
 
-            /* Неактивные и прошедшие синхронизированные строки */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced) {
-                color: rgba(255, 255, 255, 0.36) !important;
-                transform: scale(0.985);
+            /* Прошедшие (уже спетые) строки — мягко приглушены */
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced),
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr.y45YX8smwP4lW13IQulz {
+                color: rgba(255, 255, 255, 0.28) !important;
+                transform: scale(0.975);
+            }
+
+            /* Будущие строки — чуть ярче прошедших, чтобы удобно читать наперёд */
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr.l_p6nU70V4sJ7XaycCp3 {
+                color: rgba(255, 255, 255, 0.48) !important;
+                transform: scale(0.988);
             }
 
             /* При наведении курсора на область текста делаем строки ярче для удобного чтения */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-contentWrapper:hover .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced) {
-                color: rgba(255, 255, 255, 0.62) !important;
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-contentWrapper:hover .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced),
+            html:not([data-sf-lyrics-mode="classic"]) :has(> .J4_kkGYm5hjbZlztykxr):hover .J4_kkGYm5hjbZlztykxr:not(.SOT5gG00YqnGQ4uR7PwQ):not(.tTJvSBNfeQLp4kyD7ULO) {
+                color: rgba(255, 255, 255, 0.68) !important;
             }
 
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-isInteractive:hover {
-                color: rgba(255, 255, 255, 0.94) !important;
-                transform: scale(1.01);
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-isInteractive:hover,
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr:hover {
+                color: rgba(255, 255, 255, 0.96) !important;
+                transform: scale(1.015);
             }
 
             /* Активная поющаяся строка — ярко-белая с мягким свечением */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-active {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-active,
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr.SOT5gG00YqnGQ4uR7PwQ {
                 color: #ffffff !important;
-                transform: scale(1.035);
-                text-shadow: 0 3px 18px rgba(255, 255, 255, 0.26);
+                transform: scale(1.04);
+                text-shadow: 0 4px 22px rgba(255, 255, 255, 0.32);
             }
 
             /* Несинхронизированный текст всегда чёткий и комфортный */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-unsynced {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-unsynced,
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr.tTJvSBNfeQLp4kyD7ULO {
                 color: rgba(255, 255, 255, 0.9) !important;
             }
 
             /* Строка перевода под основным текстом */
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric .Zg6tXwNaAAopLykLK7Cw {
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric .Zg6tXwNaAAopLykLK7Cw,
+            html:not([data-sf-lyrics-mode="classic"]) .J4_kkGYm5hjbZlztykxr .bYKUVT7r4f49BUfLyTHQ {
                 font-size: 0.62em;
                 opacity: 0.84;
                 margin-top: 4px;
                 font-weight: 500;
+            }
+
+            /* В Cinema Mode скрываем HUD, если активна не вкладка текста (например, видео/обложка/артист) */
+            .Root__cinema-view:not(:has(.lyrics-lyricsContent-text)) > .sf-lyrics-hud {
+                display: none !important;
             }
 
             /* HUD внутри .lyrics-lyrics-background (не мешает React-дереву!) */
@@ -433,7 +475,8 @@
                 transition: opacity 0.2s ease, background 0.15s ease, transform 0.12s ease;
             }
 
-            .lyrics-lyrics-container:hover .sf-lyrics-mode-btn {
+            .lyrics-lyrics-container:hover .sf-lyrics-mode-btn,
+            .Root__cinema-view:has(.lyrics-lyricsContent-text):hover .sf-lyrics-mode-btn {
                 opacity: 1;
             }
 
@@ -448,9 +491,10 @@
                 html[data-sf-lyrics-mode="cinema"] .sf-lyrics-artwork-panel {
                     display: flex;
                 }
-                html[data-sf-lyrics-mode="cinema"] .lyrics-lyrics-contentWrapper {
-                    margin-left: clamp(260px, 31cqw, 410px) !important;
-                    max-width: min(760px, 62cqw) !important;
+                html[data-sf-lyrics-mode="cinema"] .lyrics-lyrics-contentWrapper,
+                html[data-sf-lyrics-mode="cinema"] .Root__cinema-view:has(.lyrics-lyricsContent-text) :has(> .J4_kkGYm5hjbZlztykxr) {
+                    margin-left: clamp(275px, 31cqw, 415px) !important;
+                    max-width: min(760px, 60cqw) !important;
                 }
             }
 
@@ -546,6 +590,14 @@
         document
             .querySelectorAll(".lyrics-lyrics-container > .lyrics-lyrics-background")
             .forEach((bgEl) => ensureHudInBackground(bgEl));
+
+        document
+            .querySelectorAll(".Root__cinema-view")
+            .forEach((cinemaEl) => {
+                if (cinemaEl.querySelector(".lyrics-lyricsContent-text")) {
+                    ensureHudInBackground(cinemaEl);
+                }
+            });
     }
 
     // Инициализация
