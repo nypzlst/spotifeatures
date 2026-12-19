@@ -50,6 +50,15 @@ namespace SpotifyQuickAdd
     {
         public uint Modifiers = 0;                 // Без модификаторов
         public uint VirtualKey = (uint)Keys.F7;    // F7
+
+        // Глобальные хоткеи переключения треков (Next / Prev / Play-Pause)
+        public uint NextModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
+        public uint NextVirtualKey = (uint)Keys.Right;                                 // →
+        public uint PrevModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
+        public uint PrevVirtualKey = (uint)Keys.Left;                                  // ←
+        public uint PlayPauseModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
+        public uint PlayPauseVirtualKey = (uint)Keys.Down;                                  // ↓
+
         public bool SoundEnabled = true;
         public bool OverlayEnabled = true;
         public int Port = 29741;
@@ -89,6 +98,18 @@ namespace SpotifyQuickAdd
                         Modifiers = uVal;
                     else if (key.Equals("VirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
                         VirtualKey = uVal;
+                    else if (key.Equals("NextModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        NextModifiers = uVal;
+                    else if (key.Equals("NextVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        NextVirtualKey = uVal;
+                    else if (key.Equals("PrevModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        PrevModifiers = uVal;
+                    else if (key.Equals("PrevVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        PrevVirtualKey = uVal;
+                    else if (key.Equals("PlayPauseModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        PlayPauseModifiers = uVal;
+                    else if (key.Equals("PlayPauseVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        PlayPauseVirtualKey = uVal;
                     else if (key.Equals("SoundEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
                         SoundEnabled = bVal;
                     else if (key.Equals("OverlayEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
@@ -108,6 +129,12 @@ namespace SpotifyQuickAdd
                 sb.AppendLine("# Конфигурация Spotify Quick Add Tray Helper");
                 sb.AppendLine("Modifiers=" + Modifiers);
                 sb.AppendLine("VirtualKey=" + VirtualKey);
+                sb.AppendLine("NextModifiers=" + NextModifiers);
+                sb.AppendLine("NextVirtualKey=" + NextVirtualKey);
+                sb.AppendLine("PrevModifiers=" + PrevModifiers);
+                sb.AppendLine("PrevVirtualKey=" + PrevVirtualKey);
+                sb.AppendLine("PlayPauseModifiers=" + PlayPauseModifiers);
+                sb.AppendLine("PlayPauseVirtualKey=" + PlayPauseVirtualKey);
                 sb.AppendLine("SoundEnabled=" + (SoundEnabled ? "true" : "false"));
                 sb.AppendLine("OverlayEnabled=" + (OverlayEnabled ? "true" : "false"));
                 sb.AppendLine("Port=" + Port);
@@ -118,13 +145,18 @@ namespace SpotifyQuickAdd
 
         public string FormatHotkey()
         {
-            var parts = new List<string>();
-            if ((Modifiers & NativeMethods.MOD_CONTROL) != 0) parts.Add("Ctrl");
-            if ((Modifiers & NativeMethods.MOD_ALT) != 0) parts.Add("Alt");
-            if ((Modifiers & NativeMethods.MOD_SHIFT) != 0) parts.Add("Shift");
-            if ((Modifiers & NativeMethods.MOD_WIN) != 0) parts.Add("Win");
+            return FormatCombo(Modifiers, VirtualKey);
+        }
 
-            Keys k = (Keys)VirtualKey;
+        public static string FormatCombo(uint mods, uint vk)
+        {
+            var parts = new List<string>();
+            if ((mods & NativeMethods.MOD_CONTROL) != 0) parts.Add("Ctrl");
+            if ((mods & NativeMethods.MOD_ALT) != 0) parts.Add("Alt");
+            if ((mods & NativeMethods.MOD_SHIFT) != 0) parts.Add("Shift");
+            if ((mods & NativeMethods.MOD_WIN) != 0) parts.Add("Win");
+
+            Keys k = (Keys)vk;
             parts.Add(KeyToFriendlyName(k));
             return string.Join(" + ", parts.ToArray());
         }
@@ -153,6 +185,10 @@ namespace SpotifyQuickAdd
                 case Keys.OemQuestion: return "/";
                 case Keys.Prior: return "Page Up";
                 case Keys.Next: return "Page Down";
+                case Keys.Left: return "←";
+                case Keys.Right: return "→";
+                case Keys.Up: return "↑";
+                case Keys.Down: return "↓";
                 case Keys.OemPipe: return "\\";
                 default: return k.ToString();
             }
@@ -193,50 +229,68 @@ namespace SpotifyQuickAdd
 
     internal sealed class HotkeyWindow : NativeWindow, IDisposable
     {
-        private const int HOTKEY_ID = 9001;
-        public event EventHandler HotkeyPressed;
-        private bool _registered;
+        public const int ID_QUICK_ADD = 9001;
+        public const int ID_NEXT_TRACK = 9002;
+        public const int ID_PREV_TRACK = 9003;
+        public const int ID_PLAY_PAUSE = 9004;
+
+        public event Action<int> HotkeyPressed;
+        private readonly HashSet<int> _registeredIds = new HashSet<int>();
 
         public HotkeyWindow()
         {
             CreateHandle(new CreateParams());
         }
 
-        public bool Register(uint modifiers, uint vk)
+        public bool Register(int id, uint modifiers, uint vk)
         {
-            Unregister();
-            _registered = NativeMethods.RegisterHotKey(
+            Unregister(id);
+            bool ok = NativeMethods.RegisterHotKey(
                 Handle,
-                HOTKEY_ID,
+                id,
                 modifiers | NativeMethods.MOD_NOREPEAT,
                 vk
             );
-            return _registered;
+            if (ok) _registeredIds.Add(id);
+            return ok;
         }
 
-        public void Unregister()
+        public void Unregister(int id)
         {
-            if (_registered)
+            if (_registeredIds.Contains(id))
             {
-                NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
-                _registered = false;
+                NativeMethods.UnregisterHotKey(Handle, id);
+                _registeredIds.Remove(id);
             }
+        }
+
+        public void UnregisterAll()
+        {
+            foreach (int id in new List<int>(_registeredIds))
+            {
+                NativeMethods.UnregisterHotKey(Handle, id);
+            }
+            _registeredIds.Clear();
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
+            if (m.Msg == NativeMethods.WM_HOTKEY)
             {
-                var handler = HotkeyPressed;
-                if (handler != null) handler(this, EventArgs.Empty);
-                return;
+                int id = m.WParam.ToInt32();
+                if (_registeredIds.Contains(id))
+                {
+                    var handler = HotkeyPressed;
+                    if (handler != null) handler(id);
+                    return;
+                }
             }
             base.WndProc(ref m);
         }
 
         public void Dispose()
         {
-            Unregister();
+            UnregisterAll();
             DestroyHandle();
         }
     }
@@ -483,12 +537,12 @@ namespace SpotifyQuickAdd
         private readonly Label _previewLabel;
         private readonly Button _saveButton;
 
-        public HotkeyCaptureForm(AppConfig current)
+        public HotkeyCaptureForm(string actionTitle, uint currentModifiers, uint currentVk)
         {
-            CapturedModifiers = current.Modifiers;
-            CapturedVirtualKey = current.VirtualKey;
+            CapturedModifiers = currentModifiers;
+            CapturedVirtualKey = currentVk;
 
-            Text = "Настройка горячей клавиши — Spotify Quick Add";
+            Text = "Горячая клавиша: " + actionTitle;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -500,7 +554,7 @@ namespace SpotifyQuickAdd
 
             var infoLabel = new Label
             {
-                Text = "Нажми нужную клавишу или комбинацию на клавиатуре\n(например: F7, Num +, Page Up, Ctrl + Up):",
+                Text = "Нажми новую клавишу для «" + actionTitle + "»\n(например: F7, F10, Num +, Page Up, Ctrl + Alt + →):",
                 Location = new Point(20, 18),
                 Size = new Size(380, 40),
                 Font = new Font("Segoe UI", 9.5f),
@@ -509,7 +563,7 @@ namespace SpotifyQuickAdd
 
             _previewLabel = new Label
             {
-                Text = current.FormatHotkey(),
+                Text = AppConfig.FormatCombo(currentModifiers, currentVk),
                 Location = new Point(20, 68),
                 Size = new Size(380, 44),
                 TextAlign = ContentAlignment.MiddleCenter,
@@ -1127,7 +1181,10 @@ namespace SpotifyQuickAdd
         private readonly ToolStripMenuItem _playlistMenuItem;
         private readonly ToolStripMenuItem _addNowMenuItem;
         private readonly ToolStripMenuItem _pickPlaylistMenuItem;
-        private readonly ToolStripMenuItem _hotkeyMenuItem;
+        private readonly ToolStripMenuItem _hotkeyAddMenuItem;
+        private readonly ToolStripMenuItem _hotkeyNextMenuItem;
+        private readonly ToolStripMenuItem _hotkeyPrevMenuItem;
+        private readonly ToolStripMenuItem _hotkeyPlayPauseMenuItem;
         private readonly ToolStripMenuItem _soundMenuItem;
         private readonly ToolStripMenuItem _overlayMenuItem;
         private readonly ToolStripMenuItem _autorunMenuItem;
@@ -1167,8 +1224,12 @@ namespace SpotifyQuickAdd
             _statusMenuItem = new ToolStripMenuItem("⚪ Ожидание подключения Spotify...") { Enabled = false };
             _playlistMenuItem = new ToolStripMenuItem("Плейлист: не выбран") { Enabled = false };
 
-            _addNowMenuItem = new ToolStripMenuItem("⚡ Добавить текущий трек сейчас", null, (_, __) => TriggerQuickAdd());
+            _addNowMenuItem = new ToolStripMenuItem("⚡ Добавить текущий трек сейчас", null, (_, __) => TriggerSpotifyAction("quick_add"));
             _addNowMenuItem.Font = new Font(menu.Font, FontStyle.Bold);
+
+            var nextNowMenuItem = new ToolStripMenuItem("⏭ Следующий трек", null, (_, __) => TriggerSpotifyAction("next_track"));
+            var prevNowMenuItem = new ToolStripMenuItem("⏮ Предыдущий трек", null, (_, __) => TriggerSpotifyAction("prev_track"));
+            var playPauseNowMenuItem = new ToolStripMenuItem("⏯ Пауза / Воспроизведение", null, (_, __) => TriggerSpotifyAction("toggle_play"));
 
             _pickPlaylistMenuItem = new ToolStripMenuItem("🎵 Выбрать целевой плейлист в Spotify...", null, (_, __) =>
             {
@@ -1178,7 +1239,15 @@ namespace SpotifyQuickAdd
                 }
             });
 
-            _hotkeyMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog());
+            var hotkeysRootMenu = new ToolStripMenuItem("⌨ Горячие клавиши (в игре)");
+            _hotkeyAddMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_QUICK_ADD));
+            _hotkeyNextMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_NEXT_TRACK));
+            _hotkeyPrevMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_PREV_TRACK));
+            _hotkeyPlayPauseMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_PLAY_PAUSE));
+            hotkeysRootMenu.DropDownItems.Add(_hotkeyAddMenuItem);
+            hotkeysRootMenu.DropDownItems.Add(_hotkeyNextMenuItem);
+            hotkeysRootMenu.DropDownItems.Add(_hotkeyPrevMenuItem);
+            hotkeysRootMenu.DropDownItems.Add(_hotkeyPlayPauseMenuItem);
 
             _soundMenuItem = new ToolStripMenuItem("🔊 Звуковой сигнал при добавлении", null, (_, __) =>
             {
@@ -1205,8 +1274,12 @@ namespace SpotifyQuickAdd
             menu.Items.Add(_playlistMenuItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_addNowMenuItem);
+            menu.Items.Add(nextNowMenuItem);
+            menu.Items.Add(prevNowMenuItem);
+            menu.Items.Add(playPauseNowMenuItem);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_pickPlaylistMenuItem);
-            menu.Items.Add(_hotkeyMenuItem);
+            menu.Items.Add(hotkeysRootMenu);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_soundMenuItem);
             menu.Items.Add(_overlayMenuItem);
@@ -1221,12 +1294,11 @@ namespace SpotifyQuickAdd
                 Visible = true,
                 Text = "Spotify Quick Add"
             };
-            _trayIcon.DoubleClick += (_, __) => TriggerQuickAdd();
+            _trayIcon.DoubleClick += (_, __) => TriggerSpotifyAction("quick_add");
 
             _hotkeyWindow = new HotkeyWindow();
-            _hotkeyWindow.HotkeyPressed += (_, __) => TriggerQuickAdd();
-            bool hkOk = _hotkeyWindow.Register(_config.Modifiers, _config.VirtualKey);
-            UpdateHotkeyLabel(hkOk);
+            _hotkeyWindow.HotkeyPressed += OnGlobalHotkeyPressed;
+            bool hkOk = RegisterAllHotkeys();
 
             _server = new LocalBridgeServer(_config.Port);
             _server.ConnectionStateChanged += connected =>
@@ -1266,9 +1338,32 @@ namespace SpotifyQuickAdd
             }
         }
 
-        private void TriggerQuickAdd()
+        private bool RegisterAllHotkeys()
         {
-            WriteLog("TriggerQuickAdd invoked. SpotifyConnected=" + _server.IsSpotifyConnected);
+            bool okAdd = _hotkeyWindow.Register(HotkeyWindow.ID_QUICK_ADD, _config.Modifiers, _config.VirtualKey);
+            bool okNext = _hotkeyWindow.Register(HotkeyWindow.ID_NEXT_TRACK, _config.NextModifiers, _config.NextVirtualKey);
+            bool okPrev = _hotkeyWindow.Register(HotkeyWindow.ID_PREV_TRACK, _config.PrevModifiers, _config.PrevVirtualKey);
+            bool okPlay = _hotkeyWindow.Register(HotkeyWindow.ID_PLAY_PAUSE, _config.PlayPauseModifiers, _config.PlayPauseVirtualKey);
+
+            _hotkeyAddMenuItem.Text = (okAdd ? "⚡ Добавить трек: " : "⚠ Добавить (занят): ") + AppConfig.FormatCombo(_config.Modifiers, _config.VirtualKey);
+            _hotkeyNextMenuItem.Text = (okNext ? "⏭ Следующий трек: " : "⚠ След. трек (занят): ") + AppConfig.FormatCombo(_config.NextModifiers, _config.NextVirtualKey);
+            _hotkeyPrevMenuItem.Text = (okPrev ? "⏮ Предыдущий трек: " : "⚠ Пред. трек (занят): ") + AppConfig.FormatCombo(_config.PrevModifiers, _config.PrevVirtualKey);
+            _hotkeyPlayPauseMenuItem.Text = (okPlay ? "⏯ Пауза / Плей: " : "⚠ Пауза (занят): ") + AppConfig.FormatCombo(_config.PlayPauseModifiers, _config.PlayPauseVirtualKey);
+
+            return okAdd;
+        }
+
+        private void OnGlobalHotkeyPressed(int id)
+        {
+            if (id == HotkeyWindow.ID_QUICK_ADD) TriggerSpotifyAction("quick_add");
+            else if (id == HotkeyWindow.ID_NEXT_TRACK) TriggerSpotifyAction("next_track");
+            else if (id == HotkeyWindow.ID_PREV_TRACK) TriggerSpotifyAction("prev_track");
+            else if (id == HotkeyWindow.ID_PLAY_PAUSE) TriggerSpotifyAction("toggle_play");
+        }
+
+        private void TriggerSpotifyAction(string action)
+        {
+            WriteLog("TriggerSpotifyAction=" + action + " SpotifyConnected=" + _server.IsSpotifyConnected);
             if (!_server.IsSpotifyConnected)
             {
                 if (_config.SoundEnabled) ChimePlayer.PlayError();
@@ -1281,7 +1376,7 @@ namespace SpotifyQuickAdd
                 return;
             }
 
-            _server.SendCommand("quick_add");
+            _server.SendCommand(action);
         }
 
         private void HandlePluginMessage(Dictionary<string, object> msg)
@@ -1308,7 +1403,17 @@ namespace SpotifyQuickAdd
                     UpdateConnectionUi(true);
                 }
 
-                if (status == "added")
+                if (status == "playback")
+                {
+                    string header = GetStr(msg, "header");
+                    ShowFeedback(
+                        !string.IsNullOrEmpty(header) ? header : "🎵 Плеер",
+                        track,
+                        Color.FromArgb(56, 189, 248),
+                        true
+                    );
+                }
+                else if (status == "added")
                 {
                     if (_config.SoundEnabled) ChimePlayer.PlayAdded();
                     ShowFeedback(
@@ -1348,14 +1453,6 @@ namespace SpotifyQuickAdd
             _toastForm.ShowToast(header, subtext, accent);
         }
 
-        private void UpdateHotkeyLabel(bool registeredOk)
-        {
-            string hk = _config.FormatHotkey();
-            _hotkeyMenuItem.Text = registeredOk
-                ? "⌨ Изменить хоткей... (сейчас: " + hk + ")"
-                : "⚠ Хоткей занят! Нажми, чтобы сменить (" + hk + ")";
-        }
-
         private void UpdateConnectionUi(bool connected)
         {
             _trayIcon.Icon = connected ? _onlineIcon : _offlineIcon;
@@ -1374,29 +1471,69 @@ namespace SpotifyQuickAdd
             _trayIcon.Text = tip;
         }
 
-        private void OpenHotkeyDialog()
+        private void OpenHotkeyDialog(int slotId)
         {
-            // Временно снимаем текущий хоткей, чтобы его можно было переназначить
-            _hotkeyWindow.Unregister();
+            string title = "Добавить трек";
+            uint curMod = _config.Modifiers;
+            uint curVk = _config.VirtualKey;
 
-            using (var dlg = new HotkeyCaptureForm(_config))
+            if (slotId == HotkeyWindow.ID_NEXT_TRACK)
+            {
+                title = "Следующий трек";
+                curMod = _config.NextModifiers;
+                curVk = _config.NextVirtualKey;
+            }
+            else if (slotId == HotkeyWindow.ID_PREV_TRACK)
+            {
+                title = "Предыдущий трек";
+                curMod = _config.PrevModifiers;
+                curVk = _config.PrevVirtualKey;
+            }
+            else if (slotId == HotkeyWindow.ID_PLAY_PAUSE)
+            {
+                title = "Пауза / Плей";
+                curMod = _config.PlayPauseModifiers;
+                curVk = _config.PlayPauseVirtualKey;
+            }
+
+            _hotkeyWindow.Unregister(slotId);
+
+            using (var dlg = new HotkeyCaptureForm(title, curMod, curVk))
             {
                 if (dlg.ShowDialog() == DialogResult.OK)
                 {
-                    uint prevMod = _config.Modifiers;
-                    uint prevVk = _config.VirtualKey;
+                    uint newMod = dlg.CapturedModifiers;
+                    uint newVk = dlg.CapturedVirtualKey;
 
-                    _config.Modifiers = dlg.CapturedModifiers;
-                    _config.VirtualKey = dlg.CapturedVirtualKey;
-
-                    if (_hotkeyWindow.Register(_config.Modifiers, _config.VirtualKey))
+                    if (_hotkeyWindow.Register(slotId, newMod, newVk))
                     {
+                        if (slotId == HotkeyWindow.ID_QUICK_ADD)
+                        {
+                            _config.Modifiers = newMod;
+                            _config.VirtualKey = newVk;
+                        }
+                        else if (slotId == HotkeyWindow.ID_NEXT_TRACK)
+                        {
+                            _config.NextModifiers = newMod;
+                            _config.NextVirtualKey = newVk;
+                        }
+                        else if (slotId == HotkeyWindow.ID_PREV_TRACK)
+                        {
+                            _config.PrevModifiers = newMod;
+                            _config.PrevVirtualKey = newVk;
+                        }
+                        else if (slotId == HotkeyWindow.ID_PLAY_PAUSE)
+                        {
+                            _config.PlayPauseModifiers = newMod;
+                            _config.PlayPauseVirtualKey = newVk;
+                        }
+
                         _config.Save();
-                        UpdateHotkeyLabel(true);
+                        RegisterAllHotkeys();
                         UpdateConnectionUi(_server.IsSpotifyConnected);
                         ShowFeedback(
-                            "⌨ Новый хоткей: " + _config.FormatHotkey(),
-                            "Работает поверх Dota 2 и любых других окон",
+                            "⌨ " + title + ": " + AppConfig.FormatCombo(newMod, newVk),
+                            "Работает поверх Dota 2 и любых других игр",
                             Color.FromArgb(30, 215, 96),
                             false
                         );
@@ -1404,18 +1541,15 @@ namespace SpotifyQuickAdd
                     }
 
                     MessageBox.Show(
-                        "Комбинация " + _config.FormatHotkey() + " уже занята другой программой в Windows.\nВыбери другую клавишу.",
+                        "Комбинация " + AppConfig.FormatCombo(newMod, newVk) + " уже занята другой программой в Windows.\nВыбери другую клавишу.",
                         "Spotify Quick Add",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning
                     );
-                    _config.Modifiers = prevMod;
-                    _config.VirtualKey = prevVk;
                 }
             }
 
-            bool restored = _hotkeyWindow.Register(_config.Modifiers, _config.VirtualKey);
-            UpdateHotkeyLabel(restored);
+            RegisterAllHotkeys();
         }
 
         private static bool IsAutorunEnabled()

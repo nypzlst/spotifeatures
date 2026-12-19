@@ -41,8 +41,9 @@ if echo "$staged" | grep -q 'tray-helper/.*\.cs$'; then
   [ -x "$csc" ] || csc="/c/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe"
   if [ -x "$csc" ]; then
     tmp="${TMPDIR:-/tmp}/sqa-precommit.exe"
-    if ! "$csc" /nologo /codepage:65001 /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$(cygpath -w "$tmp" 2>/dev/null || echo "$tmp")" tray-helper/SpotifyQuickAddTray.cs >/tmp/sqa-csc.txt 2>&1; then
-      err "SpotifyQuickAddTray.cs не компилируется:"; grep -i 'error' /tmp/sqa-csc.txt | head -5
+    outwin=$(cygpath -w "$tmp" 2>/dev/null || echo "$tmp")
+    if ! MSYS_NO_PATHCONV=1 "$csc" -nologo -codepage:65001 -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll "-out:$outwin" 'tray-helper\SpotifyQuickAddTray.cs' >/tmp/sqa-csc.txt 2>&1; then
+      err "SpotifyQuickAddTray.cs не компилируется:"; grep -a -i 'error' /tmp/sqa-csc.txt | head -5
     fi
     rm -f "$tmp"
   fi

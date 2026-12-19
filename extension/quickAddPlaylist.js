@@ -839,11 +839,60 @@
         }
     }
 
+    function waitForTrackLabelChange(prevUri, timeoutMs = 650) {
+        return new Promise((resolve) => {
+            const finish = () => {
+                const info = getCurrentTrackInfo();
+                resolve(info && !info.isUnsupported ? info.label : "");
+            };
+            const timer = setTimeout(() => {
+                Spicetify.Player.removeEventListener("songchange", onChanged);
+                finish();
+            }, timeoutMs);
+            function onChanged() {
+                const cur = getCurrentTrackInfo();
+                if (cur && cur.uri && cur.uri !== prevUri) {
+                    clearTimeout(timer);
+                    Spicetify.Player.removeEventListener("songchange", onChanged);
+                    finish();
+                }
+            }
+            Spicetify.Player.addEventListener("songchange", onChanged);
+        });
+    }
+
     async function handleIncomingCommand(msg) {
         if (!msg || typeof msg !== "object") return;
         if (msg.action === "quick_add") {
             const result = await quickAddCurrentTrack("hotkey");
             sendResultToHelper(result);
+        } else if (msg.action === "next_track") {
+            const prevUri = getCurrentTrackInfo()?.uri || "";
+            Spicetify.Player.next();
+            const label = await waitForTrackLabelChange(prevUri);
+            sendResultToHelper({
+                status: "playback",
+                header: "⏭ Следующий трек",
+                track: label,
+            });
+        } else if (msg.action === "prev_track") {
+            const prevUri = getCurrentTrackInfo()?.uri || "";
+            Spicetify.Player.back();
+            const label = await waitForTrackLabelChange(prevUri);
+            sendResultToHelper({
+                status: "playback",
+                header: "⏮ Предыдущий трек",
+                track: label,
+            });
+        } else if (msg.action === "toggle_play") {
+            const wasPlaying = Boolean(Spicetify.Player.isPlaying?.());
+            Spicetify.Player.togglePlay();
+            const info = getCurrentTrackInfo();
+            sendResultToHelper({
+                status: "playback",
+                header: wasPlaying ? "⏸ Пауза" : "▶ Воспроизведение",
+                track: info && !info.isUnsupported ? info.label : "",
+            });
         } else if (msg.action === "open_settings") {
             openSettingsModal();
         } else if (msg.action === "get_state") {
