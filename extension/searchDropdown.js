@@ -380,36 +380,84 @@
         return sorted[0]?.url || "";
     }
 
-    const SEARCH_DESKTOP_FALLBACK_DEF = {
-        name: "searchDesktop",
-        operation: "query",
-        sha256Hash: "f1f1c151cd392433ef4d2683a10deb9adeefd660f29692d8539ce450d2dfdb96",
-        value: null,
+    // Хэши Pathfinder GraphQL (автоматически подтягиваются из текущего бандла xpui-routes-search.js + резервные для 1.3.14+)
+    const FALLBACK_HASHES = {
+        searchDesktop: "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc",
+        searchTracks: "220d098228a4eaf216b39e8c147865244959c4cc6fd82d394d88afda0b710929",
+        searchArtists: "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d",
+        searchAlbums: "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9",
+        searchPlaylists: "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58",
     };
 
-    function parseGraphqlEntity(wrapper) {
-        const d = wrapper?.data || wrapper;
-        const type = d?.__typename;
-        if (!d || !d.uri || !type) return null;
+    let extractedHashesPromise = null;
 
-        if (type === "Track") {
+    function getLiveGraphqlHashes() {
+        if (extractedHashesPromise) return extractedHashesPromise;
+        extractedHashesPromise = (async () => {
+            const hashes = { ...FALLBACK_HASHES };
+            try {
+                const resp = await fetch("/xpui-routes-search.js");
+                if (resp.ok) {
+                    const code = await resp.text();
+                    const re = /"(searchDesktop|searchTracks|searchArtists|searchAlbums|searchPlaylists)","query","([a-f0-9]{64})"/g;
+                    let m;
+                    while ((m = re.exec(code)) !== null) {
+                        hashes[m[1]] = m[2];
+                    }
+                }
+            } catch (_) {}
+            return hashes;
+        })();
+        return extractedHashesPromise;
+    }
+
+    function buildQueryDef(opName, hashes) {
+        if (Spicetify.GraphQL?.Definitions?.[opName]) {
+            return Spicetify.GraphQL.Definitions[opName];
+        }
+        return {
+            name: opName,
+            operation: "query",
+            sha256Hash: hashes[opName] || FALLBACK_HASHES[opName],
+            value: null,
+        };
+    }
+
+    function parseGraphqlEntity(wrapper) {
+        if (!wrapper) return null;
+        const wrapperType = wrapper.__typename || "";
+        const d = wrapper.data || wrapper;
+        const uri = d?.uri || wrapper?.uri || "";
+        if (!d || !uri) return null;
+
+        let type = (d.__typename || wrapperType.replace(/ResponseWrapper$/i, "")).toLowerCase();
+        if (!type || type === "unknown") {
+            const uriParts = uri.split(":");
+            if (uriParts.length >= 2) type = uriParts[1].toLowerCase();
+        }
+
+        if (type === "track") {
             const artists = Array.isArray(d.artists?.items)
                 ? d.artists.items
                       .map((a) => a?.profile?.name || a?.name)
                       .filter(Boolean)
                       .join(", ")
                 : "";
-            const sources = d.albumOfTrack?.coverArt?.sources || [];
+            const sources =
+                d.albumOfTrack?.coverArt?.sources ||
+                d.album?.coverArt?.sources ||
+                d.album?.images ||
+                [];
             return {
                 kind: "track",
-                uri: d.uri,
+                uri,
                 title: d.name || "Трек",
                 subtitle: artists ? `Трек • ${artists}` : "Трек",
                 imageUrl: pickSmallestImage(sources),
             };
         }
 
-        if (type === "Artist") {
+        if (type === "artist") {
             const sources =
                 d.visuals?.avatarImage?.sources ||
                 d.avatar?.sources ||
@@ -417,31 +465,31 @@
                 [];
             return {
                 kind: "artist",
-                uri: d.uri,
+                uri,
                 title: d.profile?.name || d.name || "Исполнитель",
                 subtitle: "Исполнитель",
                 imageUrl: pickSmallestImage(sources),
             };
         }
 
-        if (type === "Album") {
+        if (type === "album") {
             const artists = Array.isArray(d.artists?.items)
                 ? d.artists.items
                       .map((a) => a?.profile?.name || a?.name)
                       .filter(Boolean)
                       .join(", ")
                 : "";
-            const sources = d.coverArt?.sources || [];
+            const sources = d.coverArt?.sources || d.images || [];
             return {
                 kind: "album",
-                uri: d.uri,
+                uri,
                 title: d.name || "Альбом",
                 subtitle: artists ? `Альбом • ${artists}` : "Альбом",
                 imageUrl: pickSmallestImage(sources),
             };
         }
 
-        if (type === "Playlist") {
+        if (type === "playlist" || type === "playlist-v2") {
             const owner =
                 d.ownerV2?.data?.name ||
                 d.ownerV2?.data?.username ||
@@ -449,10 +497,10 @@
                 "";
             const sources = Array.isArray(d.images?.items)
                 ? d.images.items.flatMap((img) => img?.sources || [])
-                : [];
+                : d.images || [];
             return {
                 kind: "playlist",
-                uri: d.uri,
+                uri,
                 title: d.name || "Плейлист",
                 subtitle: owner ? `Плейлист • ${owner}` : "Плейлист",
                 imageUrl: pickSmallestImage(sources),
@@ -462,24 +510,8 @@
         return null;
     }
 
-    async function fetchSearchSuggestions(query) {
-        const def =
-            Spicetify.GraphQL?.Definitions?.searchDesktop || SEARCH_DESKTOP_FALLBACK_DEF;
-
-        const resp = await Spicetify.GraphQL.Request(def, {
-            searchTerm: query,
-            offset: 0,
-            limit: 6,
-            numberOfTopResults: 5,
-            includeAudiobooks: false,
-            includeArtistHasConcertsField: false,
-            includePreReleases: true,
-            includeLocalConcertsField: false,
-        });
-
-        const u = resp?.data?.searchV2;
+    function collectFromSearchV2(u) {
         if (!u) return [];
-
         const items = [];
         const seen = new Set();
 
@@ -489,27 +521,25 @@
             items.push(parsed);
         }
 
-        // 1. Лучшие совпадения Spotify (topResultsV2 — именно то, что Spotify ставит на 1-е место)
         const topWrappers = Array.isArray(u.topResultsV2?.itemsV2)
             ? u.topResultsV2.itemsV2
+            : Array.isArray(u.topResults?.itemsV2)
+            ? u.topResults.itemsV2
             : [];
         for (const entry of topWrappers.slice(0, 4)) {
             pushUnique(parseGraphqlEntity(entry?.item || entry));
         }
 
-        // 2. Треки (tracksV2 — чтобы всегда было много подходящих и похожих треков, как Fool — bôa)
         const trackWrappers = Array.isArray(u.tracksV2?.items) ? u.tracksV2.items : [];
         for (const entry of trackWrappers.slice(0, 6)) {
             pushUnique(parseGraphqlEntity(entry?.item || entry));
         }
 
-        // 3. Артисты
         const artistWrappers = Array.isArray(u.artists?.items) ? u.artists.items : [];
         for (const entry of artistWrappers.slice(0, 2)) {
             pushUnique(parseGraphqlEntity(entry?.item || entry));
         }
 
-        // 4. Альбомы и плейлисты
         const albumWrappers = Array.isArray(u.albumsV2?.items) ? u.albumsV2.items : [];
         for (const entry of albumWrappers.slice(0, 2)) {
             pushUnique(parseGraphqlEntity(entry?.item || entry));
@@ -521,6 +551,60 @@
         }
 
         return items.slice(0, 9);
+    }
+
+    async function fetchSearchSuggestions(query) {
+        const hashes = await getLiveGraphqlHashes();
+
+        // Попытка 1: единый запрос searchDesktop (со всеми полями Spotify 1.3.14+ и 1.2.x)
+        try {
+            const desktopDef = buildQueryDef("searchDesktop", hashes);
+            const resp = await Spicetify.GraphQL.Request(desktopDef, {
+                searchTerm: query,
+                offset: 0,
+                limit: 8,
+                numberOfTopResults: 5,
+                includeAudiobooks: true,
+                includeArtistHasConcertsField: false,
+                includePreReleases: true,
+                includeAlbumPreReleases: false,
+                includeAuthors: false,
+                includeEpisodeContentRatingsV2: false,
+                includeLocalConcertsField: false,
+                isPrefix: null,
+                sectionFilters: ["GENERIC"],
+                clientFeatures: [],
+            });
+            const collected = collectFromSearchV2(resp?.data?.searchV2);
+            if (collected.length > 0) return collected;
+        } catch (e1) {
+            console.warn("[SearchDropdown] searchDesktop fallback:", e1);
+        }
+
+        // Попытка 2: параллельный запрос по категориям (searchTracks + searchArtists + searchAlbums)
+        const catVars = {
+            searchTerm: query,
+            offset: 0,
+            limit: 6,
+            numberOfTopResults: 5,
+            includeAudiobooks: false,
+            includePreReleases: false,
+            includeAlbumPreReleases: false,
+            includeAuthors: false,
+            includeEpisodeContentRatingsV2: false,
+        };
+
+        const [trResp, arResp, alResp] = await Promise.all([
+            Spicetify.GraphQL.Request(buildQueryDef("searchTracks", hashes), catVars).catch(() => null),
+            Spicetify.GraphQL.Request(buildQueryDef("searchArtists", hashes), catVars).catch(() => null),
+            Spicetify.GraphQL.Request(buildQueryDef("searchAlbums", hashes), catVars).catch(() => null),
+        ]);
+
+        return collectFromSearchV2({
+            tracksV2: trResp?.data?.searchV2?.tracksV2,
+            artists: arResp?.data?.searchV2?.artists,
+            albumsV2: alResp?.data?.searchV2?.albumsV2,
+        });
     }
 
     function renderRecentView() {
