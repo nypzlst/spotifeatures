@@ -738,6 +738,18 @@ namespace SpotifyQuickAdd
                         }
                     }
 
+                    // Безопасность: принимаем запросы только от клиента Spotify (xpui).
+                    // Браузер не даёт сайтам подделать Origin, поэтому чужие страницы
+                    // (включая no-cors fetch и WebSocket) получат 403.
+                    string origin;
+                    headers.TryGetValue("Origin", out origin);
+                    if (!IsAllowedOrigin(origin))
+                    {
+                        LogRejectedOrigin(origin, rawPath);
+                        WriteForbidden(stream);
+                        return;
+                    }
+
                     string upgrade;
                     string wsKey;
                     if (headers.TryGetValue("Upgrade", out upgrade) &&
@@ -752,6 +764,43 @@ namespace SpotifyQuickAdd
                 }
                 catch { }
             }
+        }
+
+        private const string AllowedOrigin = "https://xpui.app.spotify.com";
+
+        private static bool IsAllowedOrigin(string origin)
+        {
+            return origin != null && string.Equals(origin, AllowedOrigin, StringComparison.Ordinal);
+        }
+
+        private static void WriteForbidden(Stream stream)
+        {
+            byte[] body = Encoding.UTF8.GetBytes("{\"error\":\"forbidden\"}");
+            string h = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n";
+            byte[] hb = Encoding.ASCII.GetBytes(h);
+            stream.Write(hb, 0, hb.Length);
+            stream.Write(body, 0, body.Length);
+            stream.Flush();
+        }
+
+        private static readonly object _rejectLogLock = new object();
+
+        private static void LogRejectedOrigin(string origin, string path)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                string file = Path.Combine(dir, "rejected.log");
+                lock (_rejectLogLock)
+                {
+                    if (File.Exists(file) && new FileInfo(file).Length > 16 * 1024) File.WriteAllText(file, "");
+                    string o = origin == null ? "<none>" : origin;
+                    if (o.Length > 120) o = o.Substring(0, 120);
+                    string p = path == null ? "" : (path.Length > 60 ? path.Substring(0, 60) : path);
+                    File.AppendAllText(file, DateTime.Now.ToString("HH:mm:ss") + " origin=" + o + " path=" + p + "\r\n", Encoding.UTF8);
+                }
+            }
+            catch { }
         }
 
         private void HandleWebSocketSession(NetworkStream stream, string wsKey)
@@ -994,7 +1043,8 @@ namespace SpotifyQuickAdd
                 "HTTP/1.1 " + status + "\r\n" +
                 "Content-Type: " + contentType + "; charset=utf-8\r\n" +
                 "Content-Length: " + bodyBytes.Length + "\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Origin: " + AllowedOrigin + "\r\n" +
+                "Vary: Origin\r\n" +
                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
                 "Access-Control-Allow-Headers: Content-Type\r\n" +
                 "Access-Control-Allow-Private-Network: true\r\n" +
