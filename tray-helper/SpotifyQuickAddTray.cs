@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -375,6 +376,100 @@ namespace SpotifyQuickAdd
         }
     }
 
+    // Кэш обложек треков (асинхронная подгрузка только с официального CDN Spotify)
+    internal static class CoverArtCache
+    {
+        private static readonly object LockObj = new object();
+        private static readonly Dictionary<string, Bitmap> Cache = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+        private static readonly Queue<string> Order = new Queue<string>();
+        private static readonly HashSet<string> InFlight = new HashSet<string>(StringComparer.Ordinal);
+        private const int MaxEntries = 24;
+
+        public static bool IsAllowedCoverUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            return url.StartsWith("https://i.scdn.co/", StringComparison.OrdinalIgnoreCase)
+                || url.StartsWith("https://mosaic.scdn.co/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static Bitmap TryGetCached(string url)
+        {
+            if (!IsAllowedCoverUrl(url)) return null;
+            lock (LockObj)
+            {
+                Bitmap bmp;
+                return Cache.TryGetValue(url, out bmp) ? bmp : null;
+            }
+        }
+
+        public static void FetchAsync(string url, Action<string, Bitmap> onLoaded)
+        {
+            if (!IsAllowedCoverUrl(url)) return;
+            lock (LockObj)
+            {
+                Bitmap existing;
+                if (Cache.TryGetValue(url, out existing))
+                {
+                    if (onLoaded != null) onLoaded(url, existing);
+                    return;
+                }
+                if (InFlight.Contains(url)) return;
+                InFlight.Add(url);
+            }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Bitmap result = null;
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Timeout = 2500;
+                    req.ReadWriteTimeout = 2500;
+                    req.UserAgent = "SpotifyQuickAddTray/1.0";
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var stream = resp.GetResponseStream())
+                    {
+                        if (stream != null)
+                        {
+                            using (var raw = Image.FromStream(stream))
+                            {
+                                var thumb = new Bitmap(52, 52);
+                                using (var g = Graphics.FromImage(thumb))
+                                {
+                                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                                    g.DrawImage(raw, 0, 0, 52, 52);
+                                }
+                                result = thumb;
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                lock (LockObj)
+                {
+                    InFlight.Remove(url);
+                    if (result != null && !Cache.ContainsKey(url))
+                    {
+                        if (Order.Count >= MaxEntries)
+                        {
+                            string oldest = Order.Dequeue();
+                            Cache.Remove(oldest);
+                        }
+                        Cache[url] = result;
+                        Order.Enqueue(url);
+                    }
+                }
+
+                if (result != null && onLoaded != null)
+                {
+                    onLoaded(url, result);
+                }
+            });
+        }
+    }
+
     // Не перехватывающий фокус и прозрачный для кликов мыши OSD-тост поверх безрамочных игр (Dota 2)
     internal sealed class OsdToastForm : Form
     {
@@ -383,6 +478,8 @@ namespace SpotifyQuickAdd
         private string _header = "";
         private string _subtext = "";
         private Color _accentColor = Color.FromArgb(30, 215, 96);
+        private Image _coverImage = null;
+        private string _coverUrl = "";
 
         public OsdToastForm()
         {
@@ -390,8 +487,8 @@ namespace SpotifyQuickAdd
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             DoubleBuffered = true;
-            Width = 370;
-            Height = 68;
+            Width = 404;
+            Height = 76;
             BackColor = Color.FromArgb(20, 22, 24);
             Opacity = 0.94;
 
@@ -418,11 +515,13 @@ namespace SpotifyQuickAdd
             }
         }
 
-        public void ShowToast(string header, string subtext, Color accent)
+        public void ShowToast(string header, string subtext, Color accent, Image coverImage = null, string coverUrl = "")
         {
             _header = header ?? "";
             _subtext = subtext ?? "";
             _accentColor = accent;
+            _coverImage = coverImage;
+            _coverUrl = coverUrl ?? "";
             _ticks = 0;
             Opacity = 0.94;
 
@@ -450,6 +549,15 @@ namespace SpotifyQuickAdd
             _timer.Start();
         }
 
+        public void UpdateCoverIfMatching(string url, Image coverImage)
+        {
+            if (Visible && !string.IsNullOrEmpty(url) && string.Equals(_coverUrl, url, StringComparison.Ordinal) && coverImage != null)
+            {
+                _coverImage = coverImage;
+                Invalidate();
+            }
+        }
+
         private void OnTimerTick(object sender, EventArgs e)
         {
             _ticks++;
@@ -474,7 +582,7 @@ namespace SpotifyQuickAdd
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var bgBrush = new SolidBrush(Color.FromArgb(22, 24, 27)))
+            using (var bgBrush = new SolidBrush(Color.FromArgb(20, 22, 26)))
             {
                 g.FillRectangle(bgBrush, 0, 0, Width, Height);
             }
@@ -489,6 +597,24 @@ namespace SpotifyQuickAdd
                 g.DrawRectangle(borderPen, rect);
             }
 
+            int textX = 16;
+            if (_coverImage != null)
+            {
+                int artX = 14;
+                int artY = (Height - 52) / 2;
+                try
+                {
+                    g.DrawImage(_coverImage, artX, artY, 52, 52);
+                    using (var artBorder = new Pen(Color.FromArgb(65, 255, 255, 255), 1f))
+                    {
+                        g.DrawRectangle(artBorder, artX, artY, 51, 51);
+                    }
+                    textX = artX + 52 + 12;
+                }
+                catch { }
+            }
+
+            int textWidth = Math.Max(40, Width - textX - 12);
             var flags = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
 
             using (var titleFont = new Font("Segoe UI Semibold", 10.2f, FontStyle.Bold))
@@ -500,7 +626,7 @@ namespace SpotifyQuickAdd
                         g,
                         _header,
                         titleFont,
-                        new Rectangle(16, 11, Width - 26, 22),
+                        new Rectangle(textX, 15, textWidth, 22),
                         _accentColor,
                         flags
                     );
@@ -508,7 +634,7 @@ namespace SpotifyQuickAdd
                         g,
                         _subtext,
                         subFont,
-                        new Rectangle(16, 35, Width - 26, 22),
+                        new Rectangle(textX, 39, textWidth, 22),
                         Color.FromArgb(235, 238, 242),
                         flags
                     );
@@ -519,7 +645,7 @@ namespace SpotifyQuickAdd
                         g,
                         _header,
                         titleFont,
-                        new Rectangle(16, 23, Width - 26, 24),
+                        new Rectangle(textX, 26, textWidth, 24),
                         Color.FromArgb(240, 240, 240),
                         flags
                     );
@@ -1188,6 +1314,10 @@ namespace SpotifyQuickAdd
         private readonly ToolStripMenuItem _soundMenuItem;
         private readonly ToolStripMenuItem _overlayMenuItem;
         private readonly ToolStripMenuItem _autorunMenuItem;
+        private readonly ToolStripMenuItem _repairSpicetifyMenuItem;
+        private readonly System.Windows.Forms.Timer _spicetifyWatchdogTimer;
+        private bool _isRepairingSpicetify = false;
+        private bool _notifiedSpicetifyReset = false;
 
         private readonly string _exeDir;
         private string _targetPlaylistName = "";
@@ -1268,6 +1398,8 @@ namespace SpotifyQuickAdd
                 Checked = IsAutorunEnabled()
             };
 
+            _repairSpicetifyMenuItem = new ToolStripMenuItem("🔄 Проверить / починить Spicetify", null, (_, __) => RepairSpicetifyAsync(true));
+
             var exitMenuItem = new ToolStripMenuItem("Выход", null, (_, __) => ExitApplication());
 
             menu.Items.Add(_statusMenuItem);
@@ -1280,6 +1412,7 @@ namespace SpotifyQuickAdd
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_pickPlaylistMenuItem);
             menu.Items.Add(hotkeysRootMenu);
+            menu.Items.Add(_repairSpicetifyMenuItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_soundMenuItem);
             menu.Items.Add(_overlayMenuItem);
@@ -1325,6 +1458,16 @@ namespace SpotifyQuickAdd
             }
 
             UpdateConnectionUi(false);
+
+            // Авто-проверка слетевшего Spicetify после автообновления Spotify (при старте и каждые 30 минут)
+            _spicetifyWatchdogTimer = new System.Windows.Forms.Timer();
+            _spicetifyWatchdogTimer.Interval = 6000;
+            _spicetifyWatchdogTimer.Tick += (_, __) =>
+            {
+                _spicetifyWatchdogTimer.Interval = 30 * 60 * 1000;
+                CheckSpicetifyHealth();
+            };
+            _spicetifyWatchdogTimer.Start();
 
             bool silentStart = Array.Exists(args, a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
             if (!silentStart)
@@ -1396,6 +1539,7 @@ namespace SpotifyQuickAdd
                 string track = GetStr(msg, "track");
                 string playlist = GetStr(msg, "playlist");
                 string message = GetStr(msg, "message");
+                string coverUrl = GetStr(msg, "cover");
 
                 if (!string.IsNullOrEmpty(playlist))
                 {
@@ -1410,7 +1554,8 @@ namespace SpotifyQuickAdd
                         !string.IsNullOrEmpty(header) ? header : "🎵 Плеер",
                         track,
                         Color.FromArgb(56, 189, 248),
-                        true
+                        true,
+                        coverUrl
                     );
                 }
                 else if (status == "added")
@@ -1420,7 +1565,8 @@ namespace SpotifyQuickAdd
                         "✓ Добавлено в «" + playlist + "»",
                         track,
                         Color.FromArgb(30, 215, 96),
-                        true
+                        true,
+                        coverUrl
                     );
                 }
                 else if (status == "duplicate")
@@ -1430,7 +1576,8 @@ namespace SpotifyQuickAdd
                         "⚡ Уже есть в «" + playlist + "»",
                         track,
                         Color.FromArgb(255, 164, 43),
-                        true
+                        true,
+                        coverUrl
                     );
                 }
                 else
@@ -1440,17 +1587,153 @@ namespace SpotifyQuickAdd
                         "⚠ Quick Add",
                         !string.IsNullOrEmpty(message) ? message : "Не удалось добавить трек",
                         Color.FromArgb(233, 20, 41),
-                        true
+                        true,
+                        ""
                     );
                 }
             }
         }
 
-        private void ShowFeedback(string header, string subtext, Color accent, bool respectOverlaySetting)
+        private void ShowFeedback(string header, string subtext, Color accent, bool respectOverlaySetting, string coverUrl = "")
         {
             if (respectOverlaySetting && !_config.OverlayEnabled)
                 return;
-            _toastForm.ShowToast(header, subtext, accent);
+
+            Bitmap cached = CoverArtCache.TryGetCached(coverUrl);
+            _toastForm.ShowToast(header, subtext, accent, cached, coverUrl);
+
+            if (cached == null && CoverArtCache.IsAllowedCoverUrl(coverUrl))
+            {
+                CoverArtCache.FetchAsync(coverUrl, (loadedUrl, bmp) =>
+                {
+                    _uiContext.Post(_ => _toastForm.UpdateCoverIfMatching(loadedUrl, bmp), null);
+                });
+            }
+        }
+
+        private static string FindSpicetifyExe()
+        {
+            string[] candidates =
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"spicetify\spicetify.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @"spicetify-cli\spicetify.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".spicetify\spicetify.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"spicetify\spicetify.exe")
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return "";
+        }
+
+        private static bool IsSpicetifyPatched()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string extPath = Path.Combine(appData, @"Spotify\Apps\xpui\extensions\quickAddPlaylist.js");
+            return File.Exists(extPath);
+        }
+
+        private void CheckSpicetifyHealth()
+        {
+            try
+            {
+                if (_server.IsSpotifyConnected || IsSpicetifyPatched())
+                {
+                    _notifiedSpicetifyReset = false;
+                    _repairSpicetifyMenuItem.Text = "🔄 Проверить / починить Spicetify";
+                    return;
+                }
+
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                if (!File.Exists(Path.Combine(appData, @"Spotify\Spotify.exe"))) return;
+                if (string.IsNullOrEmpty(FindSpicetifyExe())) return;
+
+                _repairSpicetifyMenuItem.Text = "⚠ Починить Spicetify (слетел после обновления)";
+                if (!_notifiedSpicetifyReset)
+                {
+                    _notifiedSpicetifyReset = true;
+                    WriteLog("Spicetify watchdog detected missing patched extensions (Spotify likely updated).");
+                    ShowFeedback(
+                        "⚠ Spotify обновился — Spicetify слетел",
+                        "ПКМ по иконке в трее → «Починить Spicetify»",
+                        Color.FromArgb(255, 164, 43),
+                        false
+                    );
+                }
+            }
+            catch { }
+        }
+
+        private void RepairSpicetifyAsync(bool userInitiated)
+        {
+            if (_isRepairingSpicetify) return;
+
+            string exe = FindSpicetifyExe();
+            if (string.IsNullOrEmpty(exe))
+            {
+                if (userInitiated)
+                {
+                    ShowFeedback("⚠ Spicetify не найден", "Установи Spicetify или запусти install.bat", Color.FromArgb(233, 20, 41), false);
+                }
+                return;
+            }
+
+            if (userInitiated && IsSpicetifyPatched())
+            {
+                ShowFeedback("✓ Spicetify в порядке", "Все расширения SpotiFeatures активны", Color.FromArgb(30, 215, 96), false);
+                return;
+            }
+
+            _isRepairingSpicetify = true;
+            _repairSpicetifyMenuItem.Enabled = false;
+            _repairSpicetifyMenuItem.Text = "⏳ Восстановление Spicetify...";
+            ShowFeedback("🔄 Восстановление Spicetify...", "Выполняю backup apply", Color.FromArgb(56, 189, 248), false);
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = false;
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = exe,
+                        Arguments = "backup apply",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using (var proc = Process.Start(psi))
+                    {
+                        if (proc != null)
+                        {
+                            proc.WaitForExit(45000);
+                            ok = proc.ExitCode == 0 && IsSpicetifyPatched();
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteLog("RepairSpicetify failed: " + ex.Message);
+                }
+
+                _uiContext.Post(__ =>
+                {
+                    _isRepairingSpicetify = false;
+                    _repairSpicetifyMenuItem.Enabled = true;
+                    _repairSpicetifyMenuItem.Text = ok ? "🔄 Проверить / починить Spicetify" : "⚠ Починить Spicetify";
+                    if (ok)
+                    {
+                        _notifiedSpicetifyReset = false;
+                        ShowFeedback("✓ Spicetify восстановлен", "Расширения снова работают", Color.FromArgb(30, 215, 96), false);
+                    }
+                    else
+                    {
+                        ShowFeedback("⚠ Не удалось починить Spicetify", "Попробуй запустить install.bat вручную", Color.FromArgb(233, 20, 41), false);
+                    }
+                }, null);
+            });
         }
 
         private void UpdateConnectionUi(bool connected)
@@ -1639,6 +1922,8 @@ namespace SpotifyQuickAdd
 
         private void ExitApplication()
         {
+            _spicetifyWatchdogTimer.Stop();
+            _spicetifyWatchdogTimer.Dispose();
             _trayIcon.Visible = false;
             _hotkeyWindow.Dispose();
             _server.Dispose();

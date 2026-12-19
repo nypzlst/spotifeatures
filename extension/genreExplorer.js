@@ -255,16 +255,22 @@
         return card;
     }
 
+    const fillSeq = new WeakMap();
+
     async function fillCards(container, genreName, limit) {
+        const seq = (fillSeq.get(container) || 0) + 1;
+        fillSeq.set(container, seq);
         container.replaceChildren(el("div", "ge-msg", "Ищу плейлисты…"));
         try {
             const list = await searchGenrePlaylists(genreName, limit);
+            if (fillSeq.get(container) !== seq) return;
             if (!list.length) {
                 container.replaceChildren(el("div", "ge-msg", "Ничего не нашлось — жми 🎲"));
                 return;
             }
             container.replaceChildren(...list.map(buildCard));
         } catch (err) {
+            if (fillSeq.get(container) !== seq) return;
             console.warn("[GenreExplorer] search failed:", err);
             container.replaceChildren(el("div", "ge-msg", "Поиск не ответил. Попробуй ещё раз."));
         }

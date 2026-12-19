@@ -139,10 +139,27 @@
             artist = item.metadata.artist_name;
         }
 
+        let cover = "";
+        if (Array.isArray(item.images) && item.images.length > 0) {
+            const best = item.images.find((img) => img && img.url && (img.width || 0) <= 300) || item.images[0];
+            cover = best?.url || "";
+        }
+        if (!cover) {
+            cover =
+                item.metadata?.image_small_url ||
+                item.metadata?.image_url ||
+                item.album?.images?.[0]?.url ||
+                "";
+        }
+        if (cover.startsWith("spotify:image:")) {
+            cover = "https://i.scdn.co/image/" + cover.slice("spotify:image:".length);
+        }
+
         return {
             uri,
             title,
             artist,
+            cover,
             label: artist ? `${artist} — ${title}` : title,
             isUnsupported: false,
         };
@@ -343,6 +360,7 @@
                         track: track.label,
                         title: track.title,
                         artist: track.artist,
+                        cover: track.cover,
                         playlist: targetName,
                         message: msg,
                     };
@@ -365,6 +383,7 @@
                 track: track.label,
                 title: track.title,
                 artist: track.artist,
+                cover: track.cover,
                 playlist: targetName,
                 message: msg,
             };
@@ -839,11 +858,11 @@
         }
     }
 
-    function waitForTrackLabelChange(prevUri, timeoutMs = 650) {
+    function waitForTrackChange(prevUri, timeoutMs = 650) {
         return new Promise((resolve) => {
             const finish = () => {
                 const info = getCurrentTrackInfo();
-                resolve(info && !info.isUnsupported ? info.label : "");
+                resolve(info && !info.isUnsupported ? info : null);
             };
             const timer = setTimeout(() => {
                 Spicetify.Player.removeEventListener("songchange", onChanged);
@@ -869,20 +888,22 @@
         } else if (msg.action === "next_track") {
             const prevUri = getCurrentTrackInfo()?.uri || "";
             Spicetify.Player.next();
-            const label = await waitForTrackLabelChange(prevUri);
+            const info = await waitForTrackChange(prevUri);
             sendResultToHelper({
                 status: "playback",
                 header: "⏭ Следующий трек",
-                track: label,
+                track: info ? info.label : "",
+                cover: info ? info.cover : "",
             });
         } else if (msg.action === "prev_track") {
             const prevUri = getCurrentTrackInfo()?.uri || "";
             Spicetify.Player.back();
-            const label = await waitForTrackLabelChange(prevUri);
+            const info = await waitForTrackChange(prevUri);
             sendResultToHelper({
                 status: "playback",
                 header: "⏮ Предыдущий трек",
-                track: label,
+                track: info ? info.label : "",
+                cover: info ? info.cover : "",
             });
         } else if (msg.action === "toggle_play") {
             const wasPlaying = Boolean(Spicetify.Player.isPlaying?.());
@@ -892,6 +913,7 @@
                 status: "playback",
                 header: wasPlaying ? "⏸ Пауза" : "▶ Воспроизведение",
                 track: info && !info.isUnsupported ? info.label : "",
+                cover: info && !info.isUnsupported ? info.cover : "",
             });
         } else if (msg.action === "open_settings") {
             openSettingsModal();
