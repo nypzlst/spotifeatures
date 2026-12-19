@@ -246,6 +246,88 @@
                 100% { transform: translate3d(-3%, -2%, 0) scale(1.26); }
             }
 
+            /* Разблокируем кнопку микрофона («Текст») в плеере даже для треков без текста */
+            button[data-testid="lyrics-button"][disabled],
+            button[data-testid="lyrics-button"][aria-disabled="true"] {
+                pointer-events: auto !important;
+                cursor: pointer !important;
+                opacity: 0.78 !important;
+            }
+            button[data-testid="lyrics-button"][disabled]:hover,
+            button[data-testid="lyrics-button"][aria-disabled="true"]:hover {
+                opacity: 1 !important;
+                color: #fff !important;
+            }
+
+            /* Фон страницы /lyrics для треков без текста (когда Spotify рендерит пустую заглушку без .lyrics-lyrics-container) */
+            html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view {
+                position: relative !important;
+                overflow: clip !important;
+                isolation: isolate !important;
+                background: #0b0c10 !important;
+            }
+            html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view::before {
+                content: "";
+                position: absolute;
+                inset: -12%;
+                background-image: var(--sf-lyrics-cover, none);
+                background-size: cover;
+                background-position: center;
+                pointer-events: none;
+                z-index: -2;
+                transform: translateZ(0) scale(1.26);
+                animation: sfLyricsOrbA 36s ease-in-out infinite;
+            }
+            html[data-sf-on-lyrics-page="true"]:not([data-sf-lyrics-mode="classic"]) .Root__main-view::after {
+                content: "";
+                position: absolute;
+                inset: 0;
+                background:
+                    radial-gradient(circle at 26% 48%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.6) 100%),
+                    linear-gradient(180deg, rgba(8, 9, 12, 0.42) 0%, rgba(8, 9, 12, 0.2) 50%, rgba(8, 9, 12, 0.56) 100%);
+                pointer-events: none;
+                z-index: -1;
+            }
+
+            /* HUD для треков без текста на странице /lyrics */
+            .sf-lyrics-empty-hud {
+                position: absolute;
+                inset: 0;
+                pointer-events: none;
+                z-index: 4;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 32px;
+            }
+            .sf-lyrics-empty-card {
+                display: flex;
+                align-items: center;
+                gap: 28px;
+                max-width: 680px;
+                background: rgba(14, 15, 20, 0.48);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 20px;
+                padding: 24px 28px;
+                box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+            }
+            .sf-lyrics-empty-card .sf-lyrics-cover-img {
+                width: 170px;
+                height: 170px;
+                flex: 0 0 auto;
+                border-radius: 14px;
+            }
+            .sf-lyrics-empty-badge {
+                display: inline-block;
+                margin-top: 10px;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: rgba(255, 255, 255, 0.1);
+                color: rgba(255, 255, 255, 0.78);
+                font-size: 12px;
+                font-weight: 600;
+            }
+
             .lyrics-lyrics-container,
             .Root__cinema-view:has(.lyrics-lyricsContent-text) {
                 container-type: inline-size;
@@ -594,7 +676,127 @@
         document.querySelectorAll(".sf-lyrics-hud").forEach((hud) => populateHudElement(hud));
     }
 
+    function isOnLyricsPage() {
+        const p = Spicetify.Platform?.History?.location?.pathname || "";
+        return p === "/lyrics" || p.startsWith("/lyrics/");
+    }
+
+    function syncLyricsPageAttribute() {
+        const onLyrics = isOnLyricsPage();
+        document.documentElement.setAttribute("data-sf-on-lyrics-page", onLyrics ? "true" : "false");
+        if (!onLyrics) {
+            document.querySelectorAll(".sf-lyrics-empty-hud").forEach((n) => n.remove());
+        }
+    }
+
+    // Разблокируем кнопку «Текст» в нижней панели (и в Cinema Mode), даже если у трека нет текста
+    function unlockLyricsButtons() {
+        document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
+            if (btn.disabled || btn.getAttribute("aria-disabled") === "true") {
+                btn.dataset.sfWasDisabled = "1";
+                btn.disabled = false;
+                btn.removeAttribute("disabled");
+                btn.setAttribute("aria-disabled", "false");
+                btn.title = "Открыть режим текста (даже без текста песни)";
+            } else if (!btn.dataset.sfWasDisabled) {
+                btn.removeAttribute("data-sf-was-disabled");
+            }
+        });
+    }
+
+    function bindUnlockedLyricsClick() {
+        document.addEventListener(
+            "click",
+            (e) => {
+                const btn = e.target?.closest?.('button[data-testid="lyrics-button"]');
+                if (!btn) return;
+                const hadNoLyrics =
+                    btn.dataset.sfWasDisabled === "1" ||
+                    btn.disabled ||
+                    btn.getAttribute("aria-disabled") === "true";
+                if (!hadNoLyrics) return;
+
+                e.preventDefault();
+                e.stopPropagation();
+
+                if (isOnLyricsPage()) {
+                    if (Spicetify.Platform?.History?.goBack) {
+                        Spicetify.Platform.History.goBack();
+                    } else {
+                        Spicetify.Platform?.History?.push?.("/");
+                    }
+                } else {
+                    Spicetify.Platform?.History?.push?.("/lyrics");
+                }
+            },
+            true
+        );
+    }
+
+    function ensureEmptyLyricsHud() {
+        if (!isOnLyricsPage()) return;
+        const mainView = document.querySelector(".Root__main-view");
+        if (!mainView) return;
+
+        // Если на странице есть реальный текст — пустую карточку убираем
+        const hasRealLyrics = Boolean(
+            mainView.querySelector(".lyrics-lyricsContent-text, .lyrics-lyricsContent-lyric")
+        );
+        const existing = mainView.querySelector(":scope > .sf-lyrics-empty-hud");
+        if (hasRealLyrics) {
+            if (existing) existing.remove();
+            return;
+        }
+
+        let hud = existing;
+        if (!hud) {
+            hud = document.createElement("div");
+            hud.className = "sf-lyrics-empty-hud sf-lyrics-hud";
+
+            const card = document.createElement("div");
+            card.className = "sf-lyrics-empty-card";
+
+            const img = document.createElement("img");
+            img.className = "sf-lyrics-cover-img";
+            img.alt = "";
+
+            const meta = document.createElement("div");
+            meta.className = "sf-lyrics-track-meta";
+
+            const titleEl = document.createElement("div");
+            titleEl.className = "sf-lyrics-track-title";
+
+            const artistEl = document.createElement("div");
+            artistEl.className = "sf-lyrics-track-artist";
+
+            const badge = document.createElement("div");
+            badge.className = "sf-lyrics-empty-badge";
+            badge.textContent = "🎵 У этого трека нет текста";
+
+            meta.append(titleEl, artistEl, badge);
+            card.append(img, meta);
+            hud.appendChild(card);
+
+            const modeBtn = document.createElement("button");
+            modeBtn.type = "button";
+            modeBtn.className = "sf-lyrics-mode-btn";
+            modeBtn.style.opacity = "0.88";
+            modeBtn.title = "Переключить стиль оформления текста";
+            modeBtn.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                cycleVisualMode();
+            });
+            hud.appendChild(modeBtn);
+            mainView.appendChild(hud);
+        }
+        populateHudElement(hud);
+    }
+
     function scanLyricsContainers() {
+        syncLyricsPageAttribute();
+        unlockLyricsButtons();
+
         document
             .querySelectorAll(".lyrics-lyrics-container > .lyrics-lyrics-background")
             .forEach((bgEl) => ensureHudInBackground(bgEl));
@@ -606,17 +808,26 @@
                     ensureHudInBackground(cinemaEl);
                 }
             });
+
+        ensureEmptyLyricsHud();
     }
 
     // Инициализация
     injectLyricsStyles();
     applyRootAttributes();
+    bindUnlockedLyricsClick();
     syncTrackArtworkToCss();
     scanLyricsContainers();
 
     Spicetify.Player.addEventListener("songchange", () => {
+        document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
+            delete btn.dataset.sfWasDisabled;
+        });
         syncTrackArtworkToCss();
-        setTimeout(syncTrackArtworkToCss, 350);
+        setTimeout(() => {
+            syncTrackArtworkToCss();
+            scanLyricsContainers();
+        }, 350);
     });
 
     // Троттлинг MutationObserver (не чаще 1 раза в 350 мс), чтобы не нагружать CPU при скролле больших плейлистов
