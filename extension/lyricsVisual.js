@@ -13,7 +13,7 @@
         return;
     }
 
-    const FLAGS_INIT_KEY = "sf:lyricsModernFlagsInit_v1";
+    const FLAGS_INIT_KEY = "sf:lyricsModernFlagsInit_v2";
     const VISUAL_MODE_KEY = "sf:lyricsVisualMode"; // "cinema" | "ambient" | "classic"
 
     // ---------------------------------------------------------
@@ -48,7 +48,7 @@
             },
             enableCanvasNpv: {
                 description: "Enables short, looping visuals on tracks.",
-                value: "canvas-play-loop",
+                value: "canvas-play-on-hover",
                 values: {
                     CONTROL: "control",
                     CANVAS_PLAY_LOOP: "canvas-play-loop",
@@ -86,7 +86,7 @@
                     await debugApi.setOverride({ source: "web", type: "boolean", name: "enableRightSidebarLyrics" }, true);
                     await debugApi.setOverride({ source: "web", type: "boolean", name: "enableRightSidebarExtractedColors" }, true);
                     await debugApi.setOverride({ source: "web", type: "boolean", name: "enableImprovedCinemaMode" }, true);
-                    await debugApi.setOverride({ source: "web", type: "enum", name: "enableCanvasNpv" }, "canvas-play-loop");
+                    await debugApi.setOverride({ source: "web", type: "enum", name: "enableCanvasNpv" }, "canvas-play-on-hover");
                     await debugApi.setOverride({ source: "web", type: "enum", name: "enableLyricsTranslations" }, "ALL_LANGUAGES");
                 }
             } catch (_) {}
@@ -175,11 +175,60 @@
         return { coverUrl, title, artist, album };
     }
 
-    function syncTrackArtworkToCss() {
+    // Кэш предрендеренного размытого фона (считается 1 раз на смену трека в крошечном Canvas 96x96 -> 0% нагрузки на GPU!)
+    let lastBlurredCoverSrc = "";
+    let lastBlurredDataUrl = "";
+
+    function preblurCoverOnce(coverUrl) {
+        return new Promise((resolve) => {
+            if (!coverUrl) {
+                resolve("");
+                return;
+            }
+            if (coverUrl === lastBlurredCoverSrc && lastBlurredDataUrl) {
+                resolve(lastBlurredDataUrl);
+                return;
+            }
+            const img = new Image();
+            img.crossOrigin = "Anonymous";
+            const timer = setTimeout(() => resolve(coverUrl), 2500);
+            img.onload = () => {
+                clearTimeout(timer);
+                try {
+                    const c = document.createElement("canvas");
+                    const sz = 96;
+                    c.width = sz;
+                    c.height = sz;
+                    const ctx = c.getContext("2d");
+                    ctx.filter = "blur(13px) saturate(1.65) brightness(0.6)";
+                    // Рисуем с запасом по краям, чтобы blur не давал тёмной рамки
+                    ctx.drawImage(img, -14, -14, sz + 28, sz + 28);
+                    const dataUrl = c.toDataURL("image/jpeg", 0.84);
+                    lastBlurredCoverSrc = coverUrl;
+                    lastBlurredDataUrl = dataUrl;
+                    resolve(dataUrl);
+                } catch (_) {
+                    resolve(coverUrl);
+                }
+            };
+            img.onerror = () => {
+                clearTimeout(timer);
+                resolve(coverUrl);
+            };
+            img.src = coverUrl;
+        });
+    }
+
+    async function syncTrackArtworkToCss() {
         const { coverUrl } = extractTrackVisualData();
-        const cssVal = coverUrl ? `url("${coverUrl.replace(/"/g, '\\"')}")` : "none";
-        document.documentElement.style.setProperty("--sf-lyrics-cover", cssVal);
         updateAllMountedHuds();
+        if (!coverUrl) {
+            document.documentElement.style.setProperty("--sf-lyrics-cover", "none");
+            return;
+        }
+        const preblurred = await preblurCoverOnce(coverUrl);
+        const cssVal = preblurred ? `url("${preblurred.replace(/"/g, '\\"')}")` : "none";
+        document.documentElement.style.setProperty("--sf-lyrics-cover", cssVal);
     }
 
     // ---------------------------------------------------------
@@ -221,31 +270,22 @@
                 pointer-events: none !important;
             }
 
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::after {
+            /* Предразмытая в Canvas текстура: БЕЗ тяжёлых filter: blur(95px) и mix-blend-mode на каждом кадре! */
+            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before {
                 content: "";
                 position: absolute;
-                inset: -24%;
+                inset: -14%;
                 background-image: var(--sf-lyrics-cover, none);
                 background-size: cover;
                 background-position: center;
                 pointer-events: none;
-                will-change: transform;
-                transition: background-image 0.6s ease;
                 z-index: -2;
+                transform: translateZ(0) scale(1.12);
+                animation: sfLyricsOrbA 48s linear infinite;
             }
 
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before {
-                filter: blur(72px) saturate(1.75) brightness(0.58);
-                opacity: 0.92;
-                animation: sfLyricsOrbA 34s ease-in-out infinite;
-            }
-
-            html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::after {
-                filter: blur(95px) saturate(1.9) brightness(0.42);
-                opacity: 0.72;
-                mix-blend-mode: screen;
-                animation: sfLyricsOrbB 42s ease-in-out infinite;
+            html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before {
+                animation-play-state: paused !important;
             }
 
             /* Мягкая тёмная виньетка поверх размытой обложки для идеальной читаемости текста */
@@ -265,48 +305,43 @@
                 z-index: 1;
             }
 
-            /* Современная типографика, свечение и плавный фокус строк */
+            /* Современная типографика — только лёгкие композитные свойства transform + opacity (0 лагов при скролле!) */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric {
                 transition:
-                    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-                    opacity 0.34s ease,
-                    filter 0.34s ease,
-                    color 0.28s ease !important;
+                    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                    opacity 0.28s ease,
+                    color 0.24s ease !important;
                 transform-origin: left center;
                 padding-top: 6px;
                 padding-bottom: 6px;
             }
 
-            /* Неактивные и прошедшие синхронизированные строки — приглушены с лёгким эффектом глубины */
+            /* Неактивные и прошедшие синхронизированные строки */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced) {
                 color: rgba(255, 255, 255, 0.36) !important;
-                filter: blur(0.55px);
                 transform: scale(0.985);
             }
 
-            /* При наведении курсора на область текста убираем размытие, чтобы удобно читать и перематывать */
+            /* При наведении курсора на область текста делаем строки ярче для удобного чтения */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-contentWrapper:hover .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced) {
-                filter: blur(0px);
-                color: rgba(255, 255, 255, 0.58) !important;
+                color: rgba(255, 255, 255, 0.62) !important;
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-isInteractive:hover {
-                color: rgba(255, 255, 255, 0.92) !important;
+                color: rgba(255, 255, 255, 0.94) !important;
                 transform: scale(1.01);
             }
 
             /* Активная поющаяся строка — ярко-белая с мягким свечением */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-active {
                 color: #ffffff !important;
-                filter: blur(0px) !important;
-                transform: scale(1.038);
-                text-shadow: 0 4px 26px rgba(255, 255, 255, 0.3);
+                transform: scale(1.035);
+                text-shadow: 0 3px 18px rgba(255, 255, 255, 0.26);
             }
 
             /* Несинхронизированный текст всегда чёткий и комфортный */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyricsContent-lyric.lyrics-lyricsContent-unsynced {
                 color: rgba(255, 255, 255, 0.9) !important;
-                filter: none !important;
             }
 
             /* Строка перевода под основным текстом */
@@ -524,10 +559,23 @@
         setTimeout(syncTrackArtworkToCss, 350);
     });
 
+    // Троттлинг MutationObserver (не чаще 1 раза в 350 мс), чтобы не нагружать CPU при скролле больших плейлистов
+    let scanScheduled = false;
     const observer = new MutationObserver(() => {
-        scanLyricsContainers();
+        if (scanScheduled) return;
+        scanScheduled = true;
+        setTimeout(() => {
+            scanScheduled = false;
+            scanLyricsContainers();
+        }, 350);
     });
     observer.observe(document.body, { childList: true, subtree: true });
+
+    if (Spicetify.Platform?.History?.listen) {
+        Spicetify.Platform.History.listen(() => {
+            setTimeout(scanLyricsContainers, 100);
+        });
+    }
 
     console.log("[LyricsVisual] Плагин современного визуала режима «Текст» успешно загружен.");
 })();

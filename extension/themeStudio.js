@@ -33,15 +33,16 @@
 
     const DEFAULT_SETTINGS = {
         enabled: true,
+        turboMode: true,        // ⚡ Турбо-режим 144 FPS (без тяжёлого backdrop-filter на скролле)
         activeWallpaperId: TRACK_COVER_ID, // По умолчанию — обложка трека, пока не загрузишь свой арт
         rotateOnSongChange: false,
         colorPreset: "auto",
         customHex: "#ff5ca8",
         extractedHex: "#a855f7",
-        dimPercent: 42,         // Затемнение фона (0..90)
+        dimPercent: 44,         // Затемнение фона (0..90)
         bgBlurPx: 0,            // Размытие самой картинки (0..32)
-        panelOpacityPercent: 48,// Плотность панелей Spotify (10..92, меньше = прозрачнее)
-        glassBlurPx: 8,         // Backdrop blur панелей (0..24)
+        panelOpacityPercent: 54,// Плотность панелей Spotify (10..92, меньше = прозрачнее)
+        glassBlurPx: 0,         // Backdrop blur панелей (0 по умолчанию — ноль лагов при скролле!)
         posX: 50,               // Горизонтальное кадрирование (0..100%)
         posY: 32,               // Вертикальное кадрирование (0..100% — 32% отлично держит лица аниме-артов!)
         fitMode: "cover",       // "cover" | "contain"
@@ -58,7 +59,13 @@
         try {
             const raw = Spicetify.LocalStorage.get(SETTINGS_KEY);
             if (!raw) return { ...DEFAULT_SETTINGS };
-            return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) || {}) };
+            const merged = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) || {}) };
+            // Миграция для плавности: если включён turboMode, отключаем тяжёлый backdrop-filter на скролле
+            if (merged.turboMode === undefined) {
+                merged.turboMode = true;
+                merged.glassBlurPx = 0;
+            }
+            return merged;
         } catch (_) {
             return { ...DEFAULT_SETTINGS };
         }
@@ -341,7 +348,7 @@
         const style = document.createElement("style");
         style.id = "sf-theme-studio-styles";
         style.textContent = `
-            /* Слой обоев позади всего интерфейса Spotify */
+            /* Слой обоев позади всего интерфейса Spotify — contain: strict изолирует слой в кэше GPU! */
             #sf-wallpaper-root {
                 position: fixed;
                 inset: 0;
@@ -350,9 +357,17 @@
                 overflow: hidden;
                 display: none;
                 background: #090a0f;
+                contain: strict;
             }
             html[data-sf-theme-active="true"] #sf-wallpaper-root {
                 display: block;
+            }
+
+            /* Когда окно Spotify свёрнуто (например, во время игры), замораживаем все CSS-анимации */
+            html[data-sf-window-hidden="true"] *,
+            html[data-sf-window-hidden="true"] *::before,
+            html[data-sf-window-hidden="true"] *::after {
+                animation-play-state: paused !important;
             }
 
             #sf-wallpaper-img,
@@ -363,9 +378,12 @@
                 height: 100%;
                 object-fit: var(--sf-wp-fit, cover);
                 object-position: var(--sf-wp-pos-x, 50%) var(--sf-wp-pos-y, 32%);
+                transform: translateZ(0) scale(var(--sf-wp-scale, 1));
+                backface-visibility: hidden;
+            }
+            html[data-sf-has-bg-blur="true"] #sf-wallpaper-img,
+            html[data-sf-has-bg-blur="true"] #sf-wallpaper-video {
                 filter: blur(var(--sf-wp-blur, 0px));
-                transform: scale(var(--sf-wp-scale, 1));
-                transition: opacity 0.35s ease, filter 0.2s ease;
             }
 
             #sf-wallpaper-dim {
@@ -427,21 +445,41 @@
                 color: #090a0d !important;
             }
 
-            /* Стеклянные основные панели Spotify (левая медиатека, центр, правая панель, нижний плеер) */
+            /* Стеклянные основные панели Spotify — БЕЗ тяжёлого backdrop-filter по умолчанию (144 FPS на скролле!) */
             html[data-sf-theme-active="true"] .Root__nav-bar,
             html[data-sf-theme-active="true"] .Root__main-view,
-            html[data-sf-theme-active="true"] .Root__right-sidebar aside,
-            html[data-sf-theme-active="true"] .main-nowPlayingView-container {
-                background-color: rgba(14, 15, 20, var(--sf-panel-alpha, 0.48)) !important;
-                backdrop-filter: blur(var(--sf-glass-blur, 8px)) !important;
+            html[data-sf-theme-active="true"] .Root__right-sidebar aside {
+                background-color: rgba(14, 15, 20, var(--sf-panel-alpha, 0.54)) !important;
                 border: 1px solid rgba(255, 255, 255, 0.07);
                 border-radius: 10px;
             }
 
+            html[data-sf-theme-active="true"] .main-nowPlayingView-container {
+                background-color: transparent !important;
+            }
+
             html[data-sf-theme-active="true"] .Root__now-playing-bar,
             html[data-sf-theme-active="true"] #global-nav-bar {
-                background-color: rgba(10, 11, 16, min(0.88, calc(var(--sf-panel-alpha, 0.48) + 0.1))) !important;
-                backdrop-filter: blur(var(--sf-glass-blur, 8px)) !important;
+                background-color: rgba(10, 11, 16, min(0.9, calc(var(--sf-panel-alpha, 0.54) + 0.12))) !important;
+            }
+
+            /* Включаем backdrop-filter ТОЛЬКО если пользователь сам выключил Турбо и выставил матовость > 0 */
+            html[data-sf-theme-active="true"][data-sf-glass-blur-on="true"] .Root__nav-bar,
+            html[data-sf-theme-active="true"][data-sf-glass-blur-on="true"] .Root__main-view,
+            html[data-sf-theme-active="true"][data-sf-glass-blur-on="true"] .Root__right-sidebar aside,
+            html[data-sf-theme-active="true"][data-sf-glass-blur-on="true"] .Root__now-playing-bar {
+                backdrop-filter: blur(var(--sf-glass-blur, 0px)) !important;
+            }
+
+            /* Контекстные меню, тултипы и модальные окна — плотные без тормозящих шейдеров */
+            html[data-sf-theme-active="true"] #context-menu ul,
+            html[data-sf-theme-active="true"] [data-tippy-root] [role="menu"],
+            html[data-sf-theme-active="true"] .GenericModal > div,
+            html[data-sf-theme-active="true"] [role="dialog"] {
+                --background-base: rgba(18, 20, 26, 0.96) !important;
+                --background-elevated-base: rgba(22, 24, 31, 0.97) !important;
+                background-color: rgba(18, 20, 26, 0.96) !important;
+                backdrop-filter: none !important;
             }
 
             /* Убираем глухие непрозрачные градиенты в шапках плейлистов и главной страницы */
@@ -458,18 +496,7 @@
                 background: transparent !important;
             }
 
-            /* Контекстные меню, тултипы и модальные окна всегда плотные и идеально читаемые */
-            html[data-sf-theme-active="true"] #context-menu ul,
-            html[data-sf-theme-active="true"] [data-tippy-root] [role="menu"],
-            html[data-sf-theme-active="true"] .GenericModal > div,
-            html[data-sf-theme-active="true"] [role="dialog"] {
-                --background-base: rgba(18, 20, 26, 0.94) !important;
-                --background-elevated-base: rgba(22, 24, 31, 0.95) !important;
-                background-color: rgba(18, 20, 26, 0.94) !important;
-                backdrop-filter: blur(18px) !important;
-            }
-
-            /* Стили самого окна студии тем (полупрозрачное, чтобы сразу видеть фон позади во время кручения ползунков!) */
+            /* Стили самого окна студии тем */
             .sf-ts-wrap {
                 display: flex;
                 flex-direction: column;
@@ -697,6 +724,11 @@
 
         const isThemeActive = Boolean(settings.enabled);
         root.setAttribute("data-sf-theme-active", isThemeActive ? "true" : "false");
+        root.setAttribute("data-sf-has-bg-blur", settings.bgBlurPx > 0 ? "true" : "false");
+        root.setAttribute(
+            "data-sf-glass-blur-on",
+            !settings.turboMode && settings.glassBlurPx > 0 ? "true" : "false"
+        );
 
         const hex = getActiveAccentHex();
         const bright = brightenHex(hex, 26);
@@ -826,15 +858,21 @@
         applyCssVariables();
     }
 
-    // Экономия 100% GPU/CPU во время игры в Dota 2: если окно Spotify свёрнуто, ставим видео-обои на паузу
-    document.addEventListener("visibilitychange", () => {
+    // Экономия 100% GPU/CPU во время игры в Dota 2: если окно Spotify свёрнуто, ставим видео и анимации на паузу
+    function syncWindowVisibility() {
+        document.documentElement.setAttribute(
+            "data-sf-window-hidden",
+            document.hidden ? "true" : "false"
+        );
         if (!wallpaperVideoEl || activeMediaType !== "video" || !settings.enabled) return;
         if (document.hidden) {
             wallpaperVideoEl.pause();
         } else {
             wallpaperVideoEl.play().catch(() => {});
         }
-    });
+    }
+    document.addEventListener("visibilitychange", syncWindowVisibility);
+    syncWindowVisibility();
 
     Spicetify.Player.addEventListener("songchange", async () => {
         if (!settings.enabled) return;
@@ -863,6 +901,51 @@
     // ---------------------------------------------------------
     // Добавление нового фона (файл / буфер обмена Ctrl+V / URL)
     // ---------------------------------------------------------
+    // Сжимаем гигантские (>2560px) статичные PNG/BMP из буфера обмена до оптимального 2K WebP, чтобы не забивать видеопамять
+    function optimizeLargeStaticImage(file) {
+        return new Promise((resolve) => {
+            const mime = (file.type || "").toLowerCase();
+            if (mime === "image/gif" || /\.gif$/i.test(file.name || "") || file.size < 1800 * 1024) {
+                resolve(file);
+                return;
+            }
+            const tmpUrl = URL.createObjectURL(file);
+            const img = new Image();
+            const cleanup = () => setTimeout(() => URL.revokeObjectURL(tmpUrl), 500);
+            img.onload = () => {
+                const maxDim = 2560;
+                if (img.width <= maxDim && img.height <= maxDim && file.size < 4 * 1024 * 1024) {
+                    cleanup();
+                    resolve(file);
+                    return;
+                }
+                try {
+                    const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
+                    const c = document.createElement("canvas");
+                    c.width = Math.round(img.width * scale);
+                    c.height = Math.round(img.height * scale);
+                    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+                    c.toBlob(
+                        (outBlob) => {
+                            cleanup();
+                            resolve(outBlob || file);
+                        },
+                        "image/webp",
+                        0.9
+                    );
+                } catch (_) {
+                    cleanup();
+                    resolve(file);
+                }
+            };
+            img.onerror = () => {
+                cleanup();
+                resolve(file);
+            };
+            img.src = tmpUrl;
+        });
+    }
+
     async function addWallpaperFromFile(file) {
         if (!file) return null;
         const mime = (file.type || "").toLowerCase();
@@ -877,13 +960,14 @@
             return null;
         }
 
-        const { thumb, accent } = await createThumbnailDataUrl(file, isVideo);
+        const storedBlob = isImage ? await optimizeLargeStaticImage(file) : file;
+        const { thumb, accent } = await createThumbnailDataUrl(storedBlob, isVideo);
         const entry = {
             id: "wp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
             name,
             mediaKind: isVideo ? "video" : "image",
             isGif: mime === "image/gif" || /\.gif$/i.test(name),
-            blob: file,
+            blob: storedBlob,
             remoteUrl: "",
             thumbDataUrl: thumb,
             accentHex: accent,
@@ -1013,7 +1097,29 @@
         rotateLabel.appendChild(rotateCb);
         rotateLabel.appendChild(rotateSpan);
 
+        const turboLabel = document.createElement("label");
+        turboLabel.style.display = "flex";
+        turboLabel.style.alignItems = "center";
+        turboLabel.style.gap = "7px";
+        turboLabel.style.cursor = "pointer";
+        turboLabel.style.fontSize = "12px";
+        turboLabel.title = "Отключает тяжёлый шейдер backdrop-filter на скроллящихся списках — даёт максимальный FPS без лагов";
+        const turboCb = document.createElement("input");
+        turboCb.type = "checkbox";
+        turboCb.checked = settings.turboMode !== false;
+        turboCb.style.accentColor = "var(--sf-accent, #ff5ca8)";
+        turboCb.onchange = () => {
+            settings.turboMode = turboCb.checked;
+            saveSettings();
+            applyCssVariables();
+        };
+        const turboSpan = document.createElement("span");
+        turboSpan.textContent = "⚡ Турбо FPS (без лагов скролла)";
+        turboLabel.appendChild(turboCb);
+        turboLabel.appendChild(turboSpan);
+
         headerRow.appendChild(enableLabel);
+        headerRow.appendChild(turboLabel);
         headerRow.appendChild(rotateLabel);
         container.appendChild(headerRow);
 

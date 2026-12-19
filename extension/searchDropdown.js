@@ -92,16 +92,15 @@
             .sf-sdd-popup {
                 position: fixed;
                 z-index: 99999;
-                background: var(--spice-card, #181818);
+                background: rgba(22, 23, 28, 0.97);
                 color: var(--spice-text, #ffffff);
                 border: 1px solid rgba(255, 255, 255, 0.11);
                 border-radius: 12px;
-                box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+                box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58);
                 overflow: hidden;
                 display: none;
                 flex-direction: column;
                 max-height: min(520px, calc(100vh - 90px));
-                backdrop-filter: blur(16px);
             }
             .sf-sdd-popup.open {
                 display: flex;

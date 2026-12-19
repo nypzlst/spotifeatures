@@ -417,8 +417,7 @@
                 gap: 7px;
                 padding: 5px 13px;
                 border-radius: 500px;
-                background: rgba(18, 20, 24, 0.88);
-                backdrop-filter: blur(10px);
+                background: rgba(18, 20, 24, 0.95);
                 border: 1px solid rgba(30, 215, 96, 0.45);
                 color: #ffffff;
                 font-size: 12.5px;
