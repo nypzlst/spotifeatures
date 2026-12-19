@@ -503,14 +503,28 @@
                 margin: 0 !important;
             }
 
-            /* Убираем плоские цветные подложки внутри Cinema Mode (без тяжёлых :has() и :not(... *) селекторов!) */
+            /* Убираем плоские цветные подложки и слой .u4PjicuGRiEreoWYhnTT (который давал горизонтальный разрыв при скролле!) */
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .wtCMUhX_QmNKSCghbq4h,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .jGYHNMjn1dKKjOUSxUdN,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .frs5ZPluzLbWTu5dCHr0 > div,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .uRpr5LrqAsucAgaGRb9W,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u42Yq3ZaAiFZXbkvIpwy,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-cinema-transparent,
             html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] > div:not(.sf-lyrics-hud),
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
                 background: transparent !important;
                 background-color: transparent !important;
                 background-image: none !important;
+                outline: none !important;
                 --lyrics-color-background: transparent !important;
+                --cinema-mode-bg-image: none !important;
+            }
+
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .u4PjicuGRiEreoWYhnTT,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .Ke_cNZcH3Yvd2QEbgKJk::before {
+                display: none !important;
+                opacity: 0 !important;
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
