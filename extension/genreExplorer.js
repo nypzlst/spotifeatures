@@ -384,13 +384,26 @@
         }, 700);
     }
     const mainRoot = document.querySelector(".Root__main-view") || document.body;
-    new MutationObserver(() => {
-        if (isRowEnabled() && isHome() && !document.getElementById(ROW_ID)) scheduleEnsure();
-    }).observe(mainRoot, { childList: true, subtree: true });
+    let rowObserver = null;
+    function syncRowObserver() {
+        if (isRowEnabled()) {
+            if (!rowObserver) {
+                rowObserver = new MutationObserver(() => {
+                    if (isHome() && !document.getElementById(ROW_ID)) scheduleEnsure();
+                });
+                rowObserver.observe(mainRoot, { childList: true, subtree: true });
+            }
+        } else if (rowObserver) {
+            rowObserver.disconnect();
+            rowObserver = null;
+        }
+    }
     Spicetify.Platform.History.listen(() => {
+        syncRowObserver();
         if (!isHome()) removeRowIfPresent();
         else scheduleEnsure();
     });
+    syncRowObserver();
     scheduleEnsure();
 
     // ------------------------------------------------------------------

@@ -408,9 +408,9 @@
                 z-index: 1;
             }
 
-            /* Переопределение переменных Encore и Spicetify (кроме ярких кнопок и всплывающих меню!) */
+            /* Переопределение переменных Encore и Spicetify (без тяжёлых :not(... *) селекторов для мгновенного отклика меню!) */
             html[data-sf-theme-active="true"],
-            html[data-sf-theme-active="true"] .encore-dark-theme:not(.encore-bright-accent-set):not([data-tippy-root] *):not(#context-menu *) {
+            html[data-sf-theme-active="true"] .encore-dark-theme:not(.encore-bright-accent-set) {
                 --spice-main: rgba(14, 15, 20, var(--sf-panel-alpha, 0.48)) !important;
                 --spice-sidebar: rgba(10, 11, 16, var(--sf-panel-alpha, 0.48)) !important;
                 --spice-player: rgba(12, 13, 18, min(0.92, calc(var(--sf-panel-alpha, 0.48) + 0.14))) !important;
@@ -445,13 +445,14 @@
                 color: #090a0d !important;
             }
 
-            /* Стеклянные основные панели Spotify — БЕЗ тяжёлого backdrop-filter по умолчанию (144 FPS на скролле!) */
+            /* Стеклянные основные панели Spotify — БЕЗ тяжёлого backdrop-filter по умолчанию (144 FPS на скролле и ресайзе!) */
             html[data-sf-theme-active="true"] .Root__nav-bar,
             html[data-sf-theme-active="true"] .Root__main-view,
             html[data-sf-theme-active="true"] .Root__right-sidebar aside {
                 background-color: rgba(14, 15, 20, var(--sf-panel-alpha, 0.54)) !important;
                 border: 1px solid rgba(255, 255, 255, 0.07);
                 border-radius: 10px;
+                contain: layout style;
             }
 
             /* Убираем дублирующийся глухой фон у вложенных обёрток левой и правой боковых панелей,

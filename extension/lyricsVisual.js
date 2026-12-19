@@ -456,7 +456,7 @@
             }
 
             .lyrics-lyrics-container,
-            .Root__cinema-view:has(.lyrics-lyricsContent-text) {
+            .Root__cinema-view[data-sf-cinema-lyrics="true"] {
                 container-type: inline-size;
                 container-name: sf-lyrics;
                 position: relative !important;
@@ -466,7 +466,7 @@
 
             /* Живой фон в преобладающем цвете обложки трека (режимы cinema и ambient) — без рамок и окантовок! */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) {
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
                 background: linear-gradient(145deg, rgb(var(--sf-lyrics-dom, 24, 34, 52)) 0%, rgb(var(--sf-lyrics-dom-dark, 11, 14, 22)) 100%) !important;
                 --lyrics-color-background: transparent !important;
                 --background-base: transparent !important;
@@ -478,25 +478,20 @@
             }
 
             /* Убираем зазор/окантовку по краям Cinema Mode, чтобы фон заливал экран от края до края */
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) {
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] {
                 margin: calc(var(--panel-gap, 8px) * -1) !important;
                 width: calc(100% + var(--panel-gap, 8px) * 2) !important;
                 height: calc(100% + var(--panel-gap, 8px) * 2) !important;
             }
 
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) * {
-                --lyrics-color-background: transparent !important;
-            }
-
-            /* Убираем все плоские цветные подложки внутри Cinema Mode (включая синий/бордовый блок сверху),
-               не трогая кнопки (например, «Синхронизация») и наш HUD */
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) div:not(.sf-lyrics-hud):not(.sf-lyrics-hud *):not(.ROfvcnNlxs6JfVH_rwuP):not(.ROfvcnNlxs6JfVH_rwuP *):not([role="button"]):not([role="menu"]):not([role="tooltip"]),
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) section,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) main,
+            /* Убираем плоские цветные подложки внутри Cinema Mode (без тяжёлых :has() и :not(... *) селекторов!) */
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-cinema-transparent,
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] > div:not(.sf-lyrics-hud),
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
                 background: transparent !important;
                 background-color: transparent !important;
                 background-image: none !important;
+                --lyrics-color-background: transparent !important;
             }
 
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background {
@@ -507,7 +502,7 @@
 
             /* Предразмытая в Canvas текстура поверх преобладающего цвета: плавное дыхание БЕЗ вращения */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-background::before,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::before {
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"]::before {
                 content: "";
                 position: absolute;
                 inset: -12%;
@@ -522,13 +517,13 @@
             }
 
             html[data-sf-window-hidden="true"] .lyrics-lyrics-background::before,
-            html[data-sf-window-hidden="true"] .Root__cinema-view:has(.lyrics-lyricsContent-text)::before {
+            html[data-sf-window-hidden="true"] .Root__cinema-view[data-sf-cinema-lyrics="true"]::before {
                 animation-play-state: paused !important;
             }
 
             /* Мягкий акцентный перелив вторичного цвета обложки + лёгкая виньетка для читаемости */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-container::before,
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text)::after {
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"]::after {
                 content: "";
                 position: absolute;
                 inset: 0;
@@ -541,7 +536,7 @@
             }
 
             /* Плавное затухание текста у верхнего и нижнего краёв Cinema Mode */
-            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view:has(.lyrics-lyricsContent-text) .os-viewport {
+            html:not([data-sf-lyrics-mode="classic"]) .Root__cinema-view[data-sf-cinema-lyrics="true"] .os-viewport {
                 -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 86%, transparent 100%);
                 mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 86%, transparent 100%);
             }
@@ -579,7 +574,7 @@
 
             /* При наведении курсора на область текста делаем строки ярче для удобного чтения */
             html:not([data-sf-lyrics-mode="classic"]) .lyrics-lyrics-contentWrapper:hover .lyrics-lyricsContent-lyric:not(.lyrics-lyricsContent-active):not(.lyrics-lyricsContent-unsynced),
-            html:not([data-sf-lyrics-mode="classic"]) :has(> .J4_kkGYm5hjbZlztykxr):hover .J4_kkGYm5hjbZlztykxr:not(.SOT5gG00YqnGQ4uR7PwQ):not(.tTJvSBNfeQLp4kyD7ULO) {
+            html:not([data-sf-lyrics-mode="classic"]) .sf-lyrics-lines-wrap:hover .J4_kkGYm5hjbZlztykxr:not(.SOT5gG00YqnGQ4uR7PwQ):not(.tTJvSBNfeQLp4kyD7ULO) {
                 color: rgba(255, 255, 255, 0.68) !important;
             }
 
@@ -613,7 +608,7 @@
             }
 
             /* В Cinema Mode скрываем HUD, если активна не вкладка текста (например, видео/обложка/артист) */
-            .Root__cinema-view:not(:has(.lyrics-lyricsContent-text)) > .sf-lyrics-hud {
+            .Root__cinema-view:not([data-sf-cinema-lyrics="true"]) > .sf-lyrics-hud {
                 display: none !important;
             }
 
@@ -688,8 +683,7 @@
                 padding: 6px 13px;
                 border-radius: 500px;
                 border: 1px solid rgba(255, 255, 255, 0.16);
-                background: rgba(15, 16, 20, 0.48);
-                backdrop-filter: blur(12px);
+                background: rgba(15, 16, 20, 0.62);
                 color: rgba(255, 255, 255, 0.88);
                 font-size: 12px;
                 font-weight: 600;
@@ -699,7 +693,7 @@
             }
 
             .lyrics-lyrics-container:hover .sf-lyrics-mode-btn,
-            .Root__cinema-view:has(.lyrics-lyricsContent-text):hover .sf-lyrics-mode-btn {
+            .Root__cinema-view[data-sf-cinema-lyrics="true"]:hover .sf-lyrics-mode-btn {
                 opacity: 1;
             }
 
@@ -718,7 +712,7 @@
                     margin-left: clamp(275px, 31cqw, 415px) !important;
                     max-width: min(760px, 60cqw) !important;
                 }
-                html[data-sf-lyrics-mode="cinema"] .Root__cinema-view:has(.lyrics-lyricsContent-text) :has(> .J4_kkGYm5hjbZlztykxr) {
+                html[data-sf-lyrics-mode="cinema"] .Root__cinema-view[data-sf-cinema-lyrics="true"] .sf-lyrics-lines-wrap {
                     margin-left: 0 !important;
                     padding-left: clamp(290px, 32cqw, 430px) !important;
                     padding-right: clamp(24px, 4cqw, 64px) !important;
@@ -933,23 +927,48 @@
         populateHudElement(hud);
     }
 
+    function markCinemaLyricsState(cinemaEl) {
+        const firstLine = cinemaEl.querySelector(".J4_kkGYm5hjbZlztykxr");
+        const hasLyrics = Boolean(firstLine || cinemaEl.querySelector(".lyrics-lyricsContent-text"));
+        if (hasLyrics) {
+            if (cinemaEl.getAttribute("data-sf-cinema-lyrics") !== "true") {
+                cinemaEl.setAttribute("data-sf-cinema-lyrics", "true");
+            }
+            if (firstLine?.parentElement) {
+                firstLine.parentElement.classList.add("sf-lyrics-lines-wrap");
+                // Делаем прозрачными предков текста внутри Cinema Mode без дорогих CSS-селекторов
+                let p = firstLine.parentElement;
+                while (p && p !== cinemaEl) {
+                    if (
+                        !p.classList.contains("ROfvcnNlxs6JfVH_rwuP") &&
+                        p.getAttribute("role") !== "button"
+                    ) {
+                        p.classList.add("sf-cinema-transparent");
+                    }
+                    p = p.parentElement;
+                }
+            }
+            ensureHudInBackground(cinemaEl);
+        } else if (cinemaEl.hasAttribute("data-sf-cinema-lyrics")) {
+            cinemaEl.removeAttribute("data-sf-cinema-lyrics");
+        }
+    }
+
     function scanLyricsContainers() {
         syncLyricsPageAttribute();
         unlockLyricsButtons();
 
-        document
-            .querySelectorAll(".lyrics-lyrics-container > .lyrics-lyrics-background")
-            .forEach((bgEl) => ensureHudInBackground(bgEl));
+        if (isOnLyricsPage()) {
+            document
+                .querySelectorAll(".lyrics-lyrics-container > .lyrics-lyrics-background")
+                .forEach((bgEl) => ensureHudInBackground(bgEl));
+            ensureEmptyLyricsHud();
+        }
 
-        document
-            .querySelectorAll(".Root__cinema-view")
-            .forEach((cinemaEl) => {
-                if (cinemaEl.querySelector(".lyrics-lyricsContent-text")) {
-                    ensureHudInBackground(cinemaEl);
-                }
-            });
-
-        ensureEmptyLyricsHud();
+        const cinemaEl = document.querySelector(".Root__cinema-view");
+        if (cinemaEl) {
+            markCinemaLyricsState(cinemaEl);
+        }
     }
 
     // Инициализация
@@ -970,17 +989,19 @@
         }, 350);
     });
 
-    // Троттлинг MutationObserver (не чаще 1 раза в 350 мс), чтобы не нагружать CPU при скролле больших плейлистов
+    // Троттлинг MutationObserver (только если открыт /lyrics или Cinema Mode — 0% нагрузки при клике на аватарку и ресайзе панелей!)
     let scanScheduled = false;
     const observer = new MutationObserver(() => {
         if (scanScheduled) return;
+        if (!isOnLyricsPage() && !document.querySelector(".Root__cinema-view")) return;
         scanScheduled = true;
         setTimeout(() => {
             scanScheduled = false;
             scanLyricsContainers();
-        }, 350);
+        }, 400);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    const topContainer = document.querySelector(".Root__top-container") || document.body;
+    observer.observe(topContainer, { childList: true, subtree: true });
 
     if (Spicetify.Platform?.History?.listen) {
         Spicetify.Platform.History.listen(() => {
