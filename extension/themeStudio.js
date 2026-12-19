@@ -409,7 +409,7 @@
             }
 
             /* Переопределение переменных Encore и Spicetify (кроме ярких кнопок и всплывающих меню!) */
-            html[data-sf-theme-active="true"] :root,
+            html[data-sf-theme-active="true"],
             html[data-sf-theme-active="true"] .encore-dark-theme:not(.encore-bright-accent-set):not([data-tippy-root] *):not(#context-menu *) {
                 --spice-main: rgba(14, 15, 20, var(--sf-panel-alpha, 0.48)) !important;
                 --spice-sidebar: rgba(10, 11, 16, var(--sf-panel-alpha, 0.48)) !important;
@@ -454,8 +454,46 @@
                 border-radius: 10px;
             }
 
-            html[data-sf-theme-active="true"] .main-nowPlayingView-container {
+            /* Убираем дублирующийся глухой фон у вложенных обёрток левой и правой боковых панелей,
+               чтобы обе боковые панели были так же полупрозрачны, как центральная */
+            html[data-sf-theme-active="true"] .Root__right-sidebar,
+            html[data-sf-theme-active="true"] .Root__right-sidebar > div,
+            html[data-sf-theme-active="true"] .Root__nav-bar > div,
+            html[data-sf-theme-active="true"] .Root__nav-bar nav,
+            html[data-sf-theme-active="true"] [data-testid="left-sidebar-container"],
+            html[data-sf-theme-active="true"] [data-testid="left-sidebar-container"] > div,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-entryPoints,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-library,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-libraryContainer,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-libraryRootlist,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-header,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-filterArea,
+            html[data-sf-theme-active="true"] .main-yourLibraryX-listHeader,
+            html[data-sf-theme-active="true"] .main-nowPlayingView-container,
+            html[data-sf-theme-active="true"] .main-nowPlayingView-content,
+            html[data-sf-theme-active="true"] .main-nowPlayingView-gradient,
+            html[data-sf-theme-active="true"] .main-nowPlayingView-header,
+            html[data-sf-theme-active="true"] [data-testid="NPV_Panel_OpenDiv"],
+            html[data-sf-theme-active="true"] [data-testid="NPV_Panel_OpenDiv"] > div,
+            html[data-sf-theme-active="true"] .main-buddyFeed-container,
+            html[data-sf-theme-active="true"] .main-queue-container {
+                background: transparent !important;
                 background-color: transparent !important;
+                box-shadow: none !important;
+            }
+
+            /* Сбрасываем --background-base внутри боковых панелей (кроме ярких кнопок и карточек),
+               чтобы даже обфусцированные обёртки Spotify 1.3.14 не перекрывали полупрозрачность */
+            html[data-sf-theme-active="true"] .Root__nav-bar > *,
+            html[data-sf-theme-active="true"] .Root__right-sidebar aside > * {
+                --background-base: transparent !important;
+                --spice-sidebar: transparent !important;
+                --spice-main: transparent !important;
+            }
+
+            /* Карточки внутри правой панели (Сведения, Артист, Очередь) — аккуратное полупрозрачное стекло */
+            html[data-sf-theme-active="true"] .Root__right-sidebar .main-nowPlayingView-section {
+                background-color: rgba(18, 20, 28, min(0.75, calc(var(--sf-panel-alpha, 0.54) + 0.08))) !important;
             }
 
             html[data-sf-theme-active="true"] .Root__now-playing-bar,
