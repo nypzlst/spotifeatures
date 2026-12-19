@@ -1,6 +1,6 @@
-// NAME: Smart Playlist Splitter (Vibe & BPM Sorter)
+// NAME: Smart Playlist Splitter & Vibe Pool Player
 // AUTHOR: Antigravity
-// DESCRIPTION: Авто-сортировщик больших плейлистов («Солянки») по вайбу, жанровым дескрипторам, трёхполосному спектру и точному BPM в аккуратные под-плейлисты (не затрагивая оригинал).
+// DESCRIPTION: Авто-сортировщик больших плейлистов («Солянки») по вайбу, жанровым дескрипторам, трёхполосному спектру и точному BPM: можно сразу запустить воспроизведение выбранного пула треков без создания лишних плейлистов ИЛИ разложить копии по под-плейлистам.
 
 (function SmartPlaylistSplitterExtension() {
     if (
@@ -497,6 +497,73 @@
         return Array.from(map.values()).filter((b) => b.tracks.length > 0);
     }
 
+    // Кэш последнего анализа плейлиста в памяти (5 мин), чтобы переключение между пулами было мгновенным
+    const analysisCache = new Map(); // uri -> { ts, tracks, sourceName }
+    const CACHE_TTL_MS = 5 * 60 * 1000;
+
+    function shuffleArray(arr) {
+        const copy = arr.slice();
+        for (let i = copy.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = copy[i];
+            copy[i] = copy[j];
+            copy[j] = tmp;
+        }
+        return copy;
+    }
+
+    async function playTrackPoolDirectly(tracks, label, doShuffle = true) {
+        let uris = Array.from(new Set(tracks.map((t) => t.uri).filter(Boolean)));
+        if (uris.length === 0) {
+            Spicetify.showNotification("В выбранном пуле нет треков", true);
+            return;
+        }
+        if (doShuffle) {
+            uris = shuffleArray(uris);
+        }
+
+        const playerApi = Spicetify.Platform?.PlayerAPI;
+        let playedViaContext = false;
+
+        if (playerApi && typeof playerApi.play === "function") {
+            try {
+                // Отключаем встроенный shuffle контекста, если уже перемешали вручную, чтобы порядок пула был честным
+                await playerApi.play(
+                    {
+                        uri: `spotify:internal:spotifeatures-pool:${Date.now()}`,
+                        pages: [
+                            {
+                                items: uris.map((uri) => ({ uri })),
+                            },
+                        ],
+                    },
+                    { featureIdentifier: "spotifeatures-smart-splitter" },
+                    {
+                        skipTo: { index: 0 },
+                        shuffle: false,
+                    }
+                );
+                playedViaContext = true;
+            } catch (err) {
+                console.warn("[SmartSplitter] ContextPlayer pages fallback:", err);
+            }
+        }
+
+        if (!playedViaContext) {
+            // Надёжный резервный вариант: включаем первый трек и ставим пул в очередь
+            await Spicetify.Player.playUri(uris[0]);
+            if (uris.length > 1 && typeof Spicetify.addToQueue === "function") {
+                try {
+                    await Spicetify.addToQueue(uris.slice(1, 60).map((uri) => ({ uri })));
+                } catch (_) {}
+            }
+        }
+
+        Spicetify.showNotification(
+            `▶ Играет пул «${label}» (${uris.length} тр.${doShuffle ? ", вперемешку" : ""})`
+        );
+    }
+
     async function createSplitPlaylists(bucketsToCreate, createFolderFlag, sourceName, onProgress) {
         const rootApi = Spicetify.Platform.RootlistAPI;
         const playlistApi = Spicetify.Platform.PlaylistAPI;
@@ -670,7 +737,7 @@
                 padding-top: 4px;
             }
             .sf-sp-btn {
-                padding: 9px 18px;
+                padding: 9px 16px;
                 border-radius: 500px;
                 border: none;
                 background: #1ed760;
@@ -679,14 +746,35 @@
                 font-size: 13px;
                 cursor: pointer;
                 transition: transform 0.1s ease, filter 0.1s ease;
+                white-space: nowrap;
+            }
+            .sf-sp-btn.secondary {
+                background: rgba(255, 255, 255, 0.12);
+                color: #fff;
+            }
+            .sf-sp-btn.mini {
+                padding: 5px 12px;
+                font-size: 12px;
             }
             .sf-sp-btn:hover:not(:disabled) {
                 transform: scale(1.02);
                 filter: brightness(1.06);
             }
             .sf-sp-btn:disabled {
-                opacity: 0.5;
+                opacity: 0.48;
                 cursor: default;
+            }
+            .sf-sp-footer-actions {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+            }
+            .sf-sp-footer-opts {
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                font-size: 12.5px;
             }
             .sf-sp-status {
                 padding: 16px;
@@ -780,6 +868,26 @@
 
         const footer = document.createElement("div");
         footer.className = "sf-sp-footer";
+        footer.style.flexWrap = "wrap";
+
+        const optsCol = document.createElement("div");
+        optsCol.className = "sf-sp-footer-opts";
+
+        const shuffleLabel = document.createElement("label");
+        shuffleLabel.style.display = "flex";
+        shuffleLabel.style.alignItems = "center";
+        shuffleLabel.style.gap = "8px";
+        shuffleLabel.style.cursor = "pointer";
+        const shuffleCheck = document.createElement("input");
+        shuffleCheck.type = "checkbox";
+        shuffleCheck.checked = true;
+        shuffleCheck.style.accentColor = "#1ed760";
+        shuffleCheck.style.width = "15px";
+        shuffleCheck.style.height = "15px";
+        const shuffleSpan = document.createElement("span");
+        shuffleSpan.textContent = "🔀 Перемешать пул при запуске (Shuffle)";
+        shuffleLabel.appendChild(shuffleCheck);
+        shuffleLabel.appendChild(shuffleSpan);
 
         const folderLabel = document.createElement("label");
         folderLabel.style.display = "flex";
@@ -790,24 +898,38 @@
         folderCheck.type = "checkbox";
         folderCheck.checked = true;
         folderCheck.style.accentColor = "#1ed760";
-        folderCheck.style.width = "16px";
-        folderCheck.style.height = "16px";
+        folderCheck.style.width = "15px";
+        folderCheck.style.height = "15px";
         const folderSpan = document.createElement("span");
-        folderSpan.textContent = "Сложить под-плейлисты в отдельную папку (оригинал не трогаем)";
+        folderSpan.textContent = "📁 При сохранении — сложить в папку (оригинал не трогаем)";
         folderLabel.appendChild(folderCheck);
         folderLabel.appendChild(folderSpan);
 
+        optsCol.appendChild(shuffleLabel);
+        optsCol.appendChild(folderLabel);
+
+        const actionsCol = document.createElement("div");
+        actionsCol.className = "sf-sp-footer-actions";
+
+        const playSelectedBtn = document.createElement("button");
+        playSelectedBtn.className = "sf-sp-btn";
+        playSelectedBtn.textContent = "▶ Играть выбранный пул";
+        playSelectedBtn.disabled = true;
+
         const createBtn = document.createElement("button");
-        createBtn.className = "sf-sp-btn";
-        createBtn.textContent = "🧬 Создать под-плейлисты";
+        createBtn.className = "sf-sp-btn secondary";
+        createBtn.textContent = "🧬 Сохранить в плейлисты";
         createBtn.disabled = true;
 
-        footer.appendChild(folderLabel);
-        footer.appendChild(createBtn);
+        actionsCol.appendChild(playSelectedBtn);
+        actionsCol.appendChild(createBtn);
+
+        footer.appendChild(optsCol);
+        footer.appendChild(actionsCol);
         container.appendChild(footer);
 
         Spicetify.PopupModal.display({
-            title: "🧬 Smart Splitter — Авто-сортировка «Солянки» по вайбу и BPM",
+            title: "🧬 Smart Splitter — Вайб-пулы и авто-сортировка",
             content: container,
             isLarge: true,
         });
@@ -877,9 +999,23 @@
                     ? `${bucket.tracks.length} тр. • ~${avgBpm} BPM`
                     : `${bucket.tracks.length} тр.`;
 
+                const playOneBtn = document.createElement("button");
+                playOneBtn.className = "sf-sp-btn mini";
+                playOneBtn.textContent = "▶ Играть";
+                playOneBtn.title = `Сразу включить только треки из группы «${bucket.suffix}» без создания плейлиста`;
+                playOneBtn.onclick = async () => {
+                    await playTrackPoolDirectly(
+                        bucket.tracks,
+                        `${analyzedSourceName} • ${bucket.suffix}`,
+                        shuffleCheck.checked
+                    );
+                    Spicetify.PopupModal.hide();
+                };
+
                 head.appendChild(cb);
                 head.appendChild(nameInput);
                 head.appendChild(badge);
+                head.appendChild(playOneBtn);
 
                 const samples = document.createElement("div");
                 samples.className = "sf-sp-samples";
@@ -900,17 +1036,35 @@
 
         function updateCreateBtnLabel() {
             const selected = activeBuckets.filter((b) => b.enabled && b.tracks.length > 0);
+            const totalSelectedTracks = selected.reduce((s, b) => s + b.tracks.length, 0);
+
+            playSelectedBtn.disabled = selected.length === 0;
+            playSelectedBtn.textContent =
+                selected.length > 0
+                    ? `▶ Играть выбранное (${totalSelectedTracks} тр.)`
+                    : "▶ Выбери пул";
+
             createBtn.disabled = selected.length === 0;
             createBtn.textContent =
                 selected.length > 0
-                    ? `🧬 Создать ${selected.length} плейлист(а)`
-                    : "Выбери хотя бы одну группу";
+                    ? `🧬 В плейлисты (${selected.length})`
+                    : "В плейлисты";
         }
 
-        async function runScan() {
+        async function runScan(forceRefresh = false) {
             const uri = selectEl.value;
             analyzedSourceName = getSelectedPlaylistName();
+
+            const cached = analysisCache.get(uri);
+            if (!forceRefresh && cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+                analyzedTracks = cached.tracks;
+                analyzedSourceName = cached.sourceName;
+                recomputeAndRenderBuckets();
+                return;
+            }
+
             scanBtn.disabled = true;
+            playSelectedBtn.disabled = true;
             createBtn.disabled = true;
             bodyArea.innerHTML = `<div class="sf-sp-status">Загрузка треков из «${escapeHtml(analyzedSourceName)}»...</div>`;
 
@@ -928,6 +1082,12 @@
                     bodyArea.innerHTML = `<div class="sf-sp-status">${escapeHtml(msg)}</div>`;
                 });
 
+                analysisCache.set(uri, {
+                    ts: Date.now(),
+                    tracks: analyzedTracks,
+                    sourceName: analyzedSourceName,
+                });
+
                 recomputeAndRenderBuckets();
             } catch (err) {
                 console.error("[SmartSplitter] Ошибка анализа:", err);
@@ -937,8 +1097,20 @@
             }
         }
 
-        scanBtn.onclick = () => runScan();
-        selectEl.onchange = () => runScan();
+        scanBtn.onclick = () => runScan(true);
+        selectEl.onchange = () => runScan(false);
+
+        playSelectedBtn.onclick = async () => {
+            const chosen = activeBuckets.filter((b) => b.enabled && b.tracks.length > 0);
+            if (chosen.length === 0) return;
+            const mergedTracks = chosen.flatMap((b) => b.tracks);
+            const label =
+                chosen.length === 1
+                    ? `${analyzedSourceName} • ${chosen[0].suffix}`
+                    : `${analyzedSourceName} (${chosen.length} пула)`;
+            await playTrackPoolDirectly(mergedTracks, label, shuffleCheck.checked);
+            Spicetify.PopupModal.hide();
+        };
 
         createBtn.onclick = async () => {
             const chosen = activeBuckets.filter((b) => b.enabled && b.tracks.length > 0);
