@@ -15,17 +15,26 @@ if (-not $spicetifyExe) {
     if (Test-Path $candidate) { $spicetifyExe = $candidate }
 }
 
+$allExtensionFiles = @(
+    "quickAddPlaylist.js",
+    "searchDropdown.js",
+    "lyricsVisual.js",
+    "smartSplitter.js",
+    "smartDeduplicator.js",
+    "focusDj.js"
+)
+
 if ($spicetifyExe) {
-    & $spicetifyExe config extensions quickAddPlaylist.js-
-    & $spicetifyExe config extensions searchDropdown.js-
-    & $spicetifyExe config extensions lyricsVisual.js-
+    foreach ($extFile in $allExtensionFiles) {
+        & $spicetifyExe config extensions "$extFile-"
+    }
     & $spicetifyExe apply
 }
 
 $userdataDir = Join-Path $env:APPDATA "spicetify"
-Remove-Item -Path (Join-Path $userdataDir "Extensions\quickAddPlaylist.js") -Force -ErrorAction SilentlyContinue
-Remove-Item -Path (Join-Path $userdataDir "Extensions\searchDropdown.js") -Force -ErrorAction SilentlyContinue
-Remove-Item -Path (Join-Path $userdataDir "Extensions\lyricsVisual.js") -Force -ErrorAction SilentlyContinue
+foreach ($extFile in $allExtensionFiles) {
+    Remove-Item -Path (Join-Path $userdataDir "Extensions\$extFile") -Force -ErrorAction SilentlyContinue
+}
 Remove-Item -Path (Join-Path $userdataDir "QuickAddTray") -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "✅ Spotify Quick Add полностью удалён." -ForegroundColor Green

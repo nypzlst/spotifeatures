@@ -9,9 +9,15 @@ Write-Host "=====================================================" -ForegroundCo
 Write-Host ""
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$allExtensionFiles = @(
+    "quickAddPlaylist.js",
+    "searchDropdown.js",
+    "lyricsVisual.js",
+    "smartSplitter.js",
+    "smartDeduplicator.js",
+    "focusDj.js"
+)
 $extSource = Join-Path $scriptDir "extension\quickAddPlaylist.js"
-$searchExtSource = Join-Path $scriptDir "extension\searchDropdown.js"
-$lyricsExtSource = Join-Path $scriptDir "extension\lyricsVisual.js"
 $trayExeSource = Join-Path $scriptDir "SpotifyQuickAddTray.exe"
 $trayCsSource = Join-Path $scriptDir "tray-helper\SpotifyQuickAddTray.cs"
 
@@ -90,20 +96,18 @@ if (-not $userdataDir) {
 $extensionsDir = Join-Path $userdataDir "Extensions"
 New-Item -ItemType Directory -Force -Path $extensionsDir | Out-Null
 
-$extTarget = Join-Path $extensionsDir "quickAddPlaylist.js"
-Copy-Item -Path $extSource -Destination $extTarget -Force
-if (Test-Path $searchExtSource) {
-    Copy-Item -Path $searchExtSource -Destination (Join-Path $extensionsDir "searchDropdown.js") -Force
-}
-if (Test-Path $lyricsExtSource) {
-    Copy-Item -Path $lyricsExtSource -Destination (Join-Path $extensionsDir "lyricsVisual.js") -Force
+foreach ($extFile in $allExtensionFiles) {
+    $src = Join-Path $scriptDir "extension\$extFile"
+    if (Test-Path $src) {
+        Copy-Item -Path $src -Destination (Join-Path $extensionsDir $extFile) -Force
+    }
 }
 Write-Host "[2/4] Расширения скопированы в: $extensionsDir" -ForegroundColor Cyan
 
 Write-Host "[3/4] Активация расширений в Spotify..." -ForegroundColor Cyan
-& $spicetifyExe config extensions quickAddPlaylist.js
-& $spicetifyExe config extensions searchDropdown.js
-& $spicetifyExe config extensions lyricsVisual.js
+foreach ($extFile in $allExtensionFiles) {
+    & $spicetifyExe config extensions $extFile
+}
 
 $ErrorActionPreference = "Continue"
 & $spicetifyExe apply
