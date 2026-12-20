@@ -29,7 +29,8 @@ $allExtensionFiles = @(
     "uiTweaks.js",
     "settingsCenter.js",
     "myWave.js",
-    "listeningStats.js"
+    "listeningStats.js",
+    "autoSkip.js"
 )
 
 if ($spicetifyExe) {

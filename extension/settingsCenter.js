@@ -34,6 +34,7 @@
         "sf:myWaveTaste_v1",
         "sf:myWavePresets_v1",
         "spotifeatures:searchDropdownHistory",
+        "sf:autoSkip_v1",
     ];
 
     function injectStyles() {
@@ -553,6 +554,26 @@
         });
         volRow.append(volLabel, saveVolBtn);
         cardPlayer.appendChild(volRow);
+
+        // Авто-скип мусора
+        const asRow = el("div", "sf-sc-row");
+        const asLabel = el("div", "sf-sc-label");
+        const asOn = window.__sfAutoSkip ? window.__sfAutoSkip.settings.enabled : false;
+        asLabel.append(
+            el("b", null, "Авто-скип"),
+            el("span", null, window.__sfAutoSkip
+                ? (asOn ? "Пропускает sped up, караоке, скиты и чёрный список" : "Выключен")
+                : "Расширение autoSkip.js не загружено")
+        );
+        const asBtn = el("button", "sf-sc-btn" + (asOn ? " active" : ""), "⏭ Настроить");
+        asBtn.type = "button";
+        asBtn.disabled = !window.__sfAutoSkip;
+        asBtn.addEventListener("click", () => {
+            Spicetify.PopupModal.hide();
+            setTimeout(() => window.__sfAutoSkip?.open(), 120);
+        });
+        asRow.append(asLabel, asBtn);
+        cardPlayer.appendChild(asRow);
         wrap.appendChild(cardPlayer);
 
         // --- Блок 3: Быстрые действия + Бэкап JSON ---

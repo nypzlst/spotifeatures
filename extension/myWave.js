@@ -134,6 +134,7 @@
     ];
 
     // Пометки особых версий в названии трека
+    const QUICK_START_COUNT = 6; // столько треков проверяем до старта волны, остальное — в фоне
     const SPEED_VERSION_RE = /(^|[^a-zа-яё0-9])(sped\s*up|speed\s*up|slowed|nightcore|daycore|reverb(ed)?)([^a-zа-яё0-9]|$)/i;
     const NON_ORIGINAL_RE = /(^|[^a-zа-яё0-9])(remix|rmx|live|cover|karaoke|acoustic|mashup|bootleg|8d|bass\s*boosted|instrumental|acapella|a\s*cappella)([^a-zа-яё0-9]|$)/i;
 
@@ -200,6 +201,7 @@
         lastTrackUri: "",
         lastTrackStartMs: 0,
         refillInFlight: false,
+        startToken: 0,           // номер запуска волны (фоновая дочистка старого запуска не трогает новый)
         bpmByUri: new Map(),      // uri -> BPM (для пульсации визуалайзера)
         statusText: "Настрой волну и жми на сферу",
     };
@@ -280,6 +282,8 @@
         if (settings.explicit === "clean" && tr.isExplicit) return false;
         if (settings.versions === "noSpeed" && SPEED_VERSION_RE.test(tr.name)) return false;
         if (settings.versions === "original" && (SPEED_VERSION_RE.test(tr.name) || NON_ORIGINAL_RE.test(tr.name))) return false;
+        // Правила авто-скипа: то, что всё равно пропустится, в волну не берём
+        try { if (window.__sfAutoSkip?.shouldExclude?.(tr)) return false; } catch (_) {}
         return true;
     }
 
@@ -564,8 +568,8 @@
         return score;
     }
 
-    async function buildWaveBatch(settings, desiredCount = 30) {
-        return buildWaveBatchExperimental(settings, desiredCount);
+    async function buildWaveBatch(settings, desiredCount = 30, opts = {}) {
+        return buildWaveBatchExperimental(settings, desiredCount, opts);
     }
 
     // ==================================================================
@@ -1002,7 +1006,7 @@
 
     // Идём по рейтингу сверху вниз, проверяем аудио-анализом, отбрасываем то, что не подходит.
     async function verifyByAnalysis(ordered, tg, need) {
-        const result = { accepted: [], unchecked: [], checked: 0, rejected: 0 };
+        const result = { accepted: [], unchecked: [], checked: 0, rejected: 0, rejectedUris: new Set() };
         if (!tg.bpm && !tg.energy) {
             result.accepted = ordered.slice();
             return result;
@@ -1019,7 +1023,7 @@
                 if (f.energy !== null) { tr.energy = f.energy; tr.energySrc = "analysis"; }
                 tr.analysed = true;
                 if (expPasses(tr, tg, 1)) result.accepted.push(tr);
-                else result.rejected++;
+                else { result.rejected++; result.rejectedUris.add(tr.uri); }
             }
         };
         await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
@@ -1030,7 +1034,33 @@
         return result;
     }
 
-    async function buildWaveBatchExperimental(settings, desiredCount = 30) {
+    // Финальный отбор: не больше maxPerArtist треков одного артиста (artistCount можно продолжать между пачками)
+    function pickVerified(verified, desiredCount, maxPerArtist, artistCount) {
+        const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.unchecked);
+        const picked = [];
+        for (const tr of finalOrder) {
+            if (picked.length >= desiredCount) break;
+            const a = (tr.artists[0] || "").toLowerCase();
+            const c = artistCount.get(a) || 0;
+            if (a && c >= maxPerArtist) continue;
+            artistCount.set(a, c + 1);
+            picked.push(tr);
+        }
+        return picked;
+    }
+
+    function rememberPicked(picked, tg) {
+        if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
+        for (const t of picked) {
+            waveState.expTrackInfo.set(t.uri, t);
+            const eb = effectiveBpm(t, tg.bpm);
+            if (eb > 0) waveState.bpmByUri.set(t.uri, Math.round(eb));
+        }
+    }
+
+    // opts.quickCount: быстрый старт — проверяем аудио-анализом только первые треки,
+    // а остаток пачки (уже найденные кандидаты) дочищаем в фоне через batch.continueInBackground()
+    async function buildWaveBatchExperimental(settings, desiredCount = 30, opts = {}) {
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
         const noTaste = settings.source === "none";
         let seeds;
@@ -1116,24 +1146,12 @@
             preArtist.set(a, c + 1);
             ordered.push(tr);
         }
-        const verified = await verifyByAnalysis(ordered, tg, desiredCount);
-        const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.unchecked);
-        const picked = [];
+        const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
+        const firstNeed = quickCount || desiredCount;
+        const verified = await verifyByAnalysis(ordered, tg, firstNeed);
         const artistCount = new Map();
-        for (const tr of finalOrder) {
-            if (picked.length >= desiredCount) break;
-            const a = (tr.artists[0] || "").toLowerCase();
-            const c = artistCount.get(a) || 0;
-            if (a && c >= maxPerArtist) continue;
-            artistCount.set(a, c + 1);
-            picked.push(tr);
-        }
-        if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
-        for (const t of picked) {
-            waveState.expTrackInfo.set(t.uri, t);
-            const eb = effectiveBpm(t, tg.bpm);
-            if (eb > 0) waveState.bpmByUri.set(t.uri, Math.round(eb));
-        }
+        const picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+        rememberPicked(picked, tg);
 
         const known = candidates.filter((t) => t.bpm > 0).length;
         const knownE = candidates.filter((t) => t.energy !== null).length;
@@ -1157,7 +1175,23 @@
             noTaste,
         };
         if (!picked.length) throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку».");
-        return orderBatch(picked, settings);
+        const batch = orderBatch(picked, settings);
+        if (quickCount && desiredCount > picked.length) {
+            const pickedSet = new Set(picked.map((t) => t.uri));
+            const rest = ordered.filter((t) => !pickedSet.has(t.uri) && !verified.rejectedUris.has(t.uri));
+            batch.continueInBackground = async () => {
+                if (!rest.length) return [];
+                const more = await verifyByAnalysis(rest, tg, desiredCount - picked.length);
+                const picked2 = pickVerified(more, desiredCount - picked.length, maxPerArtist, artistCount);
+                rememberPicked(picked2, tg);
+                if (waveState.expStats) {
+                    waveState.expStats.analysed += more.checked;
+                    waveState.expStats.analysisRejected += more.rejected;
+                }
+                return orderBatch(picked2, settings);
+            };
+        }
+        return batch;
     }
 
     function expStatsText() {
@@ -1433,7 +1467,10 @@
 
         try {
             const batchSize = Math.min(60, Math.max(10, parseInt(waveState.settings.batchSize, 10) || 32));
-            const batch = await buildWaveBatch(waveState.settings, batchSize);
+            const startToken = ++waveState.startToken;
+            waveState.refillInFlight = false; // фоновая дочистка прошлого запуска больше не держит подгрузку
+            // Быстрый старт: играем, как только проверены первые треки; остальные дочищаем в фоне
+            const batch = await buildWaveBatch(waveState.settings, batchSize, { quickCount: QUICK_START_COUNT });
             waveState.active = true;
             waveState.dirty = false;
             waveState.queuedUris = batch.map((t) => t.uri);
@@ -1446,6 +1483,25 @@
 
             const moodObj = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
             waveState.statusText = `Волна запущена • ${moodObj.label} • ${batch.length} треков в потоке`;
+            if (typeof batch.continueInBackground === "function") {
+                waveState.refillInFlight = true; // обычная подгрузка подождёт, пока дочищаем первую пачку
+                batch.continueInBackground()
+                    .then(async (more) => {
+                        if (startToken !== waveState.startToken || !waveState.active || !more.length) return;
+                        if (isWaveContextActive()) await appendWaveBatch(more);
+                        else if (!isUserContext() && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
+                            await Spicetify.Platform.PlayerAPI.addToQueue(more.map((t) => ({ uri: t.uri })));
+                            waveState.queuedUris.push(...more.map((t) => t.uri));
+                        }
+                        const total = waveState.queuedUris.length;
+                        waveState.statusText = `Волна запущена • ${moodObj.label} • ${total} треков в потоке`;
+                    })
+                    .catch((err) => console.warn("[MyWave] background batch failed:", err))
+                    .finally(() => {
+                        if (startToken === waveState.startToken) waveState.refillInFlight = false;
+                        if (overlayRefreshFn) overlayRefreshFn();
+                    });
+            }
             Spicetify.showNotification?.(`Моя волна: ${moodObj.label}`);
         } catch (err) {
             waveState.statusText = err?.message || "Не удалось запустить волну";
@@ -1456,6 +1512,22 @@
         }
     }
 
+    // Дописываем треки в контекст волны на следующей смене трека (без паузы посреди песни)
+    async function appendWaveBatch(batch) {
+        const have = new Set(waveState.queuedUris);
+        const fresh = batch.filter((t) => !have.has(t.uri));
+        if (!fresh.length) return;
+        waveState.pendingUris.push(...fresh.map((t) => t.uri));
+        waveState.queuedUris.push(...fresh.map((t) => t.uri));
+        for (const t of fresh) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
+        // Если впереди почти ничего не осталось — применяем сразу, чтобы волна не оборвалась
+        const curUri = Spicetify.Player.data?.item?.uri || "";
+        const idx = waveState.contextUris.lastIndexOf(curUri);
+        if (idx >= 0 && waveState.contextUris.length - 1 - idx <= 1) {
+            await applyPendingWaveTracks(Number(Spicetify.Player.getProgress?.()) || 0);
+        }
+    }
+
     async function refillWaveInBackground() {
         if (!waveState.active || waveState.refillInFlight) return;
         waveState.refillInFlight = true;
@@ -1463,16 +1535,7 @@
             const refillSize = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
             const batch = await buildWaveBatch(waveState.settings, refillSize);
             if (batch.length && isWaveContextActive()) {
-                // Дописываем в контекст волны на следующей смене трека (без паузы посреди песни)
-                waveState.pendingUris.push(...batch.map((t) => t.uri));
-                waveState.queuedUris.push(...batch.map((t) => t.uri));
-                for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
-                // Если впереди почти ничего не осталось — применяем сразу, чтобы волна не оборвалась
-                const curUri = Spicetify.Player.data?.item?.uri || "";
-                const idx = waveState.contextUris.lastIndexOf(curUri);
-                if (idx >= 0 && waveState.contextUris.length - 1 - idx <= 1) {
-                    await applyPendingWaveTracks(Number(Spicetify.Player.getProgress?.()) || 0);
-                }
+                await appendWaveBatch(batch);
             } else if (batch.length && waveState.active && !isUserContext() && waveState.queuedUris.includes(Spicetify.Player.data?.item?.uri || "") && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
                 // Запасной режим (волна запущена через playUri + очередь): докидываем в очередь, только если играет волна
                 await Spicetify.Platform.PlayerAPI.addToQueue(batch.map((t) => ({ uri: t.uri })));
