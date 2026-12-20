@@ -229,7 +229,13 @@ const ids = (arr) => arr.map((u) => u.split(":").pop());
     {
         const { w, st } = setup({ mood: "chill", batchSize: "20", experimental: true, artistVariety: "3", familiarity: "balanced" });
         META["spotify:track:chill3"] = { 222: { bpm: 70 }, 95: { energy: 0.3, valence: 0.5 } }; // impostor among chill
+        // Отбор кандидатов случайный: без фиксированного генератора chill3 иногда не попадал в выборку,
+        // анализировать было нечего и тест падал (analysisRejected = 0). Сид — детерминированный прогон.
+        let seed = 12345;
+        w.Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+        const analysedUris = new Set();
         w.Spicetify.getAudioData = async (uri) => {
+            analysedUris.add(uri);
             if (uri === "spotify:track:chill3") return { track: { tempo: 140, loudness: -4.5, duration: 200 }, segments: Array.from({ length: 1300 }, () => ({ loudness_max: -5 })) };
             const m = META[uri];
             return { track: { tempo: m?.[222]?.bpm || 90, loudness: -14, duration: 200 }, segments: Array.from({ length: 500 }, () => ({ loudness_max: -13 })) };
@@ -241,7 +247,7 @@ const ids = (arr) => arr.map((u) => u.split(":").pop());
         const p = ids(w.__sfMyWave.state.queuedUris);
         const s2 = w.__sfMyWave.state.expStats;
         check("quick start: plays after the first few checked tracks, rest added in background", st.played.length <= 6 && p.length > st.played.length, `first=${st.played.length} total=${p.length}`);
-        check("audio analysis rejects loud 140 BPM impostor in Чилл", p.length > 0 && !p.includes("chill3") && s2.analysed > 0 && s2.analysisRejected >= 1, `analysed=${s2.analysed} rejected=${s2.analysisRejected} played=${p.length}`);
+        check("audio analysis rejects loud 140 BPM impostor in Чилл", p.length > 0 && analysedUris.has("spotify:track:chill3") && !p.includes("chill3") && s2.analysisRejected >= 1, `analysed=${s2.analysed} chill3Analysed=${analysedUris.has("spotify:track:chill3")} rejected=${s2.analysisRejected} played=${p.length}`);
         check("diagnostics mention audio analysis", /аудио-анализом/.test(w.document.querySelector(".sf-mw-exp-line")?.textContent || "") || s2.analysed > 0);
     }
     console.log(fail ? `\n${fail} FAILED` : "\nALL PASSED"); process.exit(fail ? 1 : 0);
