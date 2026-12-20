@@ -111,17 +111,17 @@
         if (!item) return "";
         let cover = "";
         if (Array.isArray(item.images) && item.images.length > 0) {
-            // Берём самую лёгкую миниатюру (обычно 64x64, ~2 КБ) — для HUD 52x52 грузится мгновенно!
+            // HUD трея рисует обложку 100×100: берём самую лёгкую не меньше 96 px (обычно 300×300, ~25 КБ)
             const sorted = item.images
                 .filter((img) => img && img.url)
                 .slice()
                 .sort((a, b) => (a.width || 9999) - (b.width || 9999));
-            cover = sorted[0]?.url || "";
+            cover = (sorted.find((img) => (img.width || 0) >= 96) || sorted[sorted.length - 1])?.url || "";
         }
         if (!cover) {
             cover =
-                item.metadata?.image_small_url ||
                 item.metadata?.image_url ||
+                item.metadata?.image_small_url ||
                 item.album?.images?.[item.album.images.length - 1]?.url ||
                 "";
         }
@@ -184,10 +184,15 @@
 
         const cover = extractCoverUrlFromItem(item);
 
+        const album = item.album?.name || item.metadata?.album_title || "";
+        const durationMs = Number(item.duration?.milliseconds ?? item.duration ?? item.metadata?.duration) || 0;
+
         return {
             uri,
             title,
             artist,
+            album,
+            durationMs,
             cover,
             label: artist ? `${artist} — ${title}` : title,
             isUnsupported: false,
@@ -920,46 +925,145 @@
         });
     }
 
+    // Полные данные трека для HUD трей-агента (обложка, название, артист, альбом, позиция)
+    // freshTrack: трек только что сменился — плеер может ещё отдавать позицию прошлого трека
+    function hudTrackPayload(info, freshTrack = false) {
+        if (!info || info.isUnsupported) return { track: "", cover: "" };
+        let positionMs = -1;
+        try {
+            positionMs = Math.max(0, Math.round(Spicetify.Player.getProgress()));
+        } catch (_) {}
+        if (freshTrack && positionMs > 3000) positionMs = 0;
+        return {
+            track: info.label,
+            title: info.title,
+            artist: info.artist,
+            album: info.album || "",
+            cover: info.cover,
+            durationMs: info.durationMs || 0,
+            positionMs,
+            playing: Boolean(Spicetify.Player.isPlaying?.()),
+        };
+    }
+
+    // Команды из трея гасят ближайшее авто-уведомление о смене трека — HUD уже показан
+    let suppressNowPlayingUntil = 0;
+
     async function handleIncomingCommand(msg) {
         if (!msg || typeof msg !== "object") return;
-        if (msg.action === "quick_add") {
+        const action = msg.action;
+        if (["next_track", "prev_track", "wave_dislike"].includes(action)) suppressNowPlayingUntil = Date.now() + 2500;
+        if (action === "quick_add") {
             const result = await quickAddCurrentTrack("hotkey");
-            sendResultToHelper(result);
-        } else if (msg.action === "next_track") {
+            if (result && (result.status === "added" || result.status === "duplicate")) {
+                const p = hudTrackPayload(getCurrentTrackInfo());
+                sendResultToHelper({ ...p, ...result, kind: result.status === "added" ? "add" : "dup" });
+            } else {
+                sendResultToHelper(result);
+            }
+        } else if (action === "next_track") {
             const prevUri = getCurrentTrackInfo()?.uri || "";
             Spicetify.Player.next();
             const info = await waitForTrackChange(prevUri);
-            sendResultToHelper({
-                status: "playback",
-                header: "⏭ Следующий трек",
-                track: info ? info.label : "",
-                cover: info ? info.cover : "",
-            });
-        } else if (msg.action === "prev_track") {
+            sendResultToHelper({ status: "playback", kind: "next", header: "Следующий трек", ...hudTrackPayload(info, true) });
+        } else if (action === "prev_track") {
             const prevUri = getCurrentTrackInfo()?.uri || "";
             Spicetify.Player.back();
             const info = await waitForTrackChange(prevUri);
-            sendResultToHelper({
-                status: "playback",
-                header: "⏮ Предыдущий трек",
-                track: info ? info.label : "",
-                cover: info ? info.cover : "",
-            });
-        } else if (msg.action === "toggle_play") {
+            sendResultToHelper({ status: "playback", kind: "prev", header: "Предыдущий трек", ...hudTrackPayload(info, true) });
+        } else if (action === "toggle_play") {
             const wasPlaying = Boolean(Spicetify.Player.isPlaying?.());
             Spicetify.Player.togglePlay();
-            const info = getCurrentTrackInfo();
-            sendResultToHelper({
-                status: "playback",
-                header: wasPlaying ? "⏸ Пауза" : "▶ Воспроизведение",
-                track: info && !info.isUnsupported ? info.label : "",
-                cover: info && !info.isUnsupported ? info.cover : "",
-            });
-        } else if (msg.action === "open_settings") {
+            const p = hudTrackPayload(getCurrentTrackInfo());
+            p.playing = !wasPlaying;
+            sendResultToHelper({ status: "playback", kind: wasPlaying ? "pause" : "play", header: wasPlaying ? "Пауза" : "Воспроизведение", ...p });
+        } else if (action === "wave_like") {
+            await handleLikeCommand();
+        } else if (action === "wave_dislike") {
+            await handleDislikeCommand();
+        } else if (action === "volume_up" || action === "volume_down" || action === "toggle_mute") {
+            handleVolumeCommand(action);
+        } else if (action === "open_settings") {
             openSettingsModal();
-        } else if (msg.action === "get_state") {
+        } else if (action === "get_state") {
             broadcastStateToHelper();
         }
+    }
+
+    // «Больше такого»: в «Моей волне» — сигнал волне, иначе — в «Любимые треки»
+    async function handleLikeCommand() {
+        const info = getCurrentTrackInfo();
+        if (!info || info.isUnsupported) {
+            sendResultToHelper({ status: "error", message: info?.reason || "Сейчас нет трека" });
+            return;
+        }
+        const wave = window.__sfMyWave;
+        if (wave && typeof wave.feedback === "function" && wave.feedback(true)) {
+            sendResultToHelper({ status: "feedback", kind: "like", header: "Больше такого · Моя волна", ...hudTrackPayload(info) });
+            return;
+        }
+        let header = "Добавлено в «Любимые треки»";
+        try {
+            const liked = typeof Spicetify.Player.getHeart === "function" ? Spicetify.Player.getHeart() : false;
+            if (liked) header = "Уже в «Любимых треках»";
+            else if (typeof Spicetify.Player.setHeart === "function") Spicetify.Player.setHeart(true);
+            else Spicetify.Player.toggleHeart();
+        } catch (_) {
+            sendResultToHelper({ status: "error", message: "Не удалось поставить лайк" });
+            return;
+        }
+        sendResultToHelper({ status: "feedback", kind: "like", header, ...hudTrackPayload(info) });
+    }
+
+    // «Не то»: в «Моей волне» — минус волне и следующий трек, иначе просто следующий трек
+    async function handleDislikeCommand() {
+        const prev = getCurrentTrackInfo();
+        const prevUri = prev?.uri || "";
+        const wave = window.__sfMyWave;
+        const inWave = Boolean(wave && typeof wave.feedback === "function" && wave.feedback(false)); // волна сама переключит трек
+        if (!inWave) Spicetify.Player.next();
+        const info = await waitForTrackChange(prevUri);
+        sendResultToHelper({
+            status: "feedback",
+            kind: "dislike",
+            header: inWave ? "Не то · волна учтёт" : "Пропущено",
+            ...hudTrackPayload(info, true),
+        });
+    }
+
+    function handleVolumeCommand(action) {
+        const P = Spicetify.Player;
+        let vol = 0;
+        try {
+            vol = Number(P.getVolume()) || 0;
+        } catch (_) {}
+        if (action === "toggle_mute") {
+            try {
+                P.toggleMute();
+            } catch (_) {}
+        } else {
+            // во время плавного перехода Focus DJ громкость не трогаем
+            if (!window.__sfVolumeCrossfading) {
+                const step = 0.05;
+                vol = Math.max(0, Math.min(1, Math.round((vol + (action === "volume_up" ? step : -step)) * 100) / 100));
+                try {
+                    P.setVolume(vol);
+                    if (vol > 0 && typeof P.getMute === "function" && P.getMute()) P.toggleMute();
+                } catch (_) {}
+            }
+        }
+        let muted = false;
+        try {
+            muted = typeof P.getMute === "function" ? Boolean(P.getMute()) : vol === 0;
+        } catch (_) {}
+        sendResultToHelper({
+            status: "volume",
+            kind: "volume",
+            header: muted ? "Звук выключен" : "Громкость",
+            volume: Math.round(vol * 100),
+            muted,
+            ...hudTrackPayload(getCurrentTrackInfo()),
+        });
     }
 
     function connectWebSocketBridge() {
@@ -1076,8 +1180,23 @@
         }
     }
 
+    // Авто-HUD «Сейчас играет» при смене трека (трей сам решает, показывать ли: настройка и фокус Spotify)
+    const loadedAt = Date.now();
+    let lastNowPlayingUri = "";
     Spicetify.Player.addEventListener("songchange", () => {
         broadcastStateToHelper();
+        const info = getCurrentTrackInfo();
+        if (!info || info.isUnsupported || !info.uri) return;
+        if (info.uri === lastNowPlayingUri) return;
+        lastNowPlayingUri = info.uri;
+        if (Date.now() - loadedAt < 4000) return; // запуск Spotify — не шумим
+        if (Date.now() < suppressNowPlayingUntil) return;
+        // данные трека иногда приходят на долю секунды позже события
+        setTimeout(() => {
+            const cur = getCurrentTrackInfo();
+            if (!cur || cur.uri !== info.uri) return;
+            sendResultToHelper({ status: "nowplaying", kind: "music", header: "Сейчас играет", ...hudTrackPayload(cur, true) });
+        }, 250);
     });
 
     connectWebSocketBridge();

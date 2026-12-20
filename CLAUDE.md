@@ -19,13 +19,14 @@ Installed to `%APPDATA%\spicetify\Extensions\` and enabled in `%APPDATA%\spiceti
 - `genreExplorer.js` — Interactive ~120-genre map opened from dedicated Topbar compass button (Home strip disabled by default via `ge:rowEnabled_v2`).
 - `volumeSaver.js` — Dual-storage (`localStorage` + `IndexedDB`) volume & mute persistence across reloads/updates (respects `window.__sfVolumeCrossfading`).
 - `uiTweaks.js` — Hides onboarding checklist («2 из 5» / «С чего начать») via native flags + enables Listening Activity & `/recents`.
+- `listeningStats.js` — Local listening stats («Моя статистика», topbar button): records real listened time per track into IndexedDB `spotifeatures_stats_db` (counted ≥30 s or half a short track, skips, pending track survives restart via `sf:statsPending_v1`), periods today/7d/30d/year/all, charts, tops, streak, top-50 → playlist; `window.__sfStats.exportAll/importAll` used by Settings Center backup.
 - `settingsCenter.js` — Unified «⚙️ Центр управления SpotiFeatures» modal in profile menu + «Совместимость со Spotify» health card + JSON backup export/import (schema v2: settings keys incl. My Wave taste/presets, plus Theme Studio wallpaper IndexedDB as base64; v1 files accepted). Add new persistent keys to `ALLOWED_KEYS`.
 
 ### Native Windows Tray Agent (`tray-helper/SpotifyQuickAddTray.cs`)
 - Compiled with .NET Framework 4.0 `csc.exe` (C# 5 syntax only — no `?.`, no `$""`, no `out var`!) to `SpotifyQuickAddTray.exe`, deployed to `%APPDATA%\spicetify\QuickAddTray\SpotifyQuickAddTray.exe`, autostarted via Task Scheduler (`SpotifyQuickAddTray`) + `HKCU\...\Run`.
 - Local bridge `127.0.0.1:29741` strictly enforces `Origin: https://xpui.app.spotify.com` (HTTP + WebSocket, `403` otherwise, logged to `rejected.log`).
-- Global hotkeys (configurable from tray menu): `F7` (Quick Add), `Ctrl+Alt+→` (Next), `Ctrl+Alt+←` (Prev), `Ctrl+Alt+↓` (Play/Pause).
-- Non-activating click-through in-game HUD toast with 52×52 album art (`CoverArtCache` with TLS 1.2, `req.Proxy = null`, `KeepAlive`, `MemoryStream`, queue prefetch).
+- Global hotkeys = `AppConfig.Hotkeys` list of `HotkeySlot` (id, config.ini prefix, title, bridge action; configurable from tray menu): `F7` quick_add, `Ctrl+Alt+→/←` next/prev, `Ctrl+Alt+↓` toggle_play, `Ctrl+Alt+=` wave_like («Больше такого»: My Wave feedback via `window.__sfMyWave.feedback`, else Liked Songs), `Ctrl+Alt+-` wave_dislike, `Ctrl+Alt+PgUp/PgDn` volume ±5%, `Ctrl+Alt+End` mute. Add a hotkey = new slot + `ID_*` + handler in `quickAddPlaylist.js` `handleIncomingCommand`.
+- AIMP-style HUD `NowPlayingHudForm`: layered window (`UpdateLayeredWindow`, per-pixel alpha, rounded corners, shadow, fade/slide), non-activating + click-through; 96×96 cover (`CoverArtCache` 120×120 thumbs, TLS 1.2, `req.Proxy = null`), title/artist/album, live progress or volume bar, vector kind icons (GDI+ can't draw emoji on alpha). Bridge results carry `kind/header/title/artist/album/cover/durationMs/positionMs/playing/volume/muted`; `status: nowplaying` is sent by JS on songchange (suppressed after hotkey skips) and shown when `AutoHudEnabled` (skipped while Spotify is foreground if `AutoHudSkipWhenSpotifyFocused`). Corner via `HudCorner`.
 - Spicetify auto-update watchdog + 1-click `spicetify backup apply` repair in tray menu.
 
 ### Scripts & Hooks

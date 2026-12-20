@@ -3601,5 +3601,12 @@
         new Spicetify.Menu.Item("Моя волна", false, openOverlay).register();
     } catch (_) {}
 
-    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState };
+    // Сигнал волне из трея (хоткеи «Больше такого» / «Не то»): true — если играет волна и сигнал учтён
+    function feedbackFromOutside(isPositive) {
+        if (!waveState.active || !isWaveContextActive()) return false;
+        recordWaveFeedback(Boolean(isPositive));
+        return true;
+    }
+
+    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState, feedback: feedbackFromOutside };
 })();

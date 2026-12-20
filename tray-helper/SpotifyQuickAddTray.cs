@@ -63,21 +63,39 @@ namespace SpotifyQuickAdd
         }
     }
 
+    // Одна глобальная горячая клавиша: id, ключ в config.ini, название и команда для Spotify
+    internal sealed class HotkeySlot
+    {
+        public readonly int Id;
+        public readonly string Prefix;   // <Prefix>Modifiers / <Prefix>VirtualKey в config.ini
+        public readonly string Title;
+        public readonly string MenuIcon;
+        public readonly string Action;
+        public uint Modifiers;
+        public uint VirtualKey;
+        public bool Registered;
+
+        public HotkeySlot(int id, string prefix, string title, string menuIcon, string action, uint modifiers, uint virtualKey)
+        {
+            Id = id;
+            Prefix = prefix;
+            Title = title;
+            MenuIcon = menuIcon;
+            Action = action;
+            Modifiers = modifiers;
+            VirtualKey = virtualKey;
+        }
+    }
+
     internal sealed class AppConfig
     {
-        public uint Modifiers = 0;                 // Без модификаторов
-        public uint VirtualKey = (uint)Keys.F7;    // F7
-
-        // Глобальные хоткеи переключения треков (Next / Prev / Play-Pause)
-        public uint NextModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
-        public uint NextVirtualKey = (uint)Keys.Right;                                 // →
-        public uint PrevModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
-        public uint PrevVirtualKey = (uint)Keys.Left;                                  // ←
-        public uint PlayPauseModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT; // Ctrl + Alt
-        public uint PlayPauseVirtualKey = (uint)Keys.Down;                                  // ↓
+        public readonly List<HotkeySlot> Hotkeys = new List<HotkeySlot>();
 
         public bool SoundEnabled = true;
-        public bool OverlayEnabled = true;
+        public bool OverlayEnabled = true;                  // HUD при действиях хоткеями
+        public bool AutoHudEnabled = true;                  // HUD «Сейчас играет» при каждой смене трека
+        public bool AutoHudSkipWhenSpotifyFocused = true;   // не показывать, когда Spotify и так перед глазами
+        public string HudCorner = "top-right";              // top-right | bottom-right | top-left | bottom-left
         public int Port = 29741;
 
         private readonly string _path;
@@ -85,7 +103,26 @@ namespace SpotifyQuickAdd
         public AppConfig(string path)
         {
             _path = path;
+            uint ctrlAlt = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT;
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_QUICK_ADD, "", "Добавить трек", "⚡", "quick_add", 0, (uint)Keys.F7));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_NEXT_TRACK, "Next", "Следующий трек", "⏭", "next_track", ctrlAlt, (uint)Keys.Right));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_PREV_TRACK, "Prev", "Предыдущий трек", "⏮", "prev_track", ctrlAlt, (uint)Keys.Left));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_PLAY_PAUSE, "PlayPause", "Пауза / Плей", "⏯", "toggle_play", ctrlAlt, (uint)Keys.Down));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_LIKE, "Like", "Больше такого", "♥", "wave_like", ctrlAlt, (uint)Keys.Oemplus));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_DISLIKE, "Dislike", "Не то", "✕", "wave_dislike", ctrlAlt, (uint)Keys.OemMinus));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_VOLUME_UP, "VolumeUp", "Громче", "🔊", "volume_up", ctrlAlt, (uint)Keys.PageUp));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_VOLUME_DOWN, "VolumeDown", "Тише", "🔉", "volume_down", ctrlAlt, (uint)Keys.PageDown));
+            Hotkeys.Add(new HotkeySlot(HotkeyWindow.ID_MUTE, "Mute", "Без звука", "🔇", "toggle_mute", ctrlAlt, (uint)Keys.End));
             Load();
+        }
+
+        public HotkeySlot Slot(int id)
+        {
+            foreach (HotkeySlot s in Hotkeys)
+            {
+                if (s.Id == id) return s;
+            }
+            return null;
         }
 
         public void Load()
@@ -111,31 +148,44 @@ namespace SpotifyQuickAdd
                     uint uVal;
                     bool bVal;
                     int iVal;
-                    if (key.Equals("Modifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        Modifiers = uVal;
-                    else if (key.Equals("VirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        VirtualKey = uVal;
-                    else if (key.Equals("NextModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        NextModifiers = uVal;
-                    else if (key.Equals("NextVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        NextVirtualKey = uVal;
-                    else if (key.Equals("PrevModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        PrevModifiers = uVal;
-                    else if (key.Equals("PrevVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        PrevVirtualKey = uVal;
-                    else if (key.Equals("PlayPauseModifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        PlayPauseModifiers = uVal;
-                    else if (key.Equals("PlayPauseVirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
-                        PlayPauseVirtualKey = uVal;
-                    else if (key.Equals("SoundEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
+                    bool handled = false;
+                    foreach (HotkeySlot s in Hotkeys)
+                    {
+                        if (key.Equals(s.Prefix + "Modifiers", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        {
+                            s.Modifiers = uVal;
+                            handled = true;
+                            break;
+                        }
+                        if (key.Equals(s.Prefix + "VirtualKey", StringComparison.OrdinalIgnoreCase) && uint.TryParse(val, out uVal))
+                        {
+                            s.VirtualKey = uVal;
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if (handled) continue;
+
+                    if (key.Equals("SoundEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
                         SoundEnabled = bVal;
                     else if (key.Equals("OverlayEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
                         OverlayEnabled = bVal;
+                    else if (key.Equals("AutoHudEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
+                        AutoHudEnabled = bVal;
+                    else if (key.Equals("AutoHudSkipWhenSpotifyFocused", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
+                        AutoHudSkipWhenSpotifyFocused = bVal;
+                    else if (key.Equals("HudCorner", StringComparison.OrdinalIgnoreCase) && IsValidCorner(val))
+                        HudCorner = val;
                     else if (key.Equals("Port", StringComparison.OrdinalIgnoreCase) && int.TryParse(val, out iVal) && iVal > 1024 && iVal < 65535)
                         Port = iVal;
                 }
             }
             catch { }
+        }
+
+        public static bool IsValidCorner(string corner)
+        {
+            return corner == "top-right" || corner == "bottom-right" || corner == "top-left" || corner == "bottom-left";
         }
 
         public void Save()
@@ -144,16 +194,16 @@ namespace SpotifyQuickAdd
             {
                 var sb = new StringBuilder();
                 sb.AppendLine("# Конфигурация Spotify Quick Add Tray Helper");
-                sb.AppendLine("Modifiers=" + Modifiers);
-                sb.AppendLine("VirtualKey=" + VirtualKey);
-                sb.AppendLine("NextModifiers=" + NextModifiers);
-                sb.AppendLine("NextVirtualKey=" + NextVirtualKey);
-                sb.AppendLine("PrevModifiers=" + PrevModifiers);
-                sb.AppendLine("PrevVirtualKey=" + PrevVirtualKey);
-                sb.AppendLine("PlayPauseModifiers=" + PlayPauseModifiers);
-                sb.AppendLine("PlayPauseVirtualKey=" + PlayPauseVirtualKey);
+                foreach (HotkeySlot s in Hotkeys)
+                {
+                    sb.AppendLine(s.Prefix + "Modifiers=" + s.Modifiers);
+                    sb.AppendLine(s.Prefix + "VirtualKey=" + s.VirtualKey);
+                }
                 sb.AppendLine("SoundEnabled=" + (SoundEnabled ? "true" : "false"));
                 sb.AppendLine("OverlayEnabled=" + (OverlayEnabled ? "true" : "false"));
+                sb.AppendLine("AutoHudEnabled=" + (AutoHudEnabled ? "true" : "false"));
+                sb.AppendLine("AutoHudSkipWhenSpotifyFocused=" + (AutoHudSkipWhenSpotifyFocused ? "true" : "false"));
+                sb.AppendLine("HudCorner=" + HudCorner);
                 sb.AppendLine("Port=" + Port);
                 File.WriteAllText(_path, sb.ToString(), Encoding.UTF8);
             }
@@ -162,7 +212,8 @@ namespace SpotifyQuickAdd
 
         public string FormatHotkey()
         {
-            return FormatCombo(Modifiers, VirtualKey);
+            HotkeySlot add = Slot(HotkeyWindow.ID_QUICK_ADD);
+            return FormatCombo(add.Modifiers, add.VirtualKey);
         }
 
         public static string FormatCombo(uint mods, uint vk)
@@ -242,6 +293,65 @@ namespace SpotifyQuickAdd
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
+
+        // Слоистое окно HUD (per-pixel alpha)
+        public const int WS_EX_LAYERED = 0x00080000;
+        public const int ULW_ALPHA = 0x00000002;
+        public const byte AC_SRC_OVER = 0x00;
+        public const byte AC_SRC_ALPHA = 0x01;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X;
+            public int Y;
+            public POINT(int x, int y) { X = x; Y = y; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE
+        {
+            public int cx;
+            public int cy;
+            public SIZE(int w, int h) { cx = w; cy = h; }
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObject);
+
+        // Кто сейчас на переднем плане (чтобы не показывать авто-HUD поверх самого Spotify)
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     }
 
     internal sealed class HotkeyWindow : NativeWindow, IDisposable
@@ -250,6 +360,11 @@ namespace SpotifyQuickAdd
         public const int ID_NEXT_TRACK = 9002;
         public const int ID_PREV_TRACK = 9003;
         public const int ID_PLAY_PAUSE = 9004;
+        public const int ID_LIKE = 9005;
+        public const int ID_DISLIKE = 9006;
+        public const int ID_VOLUME_UP = 9007;
+        public const int ID_VOLUME_DOWN = 9008;
+        public const int ID_MUTE = 9009;
 
         public event Action<int> HotkeyPressed;
         private readonly HashSet<int> _registeredIds = new HashSet<int>();
@@ -455,12 +570,14 @@ namespace SpotifyQuickAdd
                                 mem.Position = 0;
                                 using (var raw = Image.FromStream(mem))
                                 {
-                                    var thumb = new Bitmap(52, 52);
+                                    // HUD рисует обложку 96×96 — храним с запасом под чёткость
+                                    var thumb = new Bitmap(120, 120);
                                     using (var g = Graphics.FromImage(thumb))
                                     {
                                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                                        g.DrawImage(raw, 0, 0, 52, 52);
+                                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                        g.DrawImage(raw, 0, 0, 120, 120);
                                     }
                                     result = thumb;
                                 }
@@ -493,31 +610,59 @@ namespace SpotifyQuickAdd
         }
     }
 
-    // Не перехватывающий фокус и прозрачный для кликов мыши OSD-тост поверх безрамочных игр (Dota 2)
-    internal sealed class OsdToastForm : Form
+    // Что показать в HUD
+    internal sealed class HudData
     {
-        private readonly System.Windows.Forms.Timer _timer;
-        private int _ticks;
-        private string _header = "";
-        private string _subtext = "";
-        private Color _accentColor = Color.FromArgb(30, 215, 96);
-        private Image _coverImage = null;
-        private string _coverUrl = "";
+        public string Kind = "music";   // music, next, prev, play, pause, like, dislike, add, dup, volume, info, warn, error
+        public string Header = "";
+        public string Title = "";
+        public string Artist = "";
+        public string Album = "";
+        public string CoverUrl = "";
+        public Image Cover;
+        public Color Accent = Color.FromArgb(30, 215, 96);
+        public int DurationMs;
+        public int PositionMs = -1;
+        public bool Playing = true;
+        public int Volume = -1;          // 0..100 — вместо полосы трека рисуется громкость
+        public bool Muted;
+    }
 
-        public OsdToastForm()
+    // HUD в стиле AIMP: крупная обложка, название, артист, альбом и живая полоса прогресса.
+    // Слоистое окно (per-pixel alpha): скруглённые углы, мягкая тень, плавное появление.
+    // Не забирает фокус и пропускает клики — поверх безрамочных игр.
+    internal sealed class NowPlayingHudForm : Form
+    {
+        private const int ShadowSize = 14;
+        private const int PanelW = 456;
+        private const int PanelH = 128;
+        private const int Radius = 16;
+        private const int CoverSize = 96;
+        private const int ScreenMargin = 18;
+        private const int FadeInMs = 180;
+        private const int FadeOutMs = 320;
+
+        private readonly System.Windows.Forms.Timer _timer;
+        private HudData _data = new HudData();
+        private int _holdMs = 3600;
+        private int _phase;              // 0 скрыт, 1 появление, 2 показ, 3 затухание
+        private DateTime _phaseStart;
+        private DateTime _shownAt;
+        private DateTime _lastRender;
+        private double _alpha;
+        private int _slide;
+        public string Corner = "top-right";
+
+        public NowPlayingHudForm()
         {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            DoubleBuffered = true;
-            Width = 404;
-            Height = 76;
-            BackColor = Color.FromArgb(20, 22, 24);
-            Opacity = 0.94;
-
+            Width = PanelW + ShadowSize * 2;
+            Height = PanelH + ShadowSize * 2;
             _timer = new System.Windows.Forms.Timer();
-            _timer.Interval = 40;
-            _timer.Tick += OnTimerTick;
+            _timer.Interval = 15;
+            _timer.Tick += OnTick;
         }
 
         protected override bool ShowWithoutActivation
@@ -530,7 +675,8 @@ namespace SpotifyQuickAdd
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= NativeMethods.WS_EX_TOPMOST
+                cp.ExStyle |= NativeMethods.WS_EX_LAYERED
+                            | NativeMethods.WS_EX_TOPMOST
                             | NativeMethods.WS_EX_TOOLWINDOW
                             | NativeMethods.WS_EX_NOACTIVATE
                             | NativeMethods.WS_EX_TRANSPARENT;
@@ -538,140 +684,405 @@ namespace SpotifyQuickAdd
             }
         }
 
-        public void ShowToast(string header, string subtext, Color accent, Image coverImage = null, string coverUrl = "")
+        public void ShowHud(HudData data, int holdMs)
         {
-            _header = header ?? "";
-            _subtext = subtext ?? "";
-            _accentColor = accent;
-            _coverImage = coverImage;
-            _coverUrl = coverUrl ?? "";
-            _ticks = 0;
-            Opacity = 0.94;
-
-            Rectangle workArea = Screen.PrimaryScreen.WorkingArea;
-            int x = workArea.Right - Width - 22;
-            int y = workArea.Top + 22;
-
-            if (!Visible)
+            _data = data ?? new HudData();
+            _holdMs = Math.Max(800, holdMs);
+            _shownAt = DateTime.UtcNow;
+            if (_phase == 0 || _phase == 3)
             {
-                Show();
+                if (_phase == 0) _alpha = 0;
+                _phase = 1;
+                _phaseStart = DateTime.UtcNow.AddMilliseconds(-_alpha * FadeInMs);
             }
-
-            NativeMethods.SetWindowPos(
-                Handle,
-                NativeMethods.HWND_TOPMOST,
-                x,
-                y,
-                Width,
-                Height,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW
-            );
-
-            Invalidate();
-            _timer.Stop();
+            else
+            {
+                _phase = 2;
+                _phaseStart = DateTime.UtcNow;
+            }
+            if (!Visible) Show();
+            Render();
             _timer.Start();
         }
 
-        public void UpdateCoverIfMatching(string url, Image coverImage)
+        public void UpdateCoverIfMatching(string url, Image cover)
         {
-            if (Visible && !string.IsNullOrEmpty(url) && string.Equals(_coverUrl, url, StringComparison.Ordinal) && coverImage != null)
+            if (_phase != 0 && cover != null && !string.IsNullOrEmpty(url) && string.Equals(_data.CoverUrl, url, StringComparison.Ordinal))
             {
-                _coverImage = coverImage;
-                Invalidate();
+                _data.Cover = cover;
+                Render();
             }
         }
 
-        private void OnTimerTick(object sender, EventArgs e)
+        private void OnTick(object sender, EventArgs e)
         {
-            _ticks++;
-            // Держим 1.8 сек (45 тиков по 40мс), затем плавно гасим за 12 тиков
-            if (_ticks > 45)
+            DateTime now = DateTime.UtcNow;
+            double t = (now - _phaseStart).TotalMilliseconds;
+            if (_phase == 1)
             {
-                double nextOpacity = Opacity - 0.08;
-                if (nextOpacity <= 0.05)
+                double k = Math.Min(1.0, t / FadeInMs);
+                _alpha = k;
+                _slide = (int)Math.Round((1 - EaseOut(k)) * 12);
+                if (k >= 1.0)
                 {
+                    _phase = 2;
+                    _phaseStart = now;
+                    _slide = 0;
+                }
+                Render();
+            }
+            else if (_phase == 2)
+            {
+                if (t >= _holdMs)
+                {
+                    _phase = 3;
+                    _phaseStart = now;
+                }
+                else if (HasLiveProgress() && (now - _lastRender).TotalMilliseconds >= 250)
+                {
+                    Render();
+                }
+            }
+            else if (_phase == 3)
+            {
+                _alpha = Math.Max(0.0, 1.0 - t / FadeOutMs);
+                if (_alpha <= 0.0)
+                {
+                    _phase = 0;
                     _timer.Stop();
                     Hide();
                     return;
                 }
-                Opacity = nextOpacity;
+                Render();
+            }
+            else
+            {
+                _timer.Stop();
             }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private static double EaseOut(double k)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            return 1 - Math.Pow(1 - k, 3);
+        }
 
-            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var bgBrush = new SolidBrush(Color.FromArgb(20, 22, 26)))
-            {
-                g.FillRectangle(bgBrush, 0, 0, Width, Height);
-            }
+        private bool HasLiveProgress()
+        {
+            return _data.Volume < 0 && _data.DurationMs > 0 && _data.PositionMs >= 0 && _data.Playing;
+        }
 
-            using (var accentBrush = new SolidBrush(_accentColor))
-            {
-                g.FillRectangle(accentBrush, 0, 0, 5, Height);
-            }
+        private Point ComputeLocation()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int inset = ScreenMargin - ShadowSize;
+            bool right = Corner.EndsWith("right");
+            bool top = Corner.StartsWith("top");
+            int x = right ? wa.Right - Width - inset : wa.Left + inset;
+            int y = top ? wa.Top + inset - _slide : wa.Bottom - Height - inset + _slide;
+            return new Point(x, y);
+        }
 
-            using (var borderPen = new Pen(Color.FromArgb(55, 255, 255, 255), 1f))
+        private void Render()
+        {
+            if (!IsHandleCreated) return;
+            _lastRender = DateTime.UtcNow;
+            Point loc = ComputeLocation();
+            using (var bmp = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             {
-                g.DrawRectangle(borderPen, rect);
-            }
-
-            int textX = 16;
-            if (_coverImage != null)
-            {
-                int artX = 14;
-                int artY = (Height - 52) / 2;
-                try
+                using (Graphics g = Graphics.FromImage(bmp))
                 {
-                    g.DrawImage(_coverImage, artX, artY, 52, 52);
-                    using (var artBorder = new Pen(Color.FromArgb(65, 255, 255, 255), 1f))
-                    {
-                        g.DrawRectangle(artBorder, artX, artY, 51, 51);
-                    }
-                    textX = artX + 52 + 12;
+                    PaintHud(g);
                 }
-                catch { }
+                ApplyLayered(bmp, loc, (byte)Math.Max(0, Math.Min(255, (int)Math.Round(_alpha * 255))));
+            }
+        }
+
+        private void ApplyLayered(Bitmap bmp, Point loc, byte alpha)
+        {
+            IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
+            IntPtr memDc = NativeMethods.CreateCompatibleDC(screenDc);
+            IntPtr hBitmap = IntPtr.Zero;
+            IntPtr oldBitmap = IntPtr.Zero;
+            try
+            {
+                hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
+                oldBitmap = NativeMethods.SelectObject(memDc, hBitmap);
+                var size = new NativeMethods.SIZE(bmp.Width, bmp.Height);
+                var src = new NativeMethods.POINT(0, 0);
+                var dst = new NativeMethods.POINT(loc.X, loc.Y);
+                var blend = new NativeMethods.BLENDFUNCTION();
+                blend.BlendOp = NativeMethods.AC_SRC_OVER;
+                blend.BlendFlags = 0;
+                blend.SourceConstantAlpha = alpha;
+                blend.AlphaFormat = NativeMethods.AC_SRC_ALPHA;
+                NativeMethods.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, NativeMethods.ULW_ALPHA);
+            }
+            catch { }
+            finally
+            {
+                NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+                if (hBitmap != IntPtr.Zero)
+                {
+                    NativeMethods.SelectObject(memDc, oldBitmap);
+                    NativeMethods.DeleteObject(hBitmap);
+                }
+                NativeMethods.DeleteDC(memDc);
+            }
+        }
+
+        private static GraphicsPath RoundedRect(RectangleF r, float radius)
+        {
+            float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+            var path = new GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private static string FormatTime(int ms)
+        {
+            if (ms < 0) ms = 0;
+            int total = ms / 1000;
+            return (total / 60) + ":" + (total % 60).ToString("00");
+        }
+
+        private void PaintHud(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.Clear(Color.Transparent);
+
+            Color accent = _data.Accent;
+            var panel = new RectangleF(ShadowSize, ShadowSize, PanelW, PanelH);
+
+            // мягкая тень
+            for (int i = ShadowSize; i >= 2; i -= 2)
+            {
+                var sr = new RectangleF(panel.X - i + 2, panel.Y - i + 5, panel.Width + i * 2 - 4, panel.Height + i * 2 - 6);
+                using (GraphicsPath sp = RoundedRect(sr, Radius + i))
+                using (var sb = new SolidBrush(Color.FromArgb(7, 0, 0, 0)))
+                {
+                    g.FillPath(sb, sp);
+                }
             }
 
-            int textWidth = Math.Max(40, Width - textX - 12);
-            var flags = TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
-
-            using (var titleFont = new Font("Segoe UI Semibold", 10.2f, FontStyle.Bold))
-            using (var subFont = new Font("Segoe UI", 9.2f, FontStyle.Regular))
+            using (GraphicsPath path = RoundedRect(panel, Radius))
             {
-                if (!string.IsNullOrEmpty(_subtext))
+                using (var bg = new LinearGradientBrush(panel, Color.FromArgb(247, 28, 30, 36), Color.FromArgb(247, 15, 16, 20), LinearGradientMode.Vertical))
                 {
-                    TextRenderer.DrawText(
-                        g,
-                        _header,
-                        titleFont,
-                        new Rectangle(textX, 15, textWidth, 22),
-                        _accentColor,
-                        flags
-                    );
-                    TextRenderer.DrawText(
-                        g,
-                        _subtext,
-                        subFont,
-                        new Rectangle(textX, 39, textWidth, 22),
-                        Color.FromArgb(235, 238, 242),
-                        flags
-                    );
+                    g.FillPath(bg, path);
+                }
+                using (var tint = new LinearGradientBrush(panel, Color.FromArgb(64, accent), Color.FromArgb(0, accent), LinearGradientMode.Horizontal))
+                {
+                    g.FillPath(tint, path);
+                }
+                using (var border = new Pen(Color.FromArgb(38, 255, 255, 255), 1f))
+                {
+                    g.DrawPath(border, path);
+                }
+            }
+
+            // обложка
+            var cover = new RectangleF(panel.X + 16, panel.Y + (PanelH - CoverSize) / 2f, CoverSize, CoverSize);
+            using (GraphicsPath cp = RoundedRect(cover, 10))
+            {
+                if (_data.Cover != null)
+                {
+                    GraphicsState st = g.Save();
+                    g.SetClip(cp);
+                    try { g.DrawImage(_data.Cover, cover); } catch { }
+                    g.Restore(st);
                 }
                 else
                 {
-                    TextRenderer.DrawText(
-                        g,
-                        _header,
-                        titleFont,
-                        new Rectangle(textX, 26, textWidth, 24),
-                        Color.FromArgb(240, 240, 240),
-                        flags
-                    );
+                    using (var cb = new LinearGradientBrush(cover, Color.FromArgb(255, Blend(accent, Color.Black, 0.35)), Color.FromArgb(255, Blend(accent, Color.Black, 0.8)), LinearGradientMode.ForwardDiagonal))
+                    {
+                        g.FillPath(cb, cp);
+                    }
+                    float s = CoverSize * 0.42f;
+                    DrawKindIcon(g, _data.Kind, new RectangleF(cover.X + (CoverSize - s) / 2, cover.Y + (CoverSize - s) / 2, s, s), Color.FromArgb(235, 255, 255, 255));
+                }
+                using (var cpen = new Pen(Color.FromArgb(46, 255, 255, 255), 1f))
+                {
+                    g.DrawPath(cpen, cp);
+                }
+            }
+
+            float tx = cover.Right + 16;
+            float tw = panel.Right - 18 - tx;
+            using (var fmt = new StringFormat(StringFormatFlags.NoWrap))
+            using (var headerFont = new Font("Segoe UI", 8.4f, FontStyle.Bold))
+            using (var titleFont = new Font("Segoe UI Semibold", 13.2f, FontStyle.Bold))
+            using (var artistFont = new Font("Segoe UI", 10.2f, FontStyle.Regular))
+            using (var albumFont = new Font("Segoe UI", 8.8f, FontStyle.Regular))
+            using (var timeFont = new Font("Segoe UI", 8.2f, FontStyle.Regular))
+            using (var accentBrush = new SolidBrush(Lighten(accent)))
+            using (var whiteBrush = new SolidBrush(Color.FromArgb(250, 255, 255, 255)))
+            using (var artistBrush = new SolidBrush(Color.FromArgb(225, 226, 230, 236)))
+            using (var dimBrush = new SolidBrush(Color.FromArgb(150, 210, 214, 222)))
+            {
+                fmt.Trimming = StringTrimming.EllipsisCharacter;
+                fmt.LineAlignment = StringAlignment.Center;
+
+                // строка-заголовок: иконка действия + текст
+                DrawKindIcon(g, _data.Kind, new RectangleF(tx, panel.Y + 14, 12, 12), Lighten(accent));
+                g.DrawString((_data.Header ?? "").ToUpperInvariant(), headerFont, accentBrush, new RectangleF(tx + 18, panel.Y + 10, tw - 18, 20), fmt);
+
+                g.DrawString(_data.Title ?? "", titleFont, whiteBrush, new RectangleF(tx - 2, panel.Y + 30, tw + 2, 28), fmt);
+                if (!string.IsNullOrEmpty(_data.Artist))
+                    g.DrawString(_data.Artist, artistFont, artistBrush, new RectangleF(tx - 1, panel.Y + 57, tw + 1, 22), fmt);
+                if (!string.IsNullOrEmpty(_data.Album))
+                    g.DrawString(_data.Album, albumFont, dimBrush, new RectangleF(tx - 1, panel.Y + 77, tw + 1, 18), fmt);
+
+                // нижняя полоса: громкость или прогресс трека
+                float barY = panel.Y + PanelH - 22;
+                float barX = tx;
+                float labelW = 76;
+                float barW = tw - labelW - 8;
+                double frac = -1;
+                string label = "";
+                if (_data.Volume >= 0)
+                {
+                    frac = _data.Muted ? 0 : _data.Volume / 100.0;
+                    label = _data.Muted ? "без звука" : _data.Volume + "%";
+                }
+                else if (_data.DurationMs > 0 && _data.PositionMs >= 0)
+                {
+                    int pos = _data.PositionMs;
+                    if (_data.Playing) pos += (int)(DateTime.UtcNow - _shownAt).TotalMilliseconds;
+                    pos = Math.Min(pos, _data.DurationMs);
+                    frac = pos / (double)_data.DurationMs;
+                    label = FormatTime(pos) + " / " + FormatTime(_data.DurationMs);
+                }
+                if (frac >= 0)
+                {
+                    var track = new RectangleF(barX, barY, barW, 4);
+                    using (GraphicsPath tp = RoundedRect(track, 2))
+                    using (var tb = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+                    {
+                        g.FillPath(tb, tp);
+                    }
+                    float fw = (float)(barW * Math.Max(0, Math.Min(1, frac)));
+                    if (fw >= 2)
+                    {
+                        using (GraphicsPath fp = RoundedRect(new RectangleF(barX, barY, fw, 4), 2))
+                        using (var fb = new SolidBrush(Lighten(accent)))
+                        {
+                            g.FillPath(fb, fp);
+                        }
+                    }
+                    using (var rf = new StringFormat(StringFormatFlags.NoWrap))
+                    {
+                        rf.Alignment = StringAlignment.Far;
+                        rf.LineAlignment = StringAlignment.Center;
+                        g.DrawString(label, timeFont, dimBrush, new RectangleF(barX + barW + 4, barY - 8, labelW + 4, 20), rf);
+                    }
+                }
+            }
+        }
+
+        private static Color Blend(Color a, Color b, double k)
+        {
+            return Color.FromArgb(
+                (int)(a.R + (b.R - a.R) * k),
+                (int)(a.G + (b.G - a.G) * k),
+                (int)(a.B + (b.B - a.B) * k));
+        }
+
+        private static Color Lighten(Color c)
+        {
+            return Blend(c, Color.White, 0.18);
+        }
+
+        // Маленькие векторные иконки: шрифтовые эмодзи в GDI+ на прозрачном фоне рисуются квадратиками
+        private static void DrawKindIcon(Graphics g, string kind, RectangleF r, Color color)
+        {
+            float x = r.X, y = r.Y, w = r.Width, h = r.Height;
+            float cx = x + w / 2, cy = y + h / 2;
+            float stroke = Math.Max(1.6f, w / 7f);
+            using (var brush = new SolidBrush(color))
+            using (var pen = new Pen(color, stroke))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                switch (kind)
+                {
+                    case "play":
+                        g.FillPolygon(brush, new[] { new PointF(x + w * 0.2f, y), new PointF(x + w * 0.95f, cy), new PointF(x + w * 0.2f, y + h) });
+                        break;
+                    case "pause":
+                        g.FillRectangle(brush, x + w * 0.15f, y, w * 0.25f, h);
+                        g.FillRectangle(brush, x + w * 0.6f, y, w * 0.25f, h);
+                        break;
+                    case "next":
+                        g.FillPolygon(brush, new[] { new PointF(x, y), new PointF(x + w * 0.72f, cy), new PointF(x, y + h) });
+                        g.FillRectangle(brush, x + w * 0.76f, y, w * 0.2f, h);
+                        break;
+                    case "prev":
+                        g.FillPolygon(brush, new[] { new PointF(x + w, y), new PointF(x + w * 0.28f, cy), new PointF(x + w, y + h) });
+                        g.FillRectangle(brush, x + w * 0.04f, y, w * 0.2f, h);
+                        break;
+                    case "like":
+                        using (var heart = new GraphicsPath())
+                        {
+                            var top = new PointF(cx, y + h * 0.28f);
+                            var bottom = new PointF(cx, y + h * 0.95f);
+                            var left = new PointF(x + w * 0.02f, y + h * 0.36f);
+                            var right = new PointF(x + w * 0.98f, y + h * 0.36f);
+                            heart.AddBezier(top, new PointF(cx - w * 0.08f, y - h * 0.08f), new PointF(x - w * 0.06f, y + h * 0.02f), left);
+                            heart.AddBezier(left, new PointF(x + w * 0.06f, y + h * 0.62f), new PointF(cx - w * 0.2f, y + h * 0.78f), bottom);
+                            heart.AddBezier(bottom, new PointF(cx + w * 0.2f, y + h * 0.78f), new PointF(x + w * 0.94f, y + h * 0.62f), right);
+                            heart.AddBezier(right, new PointF(x + w * 1.06f, y + h * 0.02f), new PointF(cx + w * 0.08f, y - h * 0.08f), top);
+                            heart.CloseFigure();
+                            g.FillPath(brush, heart);
+                        }
+                        break;
+                    case "dislike":
+                    case "error":
+                        g.DrawLine(pen, x + w * 0.15f, y + h * 0.15f, x + w * 0.85f, y + h * 0.85f);
+                        g.DrawLine(pen, x + w * 0.85f, y + h * 0.15f, x + w * 0.15f, y + h * 0.85f);
+                        break;
+                    case "add":
+                        g.DrawLines(pen, new[] { new PointF(x + w * 0.08f, y + h * 0.55f), new PointF(x + w * 0.38f, y + h * 0.85f), new PointF(x + w * 0.92f, y + h * 0.18f) });
+                        break;
+                    case "dup":
+                        g.DrawRectangle(pen, x + w * 0.08f, y + h * 0.3f, w * 0.6f, h * 0.6f);
+                        g.DrawLines(pen, new[] { new PointF(x + w * 0.3f, y + h * 0.1f), new PointF(x + w * 0.92f, y + h * 0.1f), new PointF(x + w * 0.92f, y + h * 0.7f) });
+                        break;
+                    case "volume":
+                        g.FillPolygon(brush, new[] {
+                            new PointF(x, y + h * 0.35f), new PointF(x + w * 0.25f, y + h * 0.35f), new PointF(x + w * 0.55f, y + h * 0.05f),
+                            new PointF(x + w * 0.55f, y + h * 0.95f), new PointF(x + w * 0.25f, y + h * 0.65f), new PointF(x, y + h * 0.65f) });
+                        g.DrawArc(pen, x + w * 0.42f, y + h * 0.25f, w * 0.35f, h * 0.5f, -55, 110);
+                        g.DrawArc(pen, x + w * 0.42f, y + h * 0.05f, w * 0.58f, h * 0.9f, -55, 110);
+                        break;
+                    case "warn":
+                    case "info":
+                        g.DrawEllipse(pen, x + stroke / 2, y + stroke / 2, w - stroke, h - stroke);
+                        if (kind == "warn")
+                        {
+                            g.DrawLine(pen, cx, y + h * 0.28f, cx, y + h * 0.56f);
+                            g.FillEllipse(brush, cx - stroke * 0.6f, y + h * 0.7f, stroke * 1.2f, stroke * 1.2f);
+                        }
+                        else
+                        {
+                            g.FillEllipse(brush, cx - stroke * 0.6f, y + h * 0.24f, stroke * 1.2f, stroke * 1.2f);
+                            g.DrawLine(pen, cx, y + h * 0.46f, cx, y + h * 0.74f);
+                        }
+                        break;
+                    default: // music
+                        g.FillEllipse(brush, x + w * 0.05f, y + h * 0.62f, w * 0.42f, h * 0.36f);
+                        g.FillEllipse(brush, x + w * 0.55f, y + h * 0.5f, w * 0.42f, h * 0.36f);
+                        g.FillRectangle(brush, x + w * 0.37f, y + h * 0.08f, stroke * 0.9f, h * 0.72f);
+                        g.FillRectangle(brush, x + w * 0.87f, y - h * 0.02f, stroke * 0.9f, h * 0.7f);
+                        g.FillPolygon(brush, new[] { new PointF(x + w * 0.37f, y + h * 0.08f), new PointF(x + w * 0.87f + stroke * 0.9f, y - h * 0.02f), new PointF(x + w * 0.87f + stroke * 0.9f, y + h * 0.2f), new PointF(x + w * 0.37f, y + h * 0.3f) });
+                        break;
                 }
             }
         }
@@ -1323,7 +1734,7 @@ namespace SpotifyQuickAdd
         private readonly AppConfig _config;
         private readonly HotkeyWindow _hotkeyWindow;
         private readonly LocalBridgeServer _server;
-        private readonly OsdToastForm _toastForm;
+        private readonly NowPlayingHudForm _hud;
         private readonly NotifyIcon _trayIcon;
 
         private readonly Icon _onlineIcon;
@@ -1333,10 +1744,10 @@ namespace SpotifyQuickAdd
         private readonly ToolStripMenuItem _playlistMenuItem;
         private readonly ToolStripMenuItem _addNowMenuItem;
         private readonly ToolStripMenuItem _pickPlaylistMenuItem;
-        private readonly ToolStripMenuItem _hotkeyAddMenuItem;
-        private readonly ToolStripMenuItem _hotkeyNextMenuItem;
-        private readonly ToolStripMenuItem _hotkeyPrevMenuItem;
-        private readonly ToolStripMenuItem _hotkeyPlayPauseMenuItem;
+        private readonly Dictionary<int, ToolStripMenuItem> _hotkeyMenuItems = new Dictionary<int, ToolStripMenuItem>();
+        private readonly ToolStripMenuItem _autoHudMenuItem;
+        private readonly ToolStripMenuItem _autoHudFocusMenuItem;
+        private readonly List<ToolStripMenuItem> _cornerMenuItems = new List<ToolStripMenuItem>();
         private readonly ToolStripMenuItem _soundMenuItem;
         private readonly ToolStripMenuItem _overlayMenuItem;
         private readonly ToolStripMenuItem _autorunMenuItem;
@@ -1373,7 +1784,8 @@ namespace SpotifyQuickAdd
             _onlineIcon = BuildBoltTrayIcon(Color.FromArgb(30, 215, 96), Color.Black);
             _offlineIcon = BuildBoltTrayIcon(Color.FromArgb(110, 115, 122), Color.White);
 
-            _toastForm = new OsdToastForm();
+            _hud = new NowPlayingHudForm();
+            _hud.Corner = _config.HudCorner;
 
             var menu = new ContextMenuStrip();
 
@@ -1386,6 +1798,8 @@ namespace SpotifyQuickAdd
             var nextNowMenuItem = new ToolStripMenuItem("⏭ Следующий трек", null, (_, __) => TriggerSpotifyAction("next_track"));
             var prevNowMenuItem = new ToolStripMenuItem("⏮ Предыдущий трек", null, (_, __) => TriggerSpotifyAction("prev_track"));
             var playPauseNowMenuItem = new ToolStripMenuItem("⏯ Пауза / Воспроизведение", null, (_, __) => TriggerSpotifyAction("toggle_play"));
+            var likeNowMenuItem = new ToolStripMenuItem("♥ Больше такого (волна / лайк)", null, (_, __) => TriggerSpotifyAction("wave_like"));
+            var dislikeNowMenuItem = new ToolStripMenuItem("✕ Не то (волна / пропустить)", null, (_, __) => TriggerSpotifyAction("wave_dislike"));
 
             _pickPlaylistMenuItem = new ToolStripMenuItem("🎵 Выбрать целевой плейлист в Spotify...", null, (_, __) =>
             {
@@ -1396,14 +1810,15 @@ namespace SpotifyQuickAdd
             });
 
             var hotkeysRootMenu = new ToolStripMenuItem("⌨ Горячие клавиши (в игре)");
-            _hotkeyAddMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_QUICK_ADD));
-            _hotkeyNextMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_NEXT_TRACK));
-            _hotkeyPrevMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_PREV_TRACK));
-            _hotkeyPlayPauseMenuItem = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(HotkeyWindow.ID_PLAY_PAUSE));
-            hotkeysRootMenu.DropDownItems.Add(_hotkeyAddMenuItem);
-            hotkeysRootMenu.DropDownItems.Add(_hotkeyNextMenuItem);
-            hotkeysRootMenu.DropDownItems.Add(_hotkeyPrevMenuItem);
-            hotkeysRootMenu.DropDownItems.Add(_hotkeyPlayPauseMenuItem);
+            foreach (HotkeySlot slot in _config.Hotkeys)
+            {
+                int slotId = slot.Id;
+                var item = new ToolStripMenuItem("", null, (_, __) => OpenHotkeyDialog(slotId));
+                _hotkeyMenuItems[slotId] = item;
+                if (slotId == HotkeyWindow.ID_LIKE || slotId == HotkeyWindow.ID_VOLUME_UP)
+                    hotkeysRootMenu.DropDownItems.Add(new ToolStripSeparator());
+                hotkeysRootMenu.DropDownItems.Add(item);
+            }
 
             _soundMenuItem = new ToolStripMenuItem("🔊 Звуковой сигнал при добавлении", null, (_, __) =>
             {
@@ -1412,12 +1827,48 @@ namespace SpotifyQuickAdd
                 _config.Save();
             }) { Checked = _config.SoundEnabled };
 
-            _overlayMenuItem = new ToolStripMenuItem("🖥 Мини-уведомление в углу экрана", null, (_, __) =>
+            var hudRootMenu = new ToolStripMenuItem("🖥 HUD поверх игр");
+            _overlayMenuItem = new ToolStripMenuItem("Показывать при действиях хоткеями", null, (_, __) =>
             {
                 _config.OverlayEnabled = !_config.OverlayEnabled;
                 _overlayMenuItem.Checked = _config.OverlayEnabled;
                 _config.Save();
             }) { Checked = _config.OverlayEnabled };
+            _autoHudMenuItem = new ToolStripMenuItem("Показывать при каждой смене трека", null, (_, __) =>
+            {
+                _config.AutoHudEnabled = !_config.AutoHudEnabled;
+                _autoHudMenuItem.Checked = _config.AutoHudEnabled;
+                _autoHudFocusMenuItem.Enabled = _config.AutoHudEnabled;
+                _config.Save();
+            }) { Checked = _config.AutoHudEnabled };
+            _autoHudFocusMenuItem = new ToolStripMenuItem("…кроме моментов, когда Spotify на экране", null, (_, __) =>
+            {
+                _config.AutoHudSkipWhenSpotifyFocused = !_config.AutoHudSkipWhenSpotifyFocused;
+                _autoHudFocusMenuItem.Checked = _config.AutoHudSkipWhenSpotifyFocused;
+                _config.Save();
+            }) { Checked = _config.AutoHudSkipWhenSpotifyFocused, Enabled = _config.AutoHudEnabled };
+            var cornerMenu = new ToolStripMenuItem("Угол экрана");
+            string[][] corners =
+            {
+                new[] { "top-right", "↗ Справа сверху" },
+                new[] { "bottom-right", "↘ Справа снизу" },
+                new[] { "top-left", "↖ Слева сверху" },
+                new[] { "bottom-left", "↙ Слева снизу" }
+            };
+            foreach (string[] c in corners)
+            {
+                string cornerId = c[0];
+                var ci = new ToolStripMenuItem(c[1], null, (_, __) => SetHudCorner(cornerId)) { Checked = _config.HudCorner == cornerId, Tag = cornerId };
+                _cornerMenuItems.Add(ci);
+                cornerMenu.DropDownItems.Add(ci);
+            }
+            var previewHudMenuItem = new ToolStripMenuItem("Показать пример", null, (_, __) => PreviewHud());
+            hudRootMenu.DropDownItems.Add(_overlayMenuItem);
+            hudRootMenu.DropDownItems.Add(_autoHudMenuItem);
+            hudRootMenu.DropDownItems.Add(_autoHudFocusMenuItem);
+            hudRootMenu.DropDownItems.Add(new ToolStripSeparator());
+            hudRootMenu.DropDownItems.Add(cornerMenu);
+            hudRootMenu.DropDownItems.Add(previewHudMenuItem);
 
             _autorunMenuItem = new ToolStripMenuItem("🚀 Запускать вместе с Windows", null, (_, __) => ToggleAutorun())
             {
@@ -1435,13 +1886,15 @@ namespace SpotifyQuickAdd
             menu.Items.Add(nextNowMenuItem);
             menu.Items.Add(prevNowMenuItem);
             menu.Items.Add(playPauseNowMenuItem);
+            menu.Items.Add(likeNowMenuItem);
+            menu.Items.Add(dislikeNowMenuItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_pickPlaylistMenuItem);
             menu.Items.Add(hotkeysRootMenu);
             menu.Items.Add(_repairSpicetifyMenuItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_soundMenuItem);
-            menu.Items.Add(_overlayMenuItem);
+            menu.Items.Add(hudRootMenu);
             menu.Items.Add(_autorunMenuItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitMenuItem);
@@ -1509,25 +1962,51 @@ namespace SpotifyQuickAdd
 
         private bool RegisterAllHotkeys()
         {
-            bool okAdd = _hotkeyWindow.Register(HotkeyWindow.ID_QUICK_ADD, _config.Modifiers, _config.VirtualKey);
-            bool okNext = _hotkeyWindow.Register(HotkeyWindow.ID_NEXT_TRACK, _config.NextModifiers, _config.NextVirtualKey);
-            bool okPrev = _hotkeyWindow.Register(HotkeyWindow.ID_PREV_TRACK, _config.PrevModifiers, _config.PrevVirtualKey);
-            bool okPlay = _hotkeyWindow.Register(HotkeyWindow.ID_PLAY_PAUSE, _config.PlayPauseModifiers, _config.PlayPauseVirtualKey);
-
-            _hotkeyAddMenuItem.Text = (okAdd ? "⚡ Добавить трек: " : "⚠ Добавить (занят): ") + AppConfig.FormatCombo(_config.Modifiers, _config.VirtualKey);
-            _hotkeyNextMenuItem.Text = (okNext ? "⏭ Следующий трек: " : "⚠ След. трек (занят): ") + AppConfig.FormatCombo(_config.NextModifiers, _config.NextVirtualKey);
-            _hotkeyPrevMenuItem.Text = (okPrev ? "⏮ Предыдущий трек: " : "⚠ Пред. трек (занят): ") + AppConfig.FormatCombo(_config.PrevModifiers, _config.PrevVirtualKey);
-            _hotkeyPlayPauseMenuItem.Text = (okPlay ? "⏯ Пауза / Плей: " : "⚠ Пауза (занят): ") + AppConfig.FormatCombo(_config.PlayPauseModifiers, _config.PlayPauseVirtualKey);
-
-            return okAdd;
+            foreach (HotkeySlot slot in _config.Hotkeys)
+            {
+                slot.Registered = _hotkeyWindow.Register(slot.Id, slot.Modifiers, slot.VirtualKey);
+                ToolStripMenuItem item;
+                if (_hotkeyMenuItems.TryGetValue(slot.Id, out item))
+                {
+                    item.Text = (slot.Registered ? slot.MenuIcon + " " + slot.Title + ": " : "⚠ " + slot.Title + " (занят): ")
+                        + AppConfig.FormatCombo(slot.Modifiers, slot.VirtualKey);
+                }
+            }
+            return _config.Slot(HotkeyWindow.ID_QUICK_ADD).Registered;
         }
 
         private void OnGlobalHotkeyPressed(int id)
         {
-            if (id == HotkeyWindow.ID_QUICK_ADD) TriggerSpotifyAction("quick_add");
-            else if (id == HotkeyWindow.ID_NEXT_TRACK) TriggerSpotifyAction("next_track");
-            else if (id == HotkeyWindow.ID_PREV_TRACK) TriggerSpotifyAction("prev_track");
-            else if (id == HotkeyWindow.ID_PLAY_PAUSE) TriggerSpotifyAction("toggle_play");
+            HotkeySlot slot = _config.Slot(id);
+            if (slot != null) TriggerSpotifyAction(slot.Action);
+        }
+
+        private void SetHudCorner(string corner)
+        {
+            if (!AppConfig.IsValidCorner(corner)) return;
+            _config.HudCorner = corner;
+            _config.Save();
+            _hud.Corner = corner;
+            foreach (ToolStripMenuItem ci in _cornerMenuItems)
+            {
+                ci.Checked = string.Equals((string)ci.Tag, corner, StringComparison.Ordinal);
+            }
+            PreviewHud();
+        }
+
+        private void PreviewHud()
+        {
+            var d = new HudData();
+            d.Kind = "music";
+            d.Header = "Сейчас играет";
+            d.Title = "Так выглядит HUD";
+            d.Artist = "SpotiFeatures";
+            d.Album = "Обложка, артист, альбом и время трека";
+            d.Accent = Color.FromArgb(30, 215, 96);
+            d.DurationMs = 215000;
+            d.PositionMs = 64000;
+            d.Playing = true;
+            ShowHud(d, false, 3600);
         }
 
         private void TriggerSpotifyAction(string action)
@@ -1579,10 +2058,8 @@ namespace SpotifyQuickAdd
             if (type == "result")
             {
                 string status = GetStr(msg, "status");
-                string track = GetStr(msg, "track");
                 string playlist = GetStr(msg, "playlist");
                 string message = GetStr(msg, "message");
-                string coverUrl = GetStr(msg, "cover");
 
                 if (!string.IsNullOrEmpty(playlist))
                 {
@@ -1590,68 +2067,149 @@ namespace SpotifyQuickAdd
                     UpdateConnectionUi(true);
                 }
 
+                HudData d = BuildHudData(msg);
                 if (status == "playback")
                 {
-                    string header = GetStr(msg, "header");
-                    ShowFeedback(
-                        !string.IsNullOrEmpty(header) ? header : "🎵 Плеер",
-                        track,
-                        Color.FromArgb(56, 189, 248),
-                        true,
-                        coverUrl
-                    );
+                    d.Accent = Color.FromArgb(56, 189, 248);
+                    if (string.IsNullOrEmpty(d.Header)) d.Header = "Плеер";
+                    ShowHud(d, true, 3200);
+                }
+                else if (status == "nowplaying")
+                {
+                    if (!_config.AutoHudEnabled) return;
+                    if (_config.AutoHudSkipWhenSpotifyFocused && IsSpotifyForeground()) return;
+                    d.Accent = Color.FromArgb(30, 215, 96);
+                    if (string.IsNullOrEmpty(d.Header)) d.Header = "Сейчас играет";
+                    ShowHud(d, false, 4200);
+                }
+                else if (status == "feedback")
+                {
+                    d.Accent = d.Kind == "dislike" ? Color.FromArgb(241, 94, 108) : Color.FromArgb(236, 72, 153);
+                    ShowHud(d, true, 3200);
+                }
+                else if (status == "volume")
+                {
+                    d.Accent = Color.FromArgb(56, 189, 248);
+                    ShowHud(d, true, 1800);
                 }
                 else if (status == "added")
                 {
                     if (_config.SoundEnabled) ChimePlayer.PlayAdded();
-                    ShowFeedback(
-                        "✓ Добавлено в «" + playlist + "»",
-                        track,
-                        Color.FromArgb(30, 215, 96),
-                        true,
-                        coverUrl
-                    );
+                    d.Kind = "add";
+                    d.Header = "Добавлено в «" + playlist + "»";
+                    d.Accent = Color.FromArgb(30, 215, 96);
+                    ShowHud(d, true, 3200);
                 }
                 else if (status == "duplicate")
                 {
                     if (_config.SoundEnabled) ChimePlayer.PlayDuplicate();
-                    ShowFeedback(
-                        "⚡ Уже есть в «" + playlist + "»",
-                        track,
-                        Color.FromArgb(255, 164, 43),
-                        true,
-                        coverUrl
-                    );
+                    d.Kind = "dup";
+                    d.Header = "Уже есть в «" + playlist + "»";
+                    d.Accent = Color.FromArgb(255, 164, 43);
+                    ShowHud(d, true, 3200);
                 }
                 else
                 {
                     if (_config.SoundEnabled) ChimePlayer.PlayError();
-                    ShowFeedback(
-                        "⚠ Quick Add",
-                        !string.IsNullOrEmpty(message) ? message : "Не удалось добавить трек",
-                        Color.FromArgb(233, 20, 41),
-                        true,
-                        ""
-                    );
+                    var err = new HudData();
+                    err.Kind = "warn";
+                    err.Header = "Quick Add";
+                    err.Title = !string.IsNullOrEmpty(message) ? message : "Не удалось выполнить действие";
+                    err.Accent = Color.FromArgb(233, 20, 41);
+                    ShowHud(err, true, 3200);
                 }
             }
         }
 
-        private void ShowFeedback(string header, string subtext, Color accent, bool respectOverlaySetting, string coverUrl = "")
+        private static HudData BuildHudData(Dictionary<string, object> msg)
+        {
+            var d = new HudData();
+            string kind = GetStr(msg, "kind");
+            if (!string.IsNullOrEmpty(kind)) d.Kind = kind;
+            d.Header = StripLeadingSymbols(GetStr(msg, "header"));
+            d.Title = GetStr(msg, "title");
+            d.Artist = GetStr(msg, "artist");
+            d.Album = GetStr(msg, "album");
+            if (string.IsNullOrEmpty(d.Title)) d.Title = GetStr(msg, "track"); // старый формат: «Артист — Трек»
+            d.CoverUrl = GetStr(msg, "cover");
+            d.DurationMs = GetInt(msg, "durationMs", 0);
+            d.PositionMs = GetInt(msg, "positionMs", -1);
+            d.Playing = GetBool(msg, "playing", true);
+            d.Volume = GetInt(msg, "volume", -1);
+            d.Muted = GetBool(msg, "muted", false);
+            if (d.Kind == "volume" && d.Volume >= 0)
+            {
+                // для громкости крупно — уровень, ниже — что играет
+                string trackLine = !string.IsNullOrEmpty(d.Artist) ? d.Artist + " — " + d.Title : d.Title;
+                d.Title = d.Muted ? "Без звука" : "Громкость " + d.Volume + "%";
+                d.Artist = trackLine;
+                d.Album = "";
+            }
+            if (string.IsNullOrEmpty(d.Title)) d.Title = "Spotify";
+            return d;
+        }
+
+        private static bool IsSpotifyForeground()
+        {
+            try
+            {
+                IntPtr h = NativeMethods.GetForegroundWindow();
+                if (h == IntPtr.Zero) return false;
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(h, out pid);
+                if (pid == 0) return false;
+                using (Process p = Process.GetProcessById((int)pid))
+                {
+                    return string.Equals(p.ProcessName, "Spotify", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // «⚠ Текст» → «Текст»: эмодзи в начале HUD рисует своими иконками
+        private static string StripLeadingSymbols(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int i = 0;
+            while (i < text.Length && !char.IsLetterOrDigit(text[i]) && text[i] != '«' && text[i] != '"') i++;
+            return text.Substring(i).Trim();
+        }
+
+        private void ShowHud(HudData d, bool respectOverlaySetting, int holdMs)
         {
             if (respectOverlaySetting && !_config.OverlayEnabled)
                 return;
 
-            Bitmap cached = CoverArtCache.TryGetCached(coverUrl);
-            _toastForm.ShowToast(header, subtext, accent, cached, coverUrl);
+            Bitmap cached = CoverArtCache.TryGetCached(d.CoverUrl);
+            d.Cover = cached;
+            _hud.Corner = _config.HudCorner;
+            _hud.ShowHud(d, holdMs);
 
-            if (cached == null && CoverArtCache.IsAllowedCoverUrl(coverUrl))
+            if (cached == null && CoverArtCache.IsAllowedCoverUrl(d.CoverUrl))
             {
-                CoverArtCache.FetchAsync(coverUrl, (loadedUrl, bmp) =>
+                CoverArtCache.FetchAsync(d.CoverUrl, (loadedUrl, bmp) =>
                 {
-                    _uiContext.Post(_ => _toastForm.UpdateCoverIfMatching(loadedUrl, bmp), null);
+                    _uiContext.Post(_ => _hud.UpdateCoverIfMatching(loadedUrl, bmp), null);
                 });
             }
+        }
+
+        // Системные сообщения агента (подключение, хоткеи, Spicetify) — тем же HUD, без обложки
+        private void ShowFeedback(string header, string subtext, Color accent, bool respectOverlaySetting, string coverUrl = "")
+        {
+            var d = new HudData();
+            bool isError = accent.R > 200 && accent.G < 80;
+            bool isWarn = accent.R > 200 && accent.G >= 80 && accent.G < 200 && accent.B < 100;
+            d.Kind = isError ? "error" : isWarn ? "warn" : "info";
+            d.Header = "SpotiFeatures";
+            d.Title = StripLeadingSymbols(header);
+            d.Artist = subtext ?? "";
+            d.Accent = accent;
+            d.CoverUrl = coverUrl ?? "";
+            ShowHud(d, respectOverlaySetting, 3000);
         }
 
         private static string FindSpicetifyExe()
@@ -1826,32 +2384,12 @@ namespace SpotifyQuickAdd
 
         private void OpenHotkeyDialog(int slotId)
         {
-            string title = "Добавить трек";
-            uint curMod = _config.Modifiers;
-            uint curVk = _config.VirtualKey;
-
-            if (slotId == HotkeyWindow.ID_NEXT_TRACK)
-            {
-                title = "Следующий трек";
-                curMod = _config.NextModifiers;
-                curVk = _config.NextVirtualKey;
-            }
-            else if (slotId == HotkeyWindow.ID_PREV_TRACK)
-            {
-                title = "Предыдущий трек";
-                curMod = _config.PrevModifiers;
-                curVk = _config.PrevVirtualKey;
-            }
-            else if (slotId == HotkeyWindow.ID_PLAY_PAUSE)
-            {
-                title = "Пауза / Плей";
-                curMod = _config.PlayPauseModifiers;
-                curVk = _config.PlayPauseVirtualKey;
-            }
+            HotkeySlot slot = _config.Slot(slotId);
+            if (slot == null) return;
 
             _hotkeyWindow.Unregister(slotId);
 
-            using (var dlg = new HotkeyCaptureForm(title, curMod, curVk))
+            using (var dlg = new HotkeyCaptureForm(slot.Title, slot.Modifiers, slot.VirtualKey))
             {
                 if (dlg.ShowDialog() == DialogResult.OK)
                 {
@@ -1860,32 +2398,13 @@ namespace SpotifyQuickAdd
 
                     if (_hotkeyWindow.Register(slotId, newMod, newVk))
                     {
-                        if (slotId == HotkeyWindow.ID_QUICK_ADD)
-                        {
-                            _config.Modifiers = newMod;
-                            _config.VirtualKey = newVk;
-                        }
-                        else if (slotId == HotkeyWindow.ID_NEXT_TRACK)
-                        {
-                            _config.NextModifiers = newMod;
-                            _config.NextVirtualKey = newVk;
-                        }
-                        else if (slotId == HotkeyWindow.ID_PREV_TRACK)
-                        {
-                            _config.PrevModifiers = newMod;
-                            _config.PrevVirtualKey = newVk;
-                        }
-                        else if (slotId == HotkeyWindow.ID_PLAY_PAUSE)
-                        {
-                            _config.PlayPauseModifiers = newMod;
-                            _config.PlayPauseVirtualKey = newVk;
-                        }
-
+                        slot.Modifiers = newMod;
+                        slot.VirtualKey = newVk;
                         _config.Save();
                         RegisterAllHotkeys();
                         UpdateConnectionUi(_server.IsSpotifyConnected);
                         ShowFeedback(
-                            "⌨ " + title + ": " + AppConfig.FormatCombo(newMod, newVk),
+                            "⌨ " + slot.Title + ": " + AppConfig.FormatCombo(newMod, newVk),
                             "Работает поверх Dota 2 и любых других игр",
                             Color.FromArgb(30, 215, 96),
                             false
@@ -1949,6 +2468,31 @@ namespace SpotifyQuickAdd
             return dict != null && dict.TryGetValue(key, out val) && val != null ? val.ToString() : "";
         }
 
+        private static int GetInt(Dictionary<string, object> dict, string key, int fallback)
+        {
+            object val;
+            if (dict == null || !dict.TryGetValue(key, out val) || val == null) return fallback;
+            try
+            {
+                double d = Convert.ToDouble(val, System.Globalization.CultureInfo.InvariantCulture);
+                if (double.IsNaN(d) || double.IsInfinity(d)) return fallback;
+                return (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, Math.Round(d)));
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        private static bool GetBool(Dictionary<string, object> dict, string key, bool fallback)
+        {
+            object val;
+            if (dict == null || !dict.TryGetValue(key, out val) || val == null) return fallback;
+            if (val is bool) return (bool)val;
+            bool b;
+            return bool.TryParse(val.ToString(), out b) ? b : fallback;
+        }
+
         private static Icon BuildBoltTrayIcon(Color circleColor, Color boltColor)
         {
             using (var bmp = new Bitmap(32, 32))
@@ -1997,7 +2541,7 @@ namespace SpotifyQuickAdd
             _trayIcon.Visible = false;
             _hotkeyWindow.Dispose();
             _server.Dispose();
-            _toastForm.Close();
+            _hud.Close();
             _onlineIcon.Dispose();
             _offlineIcon.Dispose();
             _trayIcon.Dispose();
