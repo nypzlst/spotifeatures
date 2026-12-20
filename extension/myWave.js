@@ -43,33 +43,59 @@
         { id: "familiar", label: "Любимое" },
         { id: "balanced", label: "Баланс" },
         { id: "discovery", label: "Незнакомое" },
+        { id: "strict", label: "Только новое" },
     ];
 
     const VOCALS = [
         { id: "any", label: "Любой" },
         { id: "instrumental", label: "Без слов" },
+        { id: "lessVocal", label: "Поменьше вокала" },
         { id: "vocal", label: "С вокалом" },
     ];
 
     const SOURCES = [
         { id: "taste", label: "Мой вкус" },
         { id: "current", label: "От текущего трека" },
+        { id: "liked", label: "Любимые треки" },
+        { id: "fresh", label: "Свежие лайки" },
         { id: "target", label: "От целевого плейлиста" },
+        { id: "wide", label: "Широкий охват" },
     ];
 
     const TEMPOS = [
         { id: "any", label: "Любой" },
-        { id: "slow", label: "Медленный (< 100)" },
+        { id: "verySlow", label: "Очень медленный (< 80)" },
+        { id: "slow", label: "Медленный (80–100)" },
         { id: "mid", label: "Средний (100–130)" },
-        { id: "fast", label: "Быстрый (130+)" },
+        { id: "fast", label: "Быстрый (130–150)" },
+        { id: "veryFast", label: "Очень быстрый (150+)" },
     ];
 
-    const TEXTURES = [
-        { id: "any", label: "Любой" },
+    const DURATIONS = [
+        { id: "any", label: "Любая" },
         { id: "short", label: "Короткие (< 3 мин)" },
+        { id: "medium", label: "Средние (3–4,5 мин)" },
         { id: "long", label: "Длинные (4+ мин)" },
+        { id: "epic", label: "Очень длинные (6+ мин)" },
+    ];
+
+    const SOUNDS = [
+        { id: "any", label: "Любое" },
         { id: "bass", label: "Плотный бас" },
-        { id: "soft", label: "Мягкий звук" },
+        { id: "soft", label: "Мягкое и тихое" },
+        { id: "bright", label: "Яркое и звонкое" },
+        { id: "loud", label: "Громкое и плотное" },
+        { id: "acoustic", label: "Живое / акустика" },
+        { id: "electronic", label: "Электронное" },
+    ];
+
+    const VIBES = [
+        { id: "any", label: "Любой" },
+        { id: "happy", label: "Весёлый" },
+        { id: "dark", label: "Мрачный" },
+        { id: "dance", label: "Танцевальный" },
+        { id: "calm", label: "Спокойный" },
+        { id: "epic", label: "Эпичный" },
     ];
 
     // Тонкая настройка волны
@@ -113,7 +139,9 @@
             vocal: "any",
             source: "taste",
             tempo: "any",
-            texture: "any",
+            duration: "any",
+            sound: "any",
+            vibe: "any",
             artistVariety: "2",
             order: "smart",
             versions: "all",
@@ -124,7 +152,14 @@
         try {
             const raw = Spicetify.LocalStorage.get(SETTINGS_KEY);
             if (!raw) return defaults;
-            return { ...defaults, ...(JSON.parse(raw) || {}) };
+            const saved = JSON.parse(raw) || {};
+            // Миграция старой общей оси «Длительность и звучание»
+            if (saved.texture && saved.texture !== "any") {
+                if (saved.texture === "short" || saved.texture === "long") saved.duration = saved.duration || saved.texture;
+                else if (saved.texture === "bass" || saved.texture === "soft") saved.sound = saved.sound || saved.texture;
+            }
+            delete saved.texture;
+            return { ...defaults, ...saved };
         } catch (_) {
             return defaults;
         }
@@ -145,6 +180,10 @@
         playedUris: new Set(),
         queuedUris: [],
         knownLibraryUris: new Set(),
+        addedUris: new Set(),      // треки, добавленные в целевой плейлист (кнопка показывает «Добавлено»)
+        inTargetUris: new Set(),   // треки, которые уже лежали в целевом плейлисте
+        targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
+        addBusy: false,
         artistScores: new Map(), // artistLower -> delta (-100 .. +100)
         boostedSeeds: [],        // URIs лайкнутых треков текущей волны
         lastTrackUri: "",
@@ -219,6 +258,7 @@
         const wf = row?.threeBandWaveform || null;
         let energy = null;
         let bassRatio = null;
+        let highRatio = null;
         if (wf && (wf.lows?.length || wf.mids?.length || wf.highs?.length)) {
             const low = meanArray(wf.lows);
             const mid = meanArray(wf.mids);
@@ -228,6 +268,7 @@
                 const scale = tot > 3 ? 255 * 3 : 3;
                 energy = Math.min(1, tot / scale);
                 bassRatio = low / tot;
+                highRatio = high / tot;
             }
         }
         let durationMs = 0;
@@ -243,8 +284,10 @@
             bpm: typeof row?.bpm === "number" && row.bpm > 0 ? Math.round(row.bpm) : 0,
             energy,
             bassRatio,
+            highRatio,
             valence: null,
             danceability: null,
+            acousticness: null,
             isInstrumental: null,
             isExplicit: t.isExplicit === true || row?.isExplicit === true,
             isPlayable: t.isPlayable !== false && row?.isPlayable !== false,
@@ -254,6 +297,7 @@
     // Жёсткие фильтры из «Тонкой настройки» (до ранжирования)
     function passesHardFilters(tr, settings) {
         if (!tr.isPlayable) return false;
+        if (settings.familiarity === "strict" && waveState.knownLibraryUris.has(tr.uri)) return false;
         if (settings.explicit === "clean" && tr.isExplicit) return false;
         if (settings.versions === "noSpeed" && SPEED_VERSION_RE.test(tr.name)) return false;
         if (settings.versions === "original" && (SPEED_VERSION_RE.test(tr.name) || NON_ORIGINAL_RE.test(tr.name))) return false;
@@ -347,6 +391,22 @@
             for (const u of shuffleArray(targetUris).slice(0, 4)) {
                 if (!seeds.includes(u)) seeds.push(u);
             }
+        } else if (settings.source === "liked" && libUris.length) {
+            for (const u of shuffleArray(libUris).slice(0, 4)) {
+                if (!seeds.includes(u)) seeds.push(u);
+            }
+        } else if (settings.source === "fresh" && libUris.length) {
+            for (const u of shuffleArray(libUris.slice(0, 25)).slice(0, 4)) {
+                if (!seeds.includes(u)) seeds.push(u);
+            }
+        } else if (settings.source === "wide") {
+            const combined = shuffleArray([...libUris, ...targetUris]);
+            if (currentUri.startsWith("spotify:track:")) seeds.push(currentUri);
+            for (const u of combined) {
+                if (seeds.length >= 7) break;
+                if (!seeds.includes(u)) seeds.push(u);
+            }
+            return seeds.slice(0, 7);
         } else if (settings.source === "taste") {
             const combined = shuffleArray([...libUris.slice(0, 80), ...targetUris.slice(0, 80)]);
             if (currentUri.startsWith("spotify:track:") && Math.random() < 0.65 && !seeds.includes(currentUri)) {
@@ -422,6 +482,7 @@
                 if (typeof d.energy === "number") tr.energy = d.energy;
                 if (typeof d.valence === "number") tr.valence = d.valence;
                 if (typeof d.danceability === "number") tr.danceability = d.danceability;
+                if (typeof d.acousticness === "number") tr.acousticness = d.acousticness;
                 if (typeof d.instrumentalness === "number") {
                     tr.isInstrumental = d.instrumentalness >= 0.55;
                 }
@@ -437,7 +498,7 @@
         const isKnown = waveState.knownLibraryUris.has(tr.uri);
 
         // 1. Знакомое ↔ Незнакомое
-        if (settings.familiarity === "discovery") {
+        if (settings.familiarity === "discovery" || settings.familiarity === "strict") {
             if (isKnown) score -= 90;
             else score += 20;
         } else if (settings.familiarity === "familiar") {
@@ -483,6 +544,9 @@
         if (settings.vocal === "instrumental") {
             if (tr.isInstrumental === true) score += 45;
             else if (tr.isInstrumental === false) score -= 45;
+        } else if (settings.vocal === "lessVocal") {
+            if (tr.isInstrumental === true) score += 22;
+            else if (tr.isInstrumental === false) score -= 8;
         } else if (settings.vocal === "vocal") {
             if (tr.isInstrumental === false) score += 25;
             else if (tr.isInstrumental === true) score -= 35;
@@ -490,23 +554,61 @@
 
         // 4. Темп (BPM)
         if (bpm > 0) {
-            if (settings.tempo === "slow") score += bpm < 100 ? 28 : -18;
+            if (settings.tempo === "verySlow") score += bpm < 80 ? 30 : bpm < 95 ? 0 : -20;
+            else if (settings.tempo === "slow") score += bpm >= 80 && bpm < 100 ? 28 : -16;
             else if (settings.tempo === "mid") score += bpm >= 100 && bpm <= 130 ? 24 : -14;
-            else if (settings.tempo === "fast") score += bpm > 130 ? 28 : -18;
+            else if (settings.tempo === "fast") score += bpm > 130 && bpm <= 150 ? 28 : -16;
+            else if (settings.tempo === "veryFast") score += bpm > 150 ? 30 : bpm > 138 ? 0 : -20;
         }
 
-        // 5. Длительность и фактура
-        if (settings.texture === "short" && tr.durationMs > 0) {
-            score += tr.durationMs <= 185000 ? 26 : -18;
-        } else if (settings.texture === "long" && tr.durationMs > 0) {
-            score += tr.durationMs >= 240000 ? 26 : -16;
-        } else if (settings.texture === "bass" && bass !== null) {
+        // 5. Длительность
+        const dur = tr.durationMs;
+        if (dur > 0) {
+            if (settings.duration === "short") score += dur <= 185000 ? 26 : -18;
+            else if (settings.duration === "medium") score += dur >= 180000 && dur <= 270000 ? 22 : -14;
+            else if (settings.duration === "long") score += dur >= 240000 ? 26 : -16;
+            else if (settings.duration === "epic") score += dur >= 360000 ? 34 : dur >= 300000 ? 6 : -22;
+        }
+
+        // 6. Звучание (по волноформе и аудио-атрибутам, если они есть)
+        const high = tr.highRatio;
+        const ac = tr.acousticness;
+        if (settings.sound === "bass" && bass !== null) {
             score += (bass - 0.3) * 70;
-        } else if (settings.texture === "soft" && e !== null) {
+        } else if (settings.sound === "soft" && e !== null) {
             score += (0.58 - e) * 42;
+        } else if (settings.sound === "bright" && high !== null) {
+            score += (high - 0.28) * 80;
+        } else if (settings.sound === "loud" && e !== null) {
+            score += (e - 0.5) * 50;
+        } else if (settings.sound === "acoustic") {
+            if (ac !== null) score += (ac - 0.4) * 60;
+            else if (bass !== null && e !== null) score += (0.32 - bass) * 40 + (0.55 - e) * 20;
+        } else if (settings.sound === "electronic") {
+            if (ac !== null) score += (0.3 - ac) * 50;
+            else if (bass !== null) score += (bass - 0.3) * 40;
         }
 
-        // 6. Живая адаптация по артистам (лайки / скипы в текущей сессии)
+        // 7. Вайб трека
+        const dance = tr.danceability;
+        if (settings.vibe === "happy") {
+            if (val !== null) score += (val - 0.5) * 55;
+        } else if (settings.vibe === "dark") {
+            if (val !== null) score += (0.42 - val) * 55;
+            if (e !== null) score += e >= 0.35 ? 6 : 0;
+        } else if (settings.vibe === "dance") {
+            if (dance !== null) score += (dance - 0.55) * 60;
+            if (bpm > 0) score += bpm >= 110 && bpm <= 132 ? 12 : -6;
+        } else if (settings.vibe === "calm") {
+            if (e !== null) score += (0.45 - e) * 45;
+            if (bpm > 0) score += bpm <= 105 ? 10 : -8;
+        } else if (settings.vibe === "epic") {
+            if (e !== null) score += (e - 0.55) * 35;
+            if (dur > 0) score += dur >= 240000 ? 10 : -4;
+            if (val !== null) score += val <= 0.5 ? 6 : -4;
+        }
+
+        // 8. Живая адаптация по артистам (лайки / скипы в текущей сессии)
         for (const a of tr.artists) {
             const delta = waveState.artistScores.get(a.toLowerCase()) || 0;
             score += delta;
@@ -683,6 +785,9 @@
         }
         const targetUri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
         const targetName = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "Любимые треки";
+        if (waveState.addBusy) return;
+        waveState.addBusy = true;
+        if (overlayRefreshFn) overlayRefreshFn();
 
         try {
             if (targetUri && targetUri.includes(":playlist:")) {
@@ -693,6 +798,7 @@
                         (r) => r?.uri === item.uri || r?.track?.uri === item.uri
                     );
                     if (exists) {
+                        waveState.inTargetUris.add(item.uri);
                         Spicetify.showNotification?.(`Уже есть в «${targetName}»`);
                         return;
                     }
@@ -715,12 +821,32 @@
                 Spicetify.showNotification?.(`Добавлено в Любимые треки`);
             }
             waveState.knownLibraryUris.add(item.uri);
+            waveState.addedUris.add(item.uri);
             if (!waveState.boostedSeeds.includes(item.uri)) {
                 waveState.boostedSeeds.push(item.uri);
             }
         } catch (err) {
             console.warn("[MyWave] Add to playlist failed:", err);
             Spicetify.showNotification?.("Не удалось добавить трек в плейлист", true);
+        } finally {
+            waveState.addBusy = false;
+            if (overlayRefreshFn) overlayRefreshFn();
+        }
+    }
+
+    // Один раз за открытие пульта читаем целевой плейлист, чтобы кнопка сразу знала «Уже в плейлисте»
+    async function loadTargetPlaylistUris() {
+        const targetUri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
+        if (!targetUri.includes(":playlist:") || waveState.targetCheckedFor === targetUri) return;
+        waveState.targetCheckedFor = targetUri;
+        try {
+            const contents = await Spicetify.Platform.PlaylistAPI.getContents(targetUri);
+            waveState.inTargetUris = new Set(
+                (contents?.items || []).map((r) => r?.uri || r?.track?.uri).filter(Boolean)
+            );
+            if (overlayRefreshFn) overlayRefreshFn();
+        } catch (_) {
+            waveState.targetCheckedFor = "";
         }
     }
 
@@ -783,6 +909,30 @@
                 -webkit-app-region: no-drag;
                 animation: sfMwFadeIn 0.22s ease-out;
             }
+            #${OVERLAY_ID} { scrollbar-width: none; }
+            #${OVERLAY_ID}::-webkit-scrollbar { width: 0; height: 0; display: none; }
+            /* Полоса под кнопками окна Windows: сплошной цвет фона, чтобы тёмная плашка
+               «свернуть / развернуть / закрыть» сливалась с ней, а контент уезжал под неё */
+            .sf-mw-titlebar {
+                position: fixed;
+                top: 0;
+                left: 0;
+                right: 0;
+                height: 48px;
+                z-index: 4;
+                background: #07080c;
+                -webkit-app-region: drag;
+            }
+            .sf-mw-titlebar::after {
+                content: "";
+                position: absolute;
+                left: 0;
+                right: 0;
+                top: 100%;
+                height: 22px;
+                background: linear-gradient(#07080c, rgba(7, 8, 12, 0));
+                pointer-events: none;
+            }
             @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
             #${OVERLAY_ID} button { -webkit-app-region: no-drag; font-family: inherit; }
 
@@ -821,7 +971,7 @@
                 z-index: 1;
                 max-width: 1100px;
                 margin: 0 auto;
-                padding: 18px 32px 120px;
+                padding: 66px 32px 120px;
                 box-sizing: border-box;
             }
 
@@ -833,9 +983,6 @@
                 gap: 16px;
                 min-height: 52px;
                 margin-bottom: 8px;
-            }
-            @media (max-width: 1360px) {
-                .sf-mw-top { padding-right: 132px; } /* не залезаем под кнопки окна Windows */
             }
             .sf-mw-brand {
                 display: flex;
@@ -1121,6 +1268,15 @@
             }
             .sf-mw-fb-btn:hover { background: rgba(255, 255, 255, 0.15); }
             .sf-mw-fb-btn.add:hover { background: rgba(56, 189, 248, 0.24); border-color: #38bdf8; }
+            .sf-mw-fb-btn.add { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+            .sf-mw-add-text { overflow: hidden; text-overflow: ellipsis; }
+            .sf-mw-add-icon { display: none; flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%; background: #1ed760; color: #04120a; align-items: center; justify-content: center; }
+            .sf-mw-fb-btn.add.done { background: rgba(30, 215, 96, 0.18); border-color: rgba(30, 215, 96, 0.75); color: #b9f5cf; }
+            .sf-mw-fb-btn.add.done .sf-mw-add-icon { display: inline-flex; }
+            .sf-mw-fb-btn.add.pop { animation: sfMwAddPop 0.45s ease-out; }
+            .sf-mw-fb-btn.add.pop .sf-mw-add-icon { animation: sfMwCheckIn 0.45s ease-out; }
+            @keyframes sfMwAddPop { 0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(30, 215, 96, 0.6); } 40% { transform: scale(1.05); } 100% { transform: scale(1); box-shadow: 0 0 0 14px rgba(30, 215, 96, 0); } }
+            @keyframes sfMwCheckIn { 0% { transform: scale(0) rotate(-30deg); } 70% { transform: scale(1.25); } 100% { transform: scale(1); } }
             .sf-mw-fb-btn.like:hover { background: rgba(30, 215, 96, 0.24); border-color: #1ed760; }
             .sf-mw-fb-btn.dislike:hover { background: rgba(244, 63, 94, 0.24); border-color: #f43f5e; }
 
@@ -1569,12 +1725,14 @@
         const root = el("div");
         root.id = OVERLAY_ID;
 
+        const titlebar = el("div", "sf-mw-titlebar");
         const bg = el("div", "sf-mw-bg");
         const bgCover = el("img", "sf-mw-bg-cover");
         bgCover.alt = "";
         bgCover.addEventListener("error", () => bgCover.removeAttribute("src"));
         bg.append(bgCover, el("div", "sf-mw-bg-tint"));
         root.appendChild(bg);
+        root.appendChild(titlebar);
 
         const shell = el("div", "sf-mw-shell");
         root.appendChild(shell);
@@ -1674,7 +1832,11 @@
 
         const actions = el("div", "sf-mw-actions");
         const targetPlaylistLabel = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "Любимые";
-        const addPlBtn = el("button", "sf-mw-fb-btn add", `В «${targetPlaylistLabel}»`);
+        const addPlBtn = el("button", "sf-mw-fb-btn add");
+        const addPlIcon = el("span", "sf-mw-add-icon");
+        addPlIcon.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>`;
+        const addPlText = el("span", "sf-mw-add-text", `В «${targetPlaylistLabel}»`);
+        addPlBtn.append(addPlIcon, addPlText);
         addPlBtn.type = "button";
         addPlBtn.title = "Добавить текущий трек в целевой плейлист";
         addPlBtn.addEventListener("click", () => addCurrentTrackToTargetPlaylist());
@@ -1753,7 +1915,9 @@
         grid.append(
             buildOptionCard("Знакомость", FAMILIARITY, "familiarity"),
             buildOptionCard("Темп (BPM)", TEMPOS, "tempo"),
-            buildOptionCard("Длительность и звучание", TEXTURES, "texture"),
+            buildOptionCard("Длительность", DURATIONS, "duration"),
+            buildOptionCard("Звучание", SOUNDS, "sound"),
+            buildOptionCard("Вайб трека", VIBES, "vibe"),
             buildOptionCard("Вокал", VOCALS, "vocal"),
             buildOptionCard("База твоего вкуса", SOURCES, "source")
         );
@@ -1822,7 +1986,10 @@
                     labelOf(TEMPOS, s.tempo),
                     labelOf(VOCALS, s.vocal),
                     labelOf(SOURCES, s.source),
-                ].map((txt) => el("span", null, txt))
+                    s.duration !== "any" ? labelOf(DURATIONS, s.duration) : "",
+                    s.sound !== "any" ? labelOf(SOUNDS, s.sound) : "",
+                    s.vibe !== "any" ? labelOf(VIBES, s.vibe) : "",
+                ].filter(Boolean).map((txt) => el("span", null, txt))
             );
 
             applyBar.classList.toggle("show", Boolean(waveState.dirty && !waveState.loading));
@@ -1847,6 +2014,25 @@
                     ? item.artists.map((a) => a?.name).filter(Boolean).join(", ")
                     : "";
                 nowTag.textContent = waveOn ? "Играет из волны" : "Сейчас играет";
+            }
+            {
+                const curUri = Spicetify.Player.data?.item?.uri || "";
+                const added = waveState.addedUris.has(curUri);
+                const already = !added && waveState.inTargetUris.has(curUri);
+                const state = waveState.addBusy ? "busy" : added ? "added" : already ? "already" : "idle";
+                if (addPlBtn.dataset.state !== state || addPlBtn.dataset.uri !== curUri) {
+                    const justAdded = state === "added" && addPlBtn.dataset.state === "busy" && addPlBtn.dataset.uri === curUri;
+                    addPlBtn.dataset.state = state;
+                    addPlBtn.dataset.uri = curUri;
+                    addPlBtn.classList.toggle("done", added || already);
+                    addPlBtn.classList.toggle("pop", justAdded);
+                    addPlText.textContent =
+                        state === "busy" ? "Добавляю…"
+                        : added ? "Добавлено"
+                        : already ? "Уже в плейлисте"
+                        : `В «${targetPlaylistLabel}»`;
+                    addPlBtn.title = added || already ? `Трек уже в «${targetPlaylistLabel}»` : "Добавить текущий трек в целевой плейлист";
+                }
                 nowTag.classList.toggle("wave", waveOn);
             }
         }
@@ -1858,6 +2044,8 @@
         document.addEventListener("keydown", escListener);
 
         document.body.appendChild(root);
+        waveState.targetCheckedFor = ""; // перечитываем плейлист при каждом открытии пульта
+        loadTargetPlaylistUris();
         refreshUi();
         startOrbAnimation(canvas);
     }
