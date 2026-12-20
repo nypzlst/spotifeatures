@@ -17,6 +17,7 @@
     }
 
     const SETTINGS_KEY = "sf:myWaveSettings_v1";
+    const SESSION_KEY = "sf:myWaveSession_v1"; // пул текущей волны — переживает перезапуск Spotify
     const OVERLAY_ID = "sf-mywave-overlay";
     const EXT = {
         TRACK_DESCRIPTOR: 6,
@@ -186,6 +187,7 @@
         contextUris: [],         // треки текущего контекста волны (для «назад»)
         pendingUris: [],         // подкачанные треки, которые допишем в контекст при смене трека
         contextRebuilding: false,
+        needsReattach: false,    // волна восстановлена после перезапуска, но Spotify играет не наш контекст
         addedUris: new Set(),      // треки, добавленные в целевой плейлист (кнопка показывает «Добавлено»)
         inTargetUris: new Set(),   // треки, которые уже лежали в целевом плейлисте
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
@@ -1213,6 +1215,77 @@
     // Волна — один контекст воспроизведения. Новые треки не кладём в очередь Spotify
     // (из очереди «назад» возвращает к началу волны), а пересобираем контекст:
     // [история…, текущий, впереди…, новые], стартуя с текущего трека.
+    function saveWaveSession() {
+        try {
+            if (!waveState.active || !waveState.contextUris.length) {
+                Spicetify.LocalStorage.set(SESSION_KEY, "");
+                return;
+            }
+            const curUri = Spicetify.Player.data?.item?.uri || "";
+            const idx = Math.max(0, waveState.contextUris.lastIndexOf(curUri));
+            const start = Math.max(0, idx - 40);
+            Spicetify.LocalStorage.set(SESSION_KEY, JSON.stringify({
+                v: 1,
+                savedAt: Date.now(),
+                contextUris: waveState.contextUris.slice(start, start + 160),
+                pendingUris: waveState.pendingUris.slice(0, 80),
+                playedUris: Array.from(waveState.playedUris).slice(-400),
+                bpm: Array.from(waveState.bpmByUri.entries()).slice(-200),
+            }));
+        } catch (_) {}
+    }
+
+    function clearWaveSession() {
+        try { Spicetify.LocalStorage.set(SESSION_KEY, ""); } catch (_) {}
+    }
+
+    // После перезапуска: если играет трек из сохранённой волны — восстанавливаем её
+    function tryRestoreWaveSession() {
+        if (waveState.active) return true;
+        let sess = null;
+        try { sess = JSON.parse(Spicetify.LocalStorage.get(SESSION_KEY) || "null"); } catch (_) {}
+        if (!sess || !Array.isArray(sess.contextUris) || !sess.contextUris.length) return true;
+        if (Date.now() - (sess.savedAt || 0) > 7 * 24 * 3600 * 1000) { clearWaveSession(); return true; }
+        const curUri = Spicetify.Player.data?.item?.uri || "";
+        if (!curUri) return false; // плеер ещё не готов — попробуем позже
+        if (!sess.contextUris.includes(curUri)) return true; // уже слушаешь что-то другое
+        waveState.active = true;
+        waveState.dirty = false;
+        waveState.contextUris = sess.contextUris.slice();
+        waveState.pendingUris = Array.isArray(sess.pendingUris) ? sess.pendingUris.slice() : [];
+        waveState.queuedUris = waveState.contextUris.concat(waveState.pendingUris);
+        for (const u of sess.playedUris || []) waveState.playedUris.add(u);
+        for (const [u, b] of sess.bpm || []) waveState.bpmByUri.set(u, b);
+        waveState.lastTrackUri = curUri;
+        waveState.lastTrackStartMs = Date.now();
+        waveState.needsReattach = true; // список треков в Spotify после перезапуска потерян — вернём при первом play/next/back
+        waveState.statusText = "Волна восстановлена после перезапуска — продолжаем с того же места";
+        if (overlayRefreshFn) overlayRefreshFn();
+        return true;
+    }
+
+    // Вернуть Spotify наш контекст: с текущего трека (или соседнего) и с той же позиции
+    async function reattachWave(offset = 0, seekMs = 0) {
+        if (!waveState.needsReattach || waveState.contextRebuilding) return false;
+        const curUri = Spicetify.Player.data?.item?.uri || "";
+        let idx = waveState.contextUris.lastIndexOf(curUri);
+        if (idx < 0) idx = waveState.contextUris.lastIndexOf(waveState.lastTrackUri);
+        if (idx < 0) return false;
+        let list = waveState.contextUris.slice();
+        if (waveState.pendingUris.length) {
+            const have = new Set(list);
+            list = list.concat(waveState.pendingUris.filter((u) => !have.has(u)));
+            waveState.pendingUris = [];
+        }
+        const target = Math.max(0, Math.min(list.length - 1, idx + offset));
+        waveState.contextRebuilding = true;
+        try {
+            return await playWaveContext(list, target, offset === 0 ? seekMs : 0);
+        } finally {
+            setTimeout(() => { waveState.contextRebuilding = false; }, 800);
+        }
+    }
+
     async function playWaveContext(uris, index, seekMs) {
         const playerApi = Spicetify.Platform.PlayerAPI;
         if (!playerApi || typeof playerApi.play !== "function") return false;
@@ -1228,6 +1301,8 @@
                 opts
             );
             waveState.contextUris = uris.slice();
+            waveState.needsReattach = false;
+            saveWaveSession();
             return true;
         } catch (err) {
             console.warn("[MyWave] ContextPlayer play failed:", err);
@@ -1479,6 +1554,11 @@
         const curItem = Spicetify.Player.data?.item;
         const curUri = curItem?.uri || "";
 
+        if (waveState.active && waveState.needsReattach && prevUri && prevUri !== curUri && !waveState.contextUris.includes(curUri)) {
+            // Восстановленная волна: Spotify переключил на трек не из волны — возвращаем следующий трек волны
+            reattachWave(1, 0);
+            return;
+        }
         if (waveState.active && prevUri && prevUri !== curUri) {
             if (waveState.dislikeHandledUri === prevUri) {
                 waveState.dislikeHandledUri = "";
@@ -1501,11 +1581,43 @@
             waveState.lastTrackStartMs = now;
             waveState.playedUris.add(curUri);
         }
-        if (waveState.active && waveState.pendingUris.length && prevUri !== curUri) {
+        if (waveState.active && waveState.pendingUris.length && prevUri !== curUri && !waveState.needsReattach) {
             applyPendingWaveTracks(0);
         }
+        if (waveState.active && prevUri !== curUri) saveWaveSession();
         if (overlayRefreshFn) overlayRefreshFn();
     });
+
+    Spicetify.Player.addEventListener("onplaypause", () => {
+        if (!waveState.active || !waveState.needsReattach) return;
+        if (Spicetify.Player.isPlaying?.() === false) return;
+        reattachWave(0, Number(Spicetify.Player.getProgress?.()) || 0);
+    });
+
+    // Горячие клавиши трея и другие расширения листают через Spicetify.Player.next/back:
+    // для восстановленной волны направляем их в наш контекст (точное направление)
+    try {
+        const origNext = Spicetify.Player.next;
+        const origBack = Spicetify.Player.back;
+        if (typeof origNext === "function" && typeof origBack === "function" && !origNext.__sfWave) {
+            const wrappedNext = function (...args) {
+                if (waveState.active && waveState.needsReattach) return reattachWave(1, 0);
+                return origNext.apply(this, args);
+            };
+            const wrappedBack = function (...args) {
+                if (waveState.active && waveState.needsReattach) return reattachWave(-1, 0);
+                return origBack.apply(this, args);
+            };
+            wrappedNext.__sfWave = wrappedBack.__sfWave = true;
+            Spicetify.Player.next = wrappedNext;
+            Spicetify.Player.back = wrappedBack;
+        }
+    } catch (_) {}
+
+    (function restoreLoop(attempt) {
+        if (tryRestoreWaveSession() || attempt > 20) return;
+        setTimeout(() => restoreLoop(attempt + 1), 500);
+    })(0);
 
     // ------------------------------------------------------------------
     // 2. Стили и анимированная живая сфера на Canvas
@@ -2511,6 +2623,8 @@
             } catch (_) {}
             waveState.active = false;
             waveState.dirty = false;
+            waveState.needsReattach = false;
+            clearWaveSession();
             waveState.statusText = "Волна на паузе — жми на сферу, чтобы продолжить";
         }
         document.getElementById(OVERLAY_ID)?.remove();
@@ -2631,7 +2745,10 @@
         prevBtn.type = "button";
         prevBtn.title = "Предыдущий трек";
         prevBtn.innerHTML = SVG_PREV;
-        prevBtn.addEventListener("click", () => Spicetify.Player.back());
+        prevBtn.addEventListener("click", () => {
+            if (waveState.active && waveState.needsReattach) reattachWave(-1, 0);
+            else Spicetify.Player.back();
+        });
 
         const playPauseBtn = el("button", "sf-mw-ctl-btn play");
         playPauseBtn.type = "button";
@@ -2646,7 +2763,10 @@
         nextBtn.type = "button";
         nextBtn.title = "Следующий трек";
         nextBtn.innerHTML = SVG_NEXT;
-        nextBtn.addEventListener("click", () => Spicetify.Player.next());
+        nextBtn.addEventListener("click", () => {
+            if (waveState.active && waveState.needsReattach) reattachWave(1, 0);
+            else Spicetify.Player.next();
+        });
         controls.append(prevBtn, playPauseBtn, nextBtn);
 
         const actions = el("div", "sf-mw-actions");
