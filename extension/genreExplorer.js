@@ -410,7 +410,9 @@
 .ge-msg{color:var(--spice-subtext,#b3b3b3);font-size:14px;padding:12px 0;}
 #${MAP_ID}{position:fixed;inset:0;z-index:9999;background:radial-gradient(1200px 800px at 30% 20%,#16161f,#0b0b10);display:flex;flex-direction:column;-webkit-app-region:no-drag;color:#fff;}
 #${MAP_ID} button,#${MAP_ID} input{-webkit-app-region:no-drag;}
-#${MAP_ID} .ge-map-top{display:flex;align-items:center;gap:10px;padding:14px 160px 8px 20px;}
+#${MAP_ID} .ge-map-top{display:flex;align-items:center;gap:10px;padding:0 160px 0 20px;min-height:64px;box-sizing:border-box;background:#000;-webkit-app-region:drag;}
+#${MAP_ID} .ge-map-top > *{-webkit-app-region:no-drag;}
+#${MAP_ID} .ge-legend{background:linear-gradient(#000,rgba(0,0,0,0));padding-top:8px!important;}
 #${MAP_ID} .ge-map-top h2{margin:0;font-size:22px;color:#fff;flex:0 0 auto;}
 #${MAP_ID} .ge-search{position:relative;flex:1;max-width:340px;}
 #${MAP_ID} .ge-search input{width:100%;box-sizing:border-box;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:8px 14px;color:#fff;font-size:14px;outline:none;}
