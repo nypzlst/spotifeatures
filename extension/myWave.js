@@ -198,6 +198,7 @@
     let overlayRefreshFn = null;
     let orbAnimId = null;
     let escListener = null;
+    let transportTimer = 0; // обновление полосы времени/громкости в Experimental
 
     // ------------------------------------------------------------------
     // 1. Вспомогательные функции работы с треками и API Spotify 1.3.14
@@ -1669,6 +1670,59 @@
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
+            .sf-mw-transport { margin: 4px 0 2px; }
+            .sf-mw-seek, .sf-mw-vol {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+            }
+            .sf-mw-vol { justify-content: center; margin: -2px auto 2px; max-width: 260px; width: 100%; }
+            .sf-mw-time {
+                min-width: 38px;
+                font-size: 12px;
+                font-variant-numeric: tabular-nums;
+                color: rgba(255, 255, 255, 0.6);
+                text-align: center;
+            }
+            .sf-mw-time.vol { min-width: 34px; text-align: left; }
+            .sf-mw-range {
+                --pct: 0%;
+                flex: 1;
+                height: 4px;
+                margin: 0;
+                -webkit-appearance: none;
+                appearance: none;
+                border-radius: 999px;
+                background: linear-gradient(90deg, #fff var(--pct), rgba(255, 255, 255, 0.18) var(--pct));
+                cursor: pointer;
+                outline: none;
+            }
+            .sf-mw-range:hover { background: linear-gradient(90deg, var(--mw-c1) 0%, var(--mw-c3) var(--pct), rgba(255, 255, 255, 0.22) var(--pct)); }
+            .sf-mw-range::-webkit-slider-thumb {
+                -webkit-appearance: none;
+                width: 12px;
+                height: 12px;
+                border-radius: 50%;
+                background: #fff;
+                box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+                opacity: 0;
+                transition: opacity 0.12s;
+            }
+            .sf-mw-range:hover::-webkit-slider-thumb, .sf-mw-range:active::-webkit-slider-thumb, .sf-mw-range:focus-visible::-webkit-slider-thumb { opacity: 1; }
+            .sf-mw-mute {
+                width: 30px;
+                height: 30px;
+                flex: 0 0 auto;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                border: 0;
+                border-radius: 50%;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.8);
+                cursor: pointer;
+            }
+            .sf-mw-mute:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
             .sf-mw-controls {
                 display: flex;
                 align-items: center;
@@ -2246,6 +2300,8 @@
             document.removeEventListener("keydown", escListener);
             escListener = null;
         }
+        clearInterval(transportTimer);
+        transportTimer = 0;
         overlayRefreshFn = null;
     }
 
@@ -2388,7 +2444,128 @@
         dislikeBtn.addEventListener("click", () => recordWaveFeedback(false));
         actions.append(addPlBtn, likeBtn, dislikeBtn);
 
-        nowBox.append(nowHead, controls, actions);
+        // ---- Перемотка и громкость (Experimental) ----
+        const fmtTime = (ms) => {
+            const t = Math.max(0, Math.floor((ms || 0) / 1000));
+            return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+        };
+        const setFill = (input) => {
+            const max = Number(input.max) || 1;
+            input.style.setProperty("--pct", `${Math.max(0, Math.min(100, (Number(input.value) / max) * 100))}%`);
+        };
+
+        const seekRow = el("div", "sf-mw-seek");
+        const seekCur = el("span", "sf-mw-time", "0:00");
+        const seekBar = el("input", "sf-mw-range");
+        seekBar.type = "range";
+        seekBar.min = "0";
+        seekBar.max = "1000";
+        seekBar.step = "1";
+        seekBar.value = "0";
+        seekBar.title = "Перемотка";
+        const seekTot = el("span", "sf-mw-time", "0:00");
+        seekRow.append(seekCur, seekBar, seekTot);
+        let seekDragging = false;
+        let seekHoldUntil = 0;
+        seekBar.addEventListener("pointerdown", () => {
+            seekDragging = true;
+            // если отпустили без изменения значения — «change» не придёт
+            window.addEventListener("pointerup", () => setTimeout(() => { seekDragging = false; }, 0), { once: true });
+        });
+        seekBar.addEventListener("input", () => {
+            seekDragging = true;
+            const dur = Number(Spicetify.Player.getDuration?.()) || 0;
+            seekCur.textContent = fmtTime((Number(seekBar.value) / 1000) * dur);
+            setFill(seekBar);
+        });
+        seekBar.addEventListener("change", () => {
+            const dur = Number(Spicetify.Player.getDuration?.()) || 0;
+            if (dur > 0) {
+                try { Spicetify.Player.seek(Math.round((Number(seekBar.value) / 1000) * dur)); } catch (_) {}
+            }
+            seekDragging = false;
+            seekHoldUntil = Date.now() + 700; // даём плееру применить перемотку, чтобы ползунок не дёрнулся назад
+        });
+        seekBar.addEventListener("keydown", (e) => e.stopPropagation());
+
+        const volRow = el("div", "sf-mw-vol");
+        const muteBtn = el("button", "sf-mw-mute");
+        muteBtn.type = "button";
+        muteBtn.title = "Выключить / включить звук";
+        const volBar = el("input", "sf-mw-range vol");
+        volBar.type = "range";
+        volBar.min = "0";
+        volBar.max = "100";
+        volBar.step = "1";
+        volBar.title = "Громкость";
+        const volVal = el("span", "sf-mw-time vol", "");
+        volRow.append(muteBtn, volBar, volVal);
+        let volDragging = false;
+        let lastNonZeroVol = 0.5;
+        const SVG_VOL_ON = `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M9.7 1.3a.7.7 0 0 0-.74.08L4.6 4.8H1.7a.7.7 0 0 0-.7.7v5a.7.7 0 0 0 .7.7h2.9l4.36 3.42A.7.7 0 0 0 10 14V2a.7.7 0 0 0-.3-.7z"/><path d="M12 4.5a5 5 0 0 1 0 7M11.2 6.3a2.5 2.5 0 0 1 0 3.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+        const SVG_VOL_OFF = `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M9.7 1.3a.7.7 0 0 0-.74.08L4.6 4.8H1.7a.7.7 0 0 0-.7.7v5a.7.7 0 0 0 .7.7h2.9l4.36 3.42A.7.7 0 0 0 10 14V2a.7.7 0 0 0-.3-.7z"/><path d="M11.5 6l3.5 4M15 6l-3.5 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+        const applyVolume = (v) => {
+            v = Math.max(0, Math.min(1, v));
+            try { Spicetify.Player.setVolume(v); } catch (_) {}
+            if (v > 0) lastNonZeroVol = v;
+            volBar.value = String(Math.round(v * 100));
+            volVal.textContent = `${Math.round(v * 100)}%`;
+            setFill(volBar);
+        };
+        volBar.addEventListener("pointerdown", () => {
+            volDragging = true;
+            window.addEventListener("pointerup", () => { volDragging = false; }, { once: true });
+        });
+        volBar.addEventListener("input", () => { volDragging = true; applyVolume(Number(volBar.value) / 100); });
+        volBar.addEventListener("change", () => { volDragging = false; });
+        volBar.addEventListener("keydown", (e) => e.stopPropagation());
+        volRow.addEventListener("wheel", (e) => {
+            e.preventDefault();
+            const cur = Number(Spicetify.Player.getVolume?.()) || 0;
+            applyVolume(cur + (e.deltaY < 0 ? 0.05 : -0.05));
+        }, { passive: false });
+        muteBtn.addEventListener("click", () => {
+            const cur = Number(Spicetify.Player.getVolume?.()) || 0;
+            if (typeof Spicetify.Player.toggleMute === "function") {
+                Spicetify.Player.toggleMute();
+            } else {
+                applyVolume(cur > 0 ? 0 : lastNonZeroVol);
+            }
+            setTimeout(updateTransport, 80);
+        });
+
+        const transport = el("div", "sf-mw-transport");
+        transport.append(seekRow);
+
+        function updateTransport() {
+            if (!document.getElementById(OVERLAY_ID) || transport.style.display === "none") return;
+            const dur = Number(Spicetify.Player.getDuration?.()) || 0;
+            const pos = Number(Spicetify.Player.getProgress?.()) || 0;
+            if (!seekDragging && Date.now() > seekHoldUntil) {
+                seekBar.value = String(dur > 0 ? Math.round((pos / dur) * 1000) : 0);
+                seekCur.textContent = fmtTime(pos);
+                setFill(seekBar);
+            }
+            seekTot.textContent = fmtTime(dur);
+            const muted = typeof Spicetify.Player.getMute === "function" ? Boolean(Spicetify.Player.getMute()) : false;
+            const vol = Number(Spicetify.Player.getVolume?.());
+            const shown = muted ? 0 : Number.isFinite(vol) ? vol : 0;
+            if (!volDragging) {
+                volBar.value = String(Math.round(shown * 100));
+                volVal.textContent = `${Math.round(shown * 100)}%`;
+                setFill(volBar);
+            }
+            if (shown > 0) lastNonZeroVol = shown;
+            const icon = shown > 0 ? "on" : "off";
+            if (muteBtn.dataset.icon !== icon) {
+                muteBtn.dataset.icon = icon;
+                muteBtn.innerHTML = icon === "on" ? SVG_VOL_ON : SVG_VOL_OFF;
+            }
+        }
+        clearInterval(transportTimer);
+        transportTimer = setInterval(updateTransport, 250);
+
+        nowBox.append(nowHead, transport, controls, volRow, actions);
         hero.append(orbCol, nowBox);
         shell.appendChild(hero);
 
@@ -2586,6 +2763,9 @@
 
             applyBar.classList.toggle("show", Boolean(waveState.dirty && !waveState.loading));
             expBtn.classList.toggle("on", Boolean(s.experimental));
+            transport.style.display = s.experimental ? "" : "none";
+            volRow.style.display = s.experimental ? "" : "none";
+            if (s.experimental) updateTransport();
             expLine.style.display = s.experimental ? "" : "none";
             if (s.experimental) expLine.textContent = expStatsText();
 
