@@ -1,0 +1,437 @@
+// NAME: SpotiFeatures Core
+// AUTHOR: Antigravity
+// DESCRIPTION: Общий модуль SpotiFeatures: поиск Spotify (Pathfinder GraphQL с живыми хэшами), аудио-данные треков (MetadataExtensionsAPI), аудио-анализ с кэшем и самопроверка совместимости после обновлений Spotify. Остальные расширения берут всё это отсюда (window.SFCore).
+
+(function SpotiFeaturesCore() {
+    if (!window.Spicetify) {
+        setTimeout(SpotiFeaturesCore, 200);
+        return;
+    }
+    if (window.SFCore) return;
+
+    // ------------------------------------------------------------------
+    // Утилиты
+    // ------------------------------------------------------------------
+    function shuffle(arr) {
+        const a = arr.slice();
+        for (let i = a.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = a[i];
+            a[i] = a[j];
+            a[j] = tmp;
+        }
+        return a;
+    }
+
+    // Среднее модулей (на длинных массивах — с шагом, до ~60 точек)
+    function mean(arr) {
+        if (!Array.isArray(arr) || arr.length === 0) return 0;
+        let sum = 0;
+        let count = 0;
+        const step = Math.max(1, Math.floor(arr.length / 60));
+        for (let i = 0; i < arr.length; i += step) {
+            const v = Number(arr[i]);
+            if (Number.isFinite(v)) {
+                sum += Math.abs(v);
+                count++;
+            }
+        }
+        return count > 0 ? sum / count : 0;
+    }
+
+    // Все короткие строки из вложенного объекта (теги/дескрипторы трека)
+    function collectStrings(obj, out = [], depth = 0) {
+        if (!obj || depth > 4) return out;
+        if (typeof obj === "string") {
+            const s = obj.trim().toLowerCase();
+            if (s.length >= 2 && s.length <= 45 && !s.startsWith("spotify:") && !s.startsWith("http")) out.push(s);
+            return out;
+        }
+        if (Array.isArray(obj)) {
+            for (let i = 0; i < Math.min(obj.length, 30); i++) collectStrings(obj[i], out, depth + 1);
+            return out;
+        }
+        if (typeof obj === "object") {
+            for (const val of Object.values(obj).slice(0, 30)) collectStrings(val, out, depth + 1);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Поиск: Pathfinder GraphQL. Хэши запросов берутся из текущей сборки Spotify
+    // (/xpui-routes-search.js), а если не нашлись — из резервного списка для 1.3.14.
+    // ------------------------------------------------------------------
+    const GQL_OPS = ["searchDesktop", "searchTracks", "searchArtists", "searchAlbums", "searchPlaylists"];
+    const FALLBACK_HASHES = {
+        searchDesktop: "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc",
+        searchTracks: "220d098228a4eaf216b39e8c147865244959c4cc6fd82d394d88afda0b710929",
+        searchArtists: "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d",
+        searchAlbums: "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9",
+        searchPlaylists: "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58",
+    };
+    const liveFound = new Set(); // какие хэши нашлись в живой сборке
+    let hashesPromise = null;
+
+    function hashes() {
+        if (hashesPromise) return hashesPromise;
+        hashesPromise = (async () => {
+            const h = { ...FALLBACK_HASHES };
+            try {
+                const resp = await fetch("/xpui-routes-search.js");
+                if (resp.ok) {
+                    const code = await resp.text();
+                    const re = new RegExp(`"(${GQL_OPS.join("|")})","query","([a-f0-9]{64})"`, "g");
+                    let m;
+                    while ((m = re.exec(code)) !== null) {
+                        h[m[1]] = m[2];
+                        liveFound.add(m[1]);
+                    }
+                }
+            } catch (_) {}
+            return h;
+        })();
+        return hashesPromise;
+    }
+
+    // Определение запроса: родное из Spicetify, иначе собираем по хэшу
+    function defFrom(opName, h) {
+        if (Spicetify.GraphQL?.Definitions?.[opName]) return Spicetify.GraphQL.Definitions[opName];
+        return { name: opName, operation: "query", sha256Hash: h[opName] || FALLBACK_HASHES[opName], value: null };
+    }
+    async function def(opName) {
+        return defFrom(opName, await hashes());
+    }
+
+    const SEARCH_DEFAULTS = {
+        offset: 0,
+        limit: 10,
+        numberOfTopResults: 5,
+        includeAudiobooks: false,
+        includePreReleases: false,
+        includeAlbumPreReleases: false,
+        includeAuthors: false,
+        includeEpisodeContentRatingsV2: false,
+    };
+
+    // Сырой ответ поиска: search("searchTracks", "phonk", { limit: 5 })
+    async function search(opName, term, vars = {}) {
+        if (!Spicetify.GraphQL?.Request) throw new Error("GraphQL недоступен");
+        return Spicetify.GraphQL.Request(await def(opName), { ...SEARCH_DEFAULTS, ...vars, searchTerm: term });
+    }
+
+    // Сущность из элемента выдачи (разные обёртки в разных версиях)
+    function entity(entry) {
+        return entry?.item?.data || entry?.data || entry || null;
+    }
+
+    // Плейлисты по запросу: массив данных плейлистов (uri, name, ownerV2, images…)
+    async function searchPlaylists(term, limit = 10, offset = 0) {
+        const resp = await search("searchPlaylists", term, { limit, offset });
+        return (resp?.data?.searchV2?.playlists?.items || [])
+            .map(entity)
+            .filter((d) => typeof d?.uri === "string" && d.uri.includes(":playlist:"));
+    }
+
+    // ------------------------------------------------------------------
+    // Аудио-данные треков: MetadataExtensionsAPI.
+    // Рабочий формат: fetch([uri, ...ext], [uri, ...ext], …) → { uri: { ext: data } }
+    // ------------------------------------------------------------------
+    const EXT = {
+        TRACK_DESCRIPTOR: 6,
+        TRACK_EXTRA_DESCRIPTORS: 94,
+        TRACK_EXTRA_AUDIO_ATTRIBUTES: 95,
+        VOCAL_ACTIVITY: 218,
+        AUDIO_ATTRIBUTES_V2: 222,
+        THREEBAND_WAVEFORMS: 237,
+    };
+
+    function metaApi() {
+        const api = Spicetify.Platform?.MetadataExtensionsAPI || Spicetify.Platform?.PlaylistAPI?._metadataExtensionsAPI;
+        return api && typeof api.fetch === "function" ? api : null;
+    }
+
+    async function fetchExtensions(uris, exts, onProgress) {
+        const api = metaApi();
+        const out = {};
+        if (!api || !uris.length) return out;
+        const unique = Array.from(new Set(uris));
+        for (let i = 0; i < unique.length; i += 75) {
+            const slice = unique.slice(i, i + 75);
+            if (onProgress) onProgress(Math.min(i + slice.length, unique.length), unique.length);
+            let resp = null;
+            try {
+                resp = await api.fetch(...slice.map((u) => [u, ...exts]));
+            } catch (_) {
+                // часть расширений может быть недоступна — повторяем с гарантированными
+                try {
+                    resp = await api.fetch(...slice.map((u) => [u, EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS]));
+                } catch (_) {}
+            }
+            if (!resp || typeof resp !== "object") continue;
+            for (const uri of slice) if (resp[uri]) out[uri] = resp[uri];
+        }
+        return out;
+    }
+
+    // Громкость/спектр по трёхполосной волновой форме. energy — в своей шкале (не 0..1 Spotify)
+    function waveformMetrics(wf) {
+        if (!wf || (!wf.lows?.length && !wf.mids?.length && !wf.highs?.length)) return null;
+        const low = mean(wf.lows);
+        const mid = mean(wf.mids);
+        const high = mean(wf.highs);
+        const total = low + mid + high;
+        if (total <= 0) return null;
+        const scale = total > 3 ? 255 * 3 : 3; // значения бывают 0..1 или 0..255
+        return { energy: Math.min(1, total / scale), bassRatio: low / total, highRatio: high / total };
+    }
+
+    // ------------------------------------------------------------------
+    // Аудио-анализ (доли, такты, сегменты, темп, громкость) — общий кэш для всех расширений
+    // ------------------------------------------------------------------
+    const analysisCache = new Map();
+    function analysis(uri) {
+        if (!uri || !uri.startsWith("spotify:track:")) return Promise.resolve(null);
+        if (analysisCache.has(uri)) return analysisCache.get(uri);
+        const id = uri.split(":").pop();
+        // синхронная ошибка API не должна вылетать наружу — всё через промис
+        const pr = new Promise((resolve) =>
+            resolve(
+                typeof Spicetify.getAudioData === "function"
+                    ? Spicetify.getAudioData(uri)
+                    : Spicetify.CosmosAsync?.get?.(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`)
+            )
+        )
+            .then((a) => (a && typeof a === "object" && (a.track || a.beats || a.segments) ? a : null))
+            .catch(() => null);
+        analysisCache.set(uri, pr);
+        pr.then((a) => { if (!a) setTimeout(() => analysisCache.delete(uri), 60000); }); // неудачу пробуем позже
+        // полный анализ трека весит сотни КБ — держим немного, расширения кэшируют свои выжимки сами
+        if (analysisCache.size > 40) analysisCache.delete(analysisCache.keys().next().value);
+        return pr;
+    }
+
+    // ------------------------------------------------------------------
+    // Самопроверка совместимости. После обновления Spotify внутренние API, хэши поиска
+    // и вёрстка могут поменяться — вместо тихой поломки показываем, что именно отвалилось.
+    // ------------------------------------------------------------------
+    const HEALTH_KEY = "sf:healthLast_v1";
+    const results = new Map(); // id -> { id, label, status: ok|warn|fail|skip, detail, features }
+    const listeners = new Set();
+    let running = null;
+
+    function spotifyVersion() {
+        const p = Spicetify.Platform || {};
+        return String(
+            p.version || p.PlatformData?.client_version_triple || p.PlatformData?.event_sender_context_information?.client_version_string || "?"
+        );
+    }
+
+    function setResult(id, label, status, detail, features) {
+        results.set(id, { id, label, status, detail: detail || "", features: features || "" });
+        listeners.forEach((fn) => { try { fn(list()); } catch (_) {} });
+    }
+    function list() {
+        return Array.from(results.values());
+    }
+
+    const has = (obj, ...names) => names.every((n) => obj && typeof obj[n] === "function");
+
+    const CHECKS = [
+        {
+            id: "search",
+            label: "Поиск Spotify",
+            features: "выпадающий поиск, карта жанров, Моя волна, Focus DJ",
+            run: async () => {
+                if (!Spicetify.GraphQL?.Request) return ["fail", "нет Spicetify.GraphQL"];
+                await hashes();
+                const missing = GQL_OPS.filter((op) => !liveFound.has(op) && !Spicetify.GraphQL?.Definitions?.[op]);
+                let items = [];
+                try {
+                    items = await searchPlaylists("lofi", 2);
+                } catch (e) {
+                    return ["fail", "запрос поиска не прошёл" + (missing.length ? ` (не найдены ключи: ${missing.join(", ")})` : "")];
+                }
+                if (!items.length) return ["fail", "поиск вернул пустой ответ"];
+                if (missing.length) return ["warn", `работает на запасных ключах: ${missing.join(", ")}`];
+                return ["ok", ""];
+            },
+        },
+        {
+            id: "meta",
+            label: "Аудио-данные треков",
+            features: "Моя волна, Smart Splitter",
+            run: async () => {
+                if (!metaApi()) return ["fail", "нет MetadataExtensionsAPI"];
+                const uri = Spicetify.Player?.data?.item?.uri || "";
+                if (!uri.startsWith("spotify:track:")) return ["skip", "включи любой трек, чтобы проверить"];
+                const resp = await fetchExtensions([uri], [EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS]);
+                const d = resp[uri];
+                if (!d) return ["fail", "Spotify не вернул данные о треке"];
+                if (!d[EXT.AUDIO_ATTRIBUTES_V2] && !d[EXT.THREEBAND_WAVEFORMS]) return ["warn", "данные пришли в незнакомом виде"];
+                return ["ok", ""];
+            },
+        },
+        {
+            id: "analysis",
+            label: "Аудио-анализ",
+            features: "визуалайзер в такт, проверка треков в Моей волне",
+            run: async () => {
+                const uri = Spicetify.Player?.data?.item?.uri || "";
+                if (!uri.startsWith("spotify:track:")) return ["skip", "включи любой трек, чтобы проверить"];
+                const a = await analysis(uri);
+                if (!a) return ["fail", "анализ трека недоступен"];
+                if (!(Number(a.track?.tempo) > 0) || !Array.isArray(a.beats)) return ["warn", "анализ без темпа или долей"];
+                return ["ok", ""];
+            },
+        },
+        {
+            id: "player",
+            label: "Управление плеером",
+            features: "Моя волна, Focus DJ, Quick Add, горячие клавиши трея",
+            run: async () => {
+                const P = Spicetify.Player;
+                const api = Spicetify.Platform?.PlayerAPI;
+                const miss = [];
+                if (!has(P, "next", "back", "togglePlay", "seek", "getProgress", "setVolume", "getVolume")) miss.push("Spicetify.Player");
+                if (!has(api, "play")) miss.push("PlayerAPI.play");
+                if (!has(api, "addToQueue")) miss.push("PlayerAPI.addToQueue");
+                return miss.length ? ["fail", "нет: " + miss.join(", ")] : ["ok", ""];
+            },
+        },
+        {
+            id: "library",
+            label: "Плейлисты и библиотека",
+            features: "Quick Add, Deduplicator, Splitter, Моя волна",
+            run: async () => {
+                const pl = Spicetify.Platform?.PlaylistAPI;
+                const miss = [];
+                if (!has(pl, "getContents", "add", "remove")) miss.push("PlaylistAPI");
+                if (!has(Spicetify.Platform?.LibraryAPI, "getTracks")) miss.push("LibraryAPI.getTracks");
+                if (!Spicetify.Platform?.RootlistAPI) miss.push("RootlistAPI");
+                return miss.length ? ["fail", "нет: " + miss.join(", ")] : ["ok", ""];
+            },
+        },
+        {
+            id: "window",
+            label: "Кнопки окна",
+            features: "прозрачные кнопки окна в Theme Studio",
+            run: async () => {
+                const native = Spicetify.Platform?.NativeAPI;
+                const ws = Spicetify.Platform?.FocusMainWindowAPI?._windowStateClient;
+                if (!has(native, "setWindowButtonsVisibility")) return ["warn", "нет NativeAPI.setWindowButtonsVisibility"];
+                if (!has(ws, "setWindowState", "closeWindow")) return ["warn", "нет управления окном (свернуть/развернуть/закрыть)"];
+                return ["ok", ""];
+            },
+        },
+        {
+            id: "layout",
+            label: "Вёрстка Spotify",
+            features: "Theme Studio (прозрачные панели, обои), выпадающий поиск",
+            run: async () => {
+                const parts = [
+                    [".Root__main-view", "основная область"],
+                    [".Root__nav-bar, [data-testid='left-sidebar-container']", "левая панель"],
+                    [".Root__now-playing-bar", "нижний плеер"],
+                    [".Root__top-container", "корневой контейнер"],
+                    ["input[data-top-bar-search='true'], #global-nav-bar [role='combobox']", "строка поиска"],
+                ];
+                const miss = parts.filter(([sel]) => !document.querySelector(sel)).map(([, name]) => name);
+                if (miss.length >= 3) return ["fail", "не найдено: " + miss.join(", ")];
+                if (miss.length) return ["warn", "не найдено: " + miss.join(", ")];
+                return ["ok", ""];
+            },
+        },
+        {
+            id: "ui",
+            label: "Кнопки и меню Spotify",
+            features: "кнопки в верхней панели, меню профиля, контекстные меню",
+            run: async () => {
+                const miss = [];
+                if (!Spicetify.Topbar?.Button) miss.push("Topbar");
+                if (!Spicetify.Menu?.Item) miss.push("Menu");
+                if (!Spicetify.ContextMenu?.Item) miss.push("ContextMenu");
+                if (!Spicetify.PopupModal?.display) miss.push("PopupModal");
+                if (!Spicetify.Playbar?.Button) miss.push("Playbar");
+                return miss.length ? ["fail", "нет: " + miss.join(", ")] : ["ok", ""];
+            },
+        },
+    ];
+
+    async function runChecks() {
+        if (running) return running;
+        running = (async () => {
+            for (const c of CHECKS) {
+                let res;
+                try {
+                    res = await Promise.race([c.run(), new Promise((r) => setTimeout(() => r(["warn", "проверка не ответила за 8 с"]), 8000))]);
+                } catch (e) {
+                    res = ["fail", String(e?.message || e)];
+                }
+                setResult(c.id, c.label, res[0], res[1], c.features);
+            }
+            return list();
+        })();
+        try {
+            return await running;
+        } finally {
+            running = null;
+        }
+    }
+
+    // Расширения сообщают о проблемах, которые видны только во время работы (например, вёрстка текста песни)
+    function report(id, label, status, detail, features) {
+        const prev = results.get(id);
+        if (prev && prev.status === status && prev.detail === (detail || "")) return;
+        setResult(id, label, status, detail, features);
+        if (status === "fail" || status === "warn") notifyIfNeeded();
+    }
+
+    // Уведомляем один раз на набор проблем и версию Spotify, без спама при каждом запуске
+    function notifyIfNeeded() {
+        const bad = list().filter((r) => r.status === "fail" || r.status === "warn");
+        const version = spotifyVersion();
+        let last = null;
+        try { last = JSON.parse(Spicetify.LocalStorage.get(HEALTH_KEY) || "null"); } catch (_) {}
+        const sig = bad.map((r) => r.id + ":" + r.status).sort().join(",");
+        const state = { version, sig, at: Date.now(), results: list() };
+        try { Spicetify.LocalStorage.set(HEALTH_KEY, JSON.stringify(state)); } catch (_) {}
+        if (!bad.length) return;
+        if (last && last.version === version && last.sig === sig) return;
+        const fails = bad.filter((r) => r.status === "fail");
+        const names = (fails.length ? fails : bad).map((r) => r.label).join(", ");
+        const updated = last && last.version && last.version !== version ? `после обновления Spotify до ${version} ` : "";
+        Spicetify.showNotification?.(
+            fails.length
+                ? `SpotiFeatures: ${updated}не работает — ${names}. Подробности в «Центре управления»`
+                : `SpotiFeatures: ${updated}есть предупреждения — ${names}. Подробности в «Центре управления»`,
+            Boolean(fails.length),
+            9000
+        );
+    }
+
+    // Первая проверка — когда Spotify прогрузился
+    (function scheduleFirstRun(attempt) {
+        if (!Spicetify.Platform || !Spicetify.Player || !Spicetify.LocalStorage) {
+            if (attempt < 60) setTimeout(() => scheduleFirstRun(attempt + 1), 500);
+            return;
+        }
+        setTimeout(() => runChecks().then(notifyIfNeeded).catch(() => {}), 8000);
+    })(0);
+
+    window.SFCore = {
+        version: 1,
+        utils: { shuffle, mean, collectStrings },
+        gql: { hashes, def, defFrom, search, searchPlaylists, entity, FALLBACK_HASHES },
+        meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics },
+        audio: { analysis },
+        health: {
+            run: runChecks,
+            list,
+            report,
+            spotifyVersion,
+            onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+            last: () => { try { return JSON.parse(Spicetify.LocalStorage.get(HEALTH_KEY) || "null"); } catch (_) { return null; } },
+        },
+    };
+    window.dispatchEvent(new Event("sfcore-ready"));
+})();

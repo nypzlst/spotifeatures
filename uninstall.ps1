@@ -16,6 +16,7 @@ if (-not $spicetifyExe) {
 }
 
 $allExtensionFiles = @(
+    "sfCore.js",
     "quickAddPlaylist.js",
     "searchDropdown.js",
     "lyricsVisual.js",

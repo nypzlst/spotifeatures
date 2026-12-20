@@ -14,7 +14,11 @@
         return;
     }
 
-    const BACKUP_SCHEMA = "spotifeatures-backup-v1";
+    const BACKUP_SCHEMA = "spotifeatures-backup-v2";
+    const ACCEPTED_SCHEMAS = ["spotifeatures-backup-v1", BACKUP_SCHEMA];
+    // Галерея обоев Theme Studio живёт в IndexedDB — её сохраняем отдельно (картинки в base64)
+    const WALLPAPER_DB = "spotifeatures_theme_studio_db";
+    const WALLPAPER_STORE = "wallpapers";
     const ALLOWED_KEYS = [
         "sf:themeStudioSettings_v1",
         "sf:focusDjSettings_v1",
@@ -27,6 +31,9 @@
         "ge:currentGenre_v1",
         "ge:rowEnabled_v2",
         "sf:myWaveSettings_v1",
+        "sf:myWaveTaste_v1",
+        "sf:myWavePresets_v1",
+        "spotifeatures:searchDropdownHistory",
     ];
 
     function injectStyles() {
@@ -111,6 +118,44 @@
             .sf-sc-btn.primary:hover {
                 filter: brightness(1.08);
             }
+            .sf-sc-health-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                font-size: 12px;
+                color: rgba(255, 255, 255, 0.62);
+            }
+            .sf-sc-health-row {
+                display: flex;
+                align-items: flex-start;
+                gap: 10px;
+            }
+            .sf-sc-dot {
+                flex: 0 0 auto;
+                width: 9px;
+                height: 9px;
+                margin-top: 5px;
+                border-radius: 50%;
+                background: rgba(255, 255, 255, 0.3);
+            }
+            .sf-sc-dot.ok { background: #1ed760; }
+            .sf-sc-dot.warn { background: #f5c242; }
+            .sf-sc-dot.fail { background: #f15e6c; }
+            .sf-sc-health-row .sf-sc-label span.detail {
+                color: rgba(255, 255, 255, 0.82);
+            }
+            .sf-sc-check {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                font-size: 12px;
+                color: rgba(255, 255, 255, 0.72);
+                cursor: pointer;
+            }
+            .sf-sc-check input {
+                accent-color: #1ed760;
+            }
             .sf-sc-status {
                 font-size: 12px;
                 color: #1ed760;
@@ -127,11 +172,100 @@
         return node;
     }
 
-    function exportBackup() {
+    // --- IndexedDB обоев Theme Studio ---
+    function openWallpaperDb() {
+        return new Promise((resolve, reject) => {
+            const req = indexedDB.open(WALLPAPER_DB, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(WALLPAPER_STORE)) {
+                    db.createObjectStore(WALLPAPER_STORE, { keyPath: "id" });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result || ""));
+            fr.onerror = () => reject(fr.error);
+            fr.readAsDataURL(blob);
+        });
+    }
+
+    function dataUrlToBlob(dataUrl) {
+        const m = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(String(dataUrl || ""));
+        if (!m) return null;
+        const type = m[1] || "application/octet-stream";
+        if (!m[2]) return new Blob([decodeURIComponent(m[3])], { type });
+        const bin = atob(m[3]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type });
+    }
+
+    async function readWallpapers() {
+        let db;
+        try {
+            db = await openWallpaperDb();
+        } catch (_) {
+            return [];
+        }
+        const items = await new Promise((resolve) => {
+            const req = db.transaction(WALLPAPER_STORE, "readonly").objectStore(WALLPAPER_STORE).getAll();
+            req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+            req.onerror = () => resolve([]);
+        });
+        db.close();
+        const out = [];
+        for (const it of items) {
+            if (!it || typeof it.id !== "string") continue;
+            const copy = {};
+            for (const [k, v] of Object.entries(it)) {
+                if (v instanceof Blob) copy[k] = { __sfBlob: await blobToDataUrl(v) };
+                else copy[k] = v;
+            }
+            out.push(copy);
+        }
+        return out;
+    }
+
+    async function writeWallpapers(list) {
+        if (!Array.isArray(list) || !list.length) return 0;
+        const db = await openWallpaperDb();
+        let count = 0;
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(WALLPAPER_STORE, "readwrite");
+            const store = tx.objectStore(WALLPAPER_STORE);
+            for (const it of list) {
+                if (!it || typeof it.id !== "string" || !/^[\w-]{1,80}$/.test(it.id)) continue;
+                const entry = {};
+                for (const [k, v] of Object.entries(it)) {
+                    if (v && typeof v === "object" && typeof v.__sfBlob === "string") {
+                        const blob = dataUrlToBlob(v.__sfBlob);
+                        if (blob) entry[k] = blob;
+                    } else {
+                        entry[k] = v;
+                    }
+                }
+                store.put(entry); // тот же id перезаписывается, чужие обои не трогаем
+                count++;
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+        return count;
+    }
+
+    async function exportBackup(includeWallpapers = true) {
         const data = {};
         for (const key of ALLOWED_KEYS) {
             const val = Spicetify.LocalStorage.get(key);
-            if (val !== null && val !== undefined) {
+            if (val !== null && val !== undefined && val !== "") {
                 data[key] = val;
             }
         }
@@ -141,6 +275,13 @@
             exportedAt: new Date().toISOString(),
             data,
         };
+        if (includeWallpapers) {
+            try {
+                payload.wallpapers = await readWallpapers();
+            } catch (_) {
+                payload.wallpapers = [];
+            }
+        }
 
         const blob = new Blob([JSON.stringify(payload, null, 2)], {
             type: "application/json",
@@ -155,6 +296,42 @@
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         Spicetify.showNotification?.("Бэкап настроек SpotiFeatures сохранён");
+        return {
+            keys: Object.keys(data).length,
+            wallpapers: payload.wallpapers ? payload.wallpapers.length : 0,
+            sizeMb: blob.size / 1048576,
+        };
+    }
+
+    async function applyBackup(parsed) {
+        if (
+            !parsed ||
+            !ACCEPTED_SCHEMAS.includes(parsed.schema) ||
+            !parsed.data ||
+            typeof parsed.data !== "object"
+        ) {
+            throw new Error("format");
+        }
+        let restoredCount = 0;
+        for (const key of ALLOWED_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(parsed.data, key)) {
+                const val = parsed.data[key];
+                if (typeof val === "string") {
+                    Spicetify.LocalStorage.set(key, val);
+                    try {
+                        window.localStorage.setItem(key, val);
+                    } catch (_) {}
+                    restoredCount++;
+                }
+            }
+        }
+        let wallpapers = 0;
+        if (Array.isArray(parsed.wallpapers)) {
+            try {
+                wallpapers = await writeWallpapers(parsed.wallpapers);
+            } catch (_) {}
+        }
+        return { keys: restoredCount, wallpapers };
     }
 
     function importBackup(onDone) {
@@ -165,41 +342,81 @@
             const file = input.files?.[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = () => {
+            reader.onload = async () => {
+                let parsed;
                 try {
-                    const parsed = JSON.parse(String(reader.result || ""));
-                    if (
-                        !parsed ||
-                        parsed.schema !== BACKUP_SCHEMA ||
-                        !parsed.data ||
-                        typeof parsed.data !== "object"
-                    ) {
-                        Spicetify.showNotification?.("Неверный формат файла бэкапа", true);
-                        return;
-                    }
-
-                    let restoredCount = 0;
-                    for (const key of ALLOWED_KEYS) {
-                        if (Object.prototype.hasOwnProperty.call(parsed.data, key)) {
-                            const val = parsed.data[key];
-                            if (typeof val === "string") {
-                                Spicetify.LocalStorage.set(key, val);
-                                try {
-                                    window.localStorage.setItem(key, val);
-                                } catch (_) {}
-                                restoredCount++;
-                            }
-                        }
-                    }
-
-                    if (onDone) onDone(restoredCount);
+                    parsed = JSON.parse(String(reader.result || ""));
                 } catch (_) {
                     Spicetify.showNotification?.("Не удалось прочитать JSON-файл", true);
+                    return;
+                }
+                try {
+                    const res = await applyBackup(parsed);
+                    if (onDone) onDone(res);
+                } catch (_) {
+                    Spicetify.showNotification?.("Неверный формат файла бэкапа", true);
                 }
             };
             reader.readAsText(file);
         });
         input.click();
+    }
+
+    // --- Самопроверка совместимости (sfCore.js) ---
+    const HEALTH_TEXT = { ok: "работает", warn: "предупреждение", fail: "не работает", skip: "не проверено" };
+
+    function buildHealthCard() {
+        const card = el("div", "sf-sc-card");
+        card.appendChild(el("div", "sf-sc-card-title", "Совместимость со Spotify"));
+        const core = window.SFCore;
+        if (!core) {
+            card.appendChild(el("div", "sf-sc-label", "Общий модуль sfCore.js не загружен — переустанови SpotiFeatures (install.bat)."));
+            return card;
+        }
+        const head = el("div", "sf-sc-health-head");
+        const info = el("span", null, "");
+        const recheck = el("button", "sf-sc-btn", "Проверить снова");
+        recheck.type = "button";
+        head.append(info, recheck);
+        const listEl = el("div", "sf-sc-card");
+        listEl.style.cssText = "background:none;border:none;padding:0;gap:8px";
+        card.append(head, listEl);
+
+        const render = (items) => {
+            listEl.textContent = "";
+            const bad = items.filter((r) => r.status === "fail" || r.status === "warn").length;
+            info.textContent = `Spotify ${core.health.spotifyVersion()} · ` + (items.length ? (bad ? `проблем: ${bad}` : "всё работает") : "проверяю…");
+            for (const r of items) {
+                const row = el("div", "sf-sc-health-row");
+                row.appendChild(el("span", "sf-sc-dot " + r.status));
+                const lab = el("div", "sf-sc-label");
+                lab.appendChild(el("b", null, `${r.label} — ${HEALTH_TEXT[r.status] || r.status}`));
+                if (r.detail) lab.appendChild(el("span", "detail", r.detail));
+                if (r.features && r.status !== "ok") lab.appendChild(el("span", null, "Затрагивает: " + r.features));
+                row.appendChild(lab);
+                listEl.appendChild(row);
+            }
+        };
+        render(core.health.list());
+        const off = core.health.onChange((items) => {
+            if (!card.isConnected) {
+                off();
+                return;
+            }
+            render(items);
+        });
+        recheck.addEventListener("click", async () => {
+            recheck.disabled = true;
+            recheck.textContent = "Проверяю…";
+            try {
+                await core.health.run();
+            } finally {
+                recheck.disabled = false;
+                recheck.textContent = "Проверить снова";
+            }
+        });
+        if (!core.health.list().length) core.health.run();
+        return card;
     }
 
     function openSettingsModal() {
@@ -353,24 +570,43 @@
 
         const exportBtn = el("button", "sf-sc-btn primary", "⬇ Экспорт JSON");
         exportBtn.type = "button";
-        exportBtn.addEventListener("click", () => {
-            exportBackup();
-            statusEl.textContent = "Файл бэкапа скачан";
+        const wpCheck = el("label", "sf-sc-check");
+        const wpInput = document.createElement("input");
+        wpInput.type = "checkbox";
+        wpInput.checked = true;
+        wpCheck.append(wpInput, document.createTextNode("Включить в бэкап галерею обоев (файл будет больше)"));
+        exportBtn.addEventListener("click", async () => {
+            exportBtn.disabled = true;
+            statusEl.textContent = "Собираю бэкап…";
+            try {
+                const r = await exportBackup(wpInput.checked);
+                statusEl.textContent =
+                    `Файл бэкапа скачан: настроек ${r.keys}` +
+                    (wpInput.checked ? `, обоев ${r.wallpapers}` : "") +
+                    ` · ${r.sizeMb < 0.1 ? "<0.1" : r.sizeMb.toFixed(1)} МБ`;
+            } catch (_) {
+                statusEl.textContent = "Не удалось собрать бэкап";
+            } finally {
+                exportBtn.disabled = false;
+            }
         });
 
         const importBtn = el("button", "sf-sc-btn", "⬆ Импорт JSON");
         importBtn.type = "button";
         importBtn.addEventListener("click", () => {
-            importBackup((count) => {
-                statusEl.textContent = `Восстановлено параметров: ${count}. Перезагрузка…`;
-                Spicetify.showNotification?.(`Импортировано настроек: ${count}`);
+            importBackup(({ keys, wallpapers }) => {
+                const what = `настроек ${keys}` + (wallpapers ? `, обоев ${wallpapers}` : "");
+                statusEl.textContent = `Восстановлено: ${what}. Перезагрузка…`;
+                Spicetify.showNotification?.(`Импортировано: ${what}`);
                 setTimeout(() => location.reload(), 900);
             });
         });
 
         quickBtns.append(waveBtn, mapBtn, recentsBtn, exportBtn, importBtn);
         cardTools.appendChild(quickBtns);
+        cardTools.appendChild(wpCheck);
         wrap.appendChild(cardTools);
+        wrap.appendChild(buildHealthCard());
         wrap.appendChild(statusEl);
 
         Spicetify.PopupModal.display({
@@ -384,5 +620,5 @@
         new Spicetify.Menu.Item("⚙️ Центр управления SpotiFeatures", false, openSettingsModal).register();
     } catch (_) {}
 
-    window.__sfSettingsCenter = { open: openSettingsModal, exportBackup };
+    window.__sfSettingsCenter = { open: openSettingsModal, exportBackup, applyBackup };
 })();

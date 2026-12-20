@@ -10,6 +10,7 @@ Write-Host ""
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $allExtensionFiles = @(
+    "sfCore.js",
     "quickAddPlaylist.js",
     "searchDropdown.js",
     "lyricsVisual.js",

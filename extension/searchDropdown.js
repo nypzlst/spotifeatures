@@ -10,7 +10,8 @@
         !Spicetify.GraphQL ||
         !Spicetify.GraphQL.Request ||
         !Spicetify.Player ||
-        !Spicetify.LocalStorage
+        !Spicetify.LocalStorage ||
+        !window.SFCore
     ) {
         setTimeout(SearchDropdownExtension, 300);
         return;
@@ -379,48 +380,9 @@
         return sorted[0]?.url || "";
     }
 
-    // Хэши Pathfinder GraphQL (автоматически подтягиваются из текущего бандла xpui-routes-search.js + резервные для 1.3.14+)
-    const FALLBACK_HASHES = {
-        searchDesktop: "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc",
-        searchTracks: "220d098228a4eaf216b39e8c147865244959c4cc6fd82d394d88afda0b710929",
-        searchArtists: "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d",
-        searchAlbums: "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9",
-        searchPlaylists: "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58",
-    };
-
-    let extractedHashesPromise = null;
-
-    function getLiveGraphqlHashes() {
-        if (extractedHashesPromise) return extractedHashesPromise;
-        extractedHashesPromise = (async () => {
-            const hashes = { ...FALLBACK_HASHES };
-            try {
-                const resp = await fetch("/xpui-routes-search.js");
-                if (resp.ok) {
-                    const code = await resp.text();
-                    const re = /"(searchDesktop|searchTracks|searchArtists|searchAlbums|searchPlaylists)","query","([a-f0-9]{64})"/g;
-                    let m;
-                    while ((m = re.exec(code)) !== null) {
-                        hashes[m[1]] = m[2];
-                    }
-                }
-            } catch (_) {}
-            return hashes;
-        })();
-        return extractedHashesPromise;
-    }
-
-    function buildQueryDef(opName, hashes) {
-        if (Spicetify.GraphQL?.Definitions?.[opName]) {
-            return Spicetify.GraphQL.Definitions[opName];
-        }
-        return {
-            name: opName,
-            operation: "query",
-            sha256Hash: hashes[opName] || FALLBACK_HASHES[opName],
-            value: null,
-        };
-    }
+    // Хэши Pathfinder GraphQL — общий модуль SpotiFeatures (sfCore.js): живые из текущей сборки + запасные
+    const getLiveGraphqlHashes = () => window.SFCore.gql.hashes();
+    const buildQueryDef = (opName, hashes) => window.SFCore.gql.defFrom(opName, hashes);
 
     function parseGraphqlEntity(wrapper) {
         if (!wrapper) return null;

@@ -10,7 +10,8 @@
         !Spicetify.GraphQL ||
         !Spicetify.GraphQL.Request ||
         !Spicetify.LocalStorage ||
-        !Spicetify.Player
+        !Spicetify.Player ||
+        !window.SFCore
     ) {
         setTimeout(GenreExplorerExtension, 300);
         return;
@@ -21,8 +22,6 @@
     const ROW_ID = "ge-genre-row";
     const MAP_ID = "ge-genre-map";
     const ICON_MAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1.4a5.6 5.6 0 1 1 0 11.2A5.6 5.6 0 0 1 8 2.4zm3.2 2.4-4.3 1.9-1.9 4.3 4.3-1.9 1.9-4.3zM8 7.2a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6z"/></svg>`;
-    const FALLBACK_SEARCH_PLAYLISTS_HASH =
-        "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58";
 
     // ------------------------------------------------------------------
     // Данные: семейства → поджанры (облака) → жанры. cx/cy — центр семейства (0..1).
@@ -254,32 +253,9 @@
     }
 
     // ------------------------------------------------------------------
-    // Поиск плейлистов (тот же механизм, что в focusDj.js)
+    // Поиск плейлистов — общий модуль SpotiFeatures (sfCore.js)
     // ------------------------------------------------------------------
-    let liveSearchPlaylistsHash = null;
     const searchCache = new Map();
-
-    async function getSearchPlaylistsDef() {
-        if (Spicetify.GraphQL?.Definitions?.searchPlaylists) {
-            return Spicetify.GraphQL.Definitions.searchPlaylists;
-        }
-        if (!liveSearchPlaylistsHash) {
-            try {
-                const resp = await fetch("/xpui-routes-search.js");
-                if (resp.ok) {
-                    const txt = await resp.text();
-                    const m = txt.match(/"searchPlaylists","query","([a-f0-9]{64})"/);
-                    if (m?.[1]) liveSearchPlaylistsHash = m[1];
-                }
-            } catch (_) {}
-        }
-        return {
-            name: "searchPlaylists",
-            operation: "query",
-            sha256Hash: liveSearchPlaylistsHash || FALLBACK_SEARCH_PLAYLISTS_HASH,
-            value: null,
-        };
-    }
 
     function pickImage(d) {
         const sources =
@@ -294,23 +270,9 @@
     async function searchGenrePlaylists(term, limit = 10, offset = 0) {
         const key = term + "|" + limit + "|" + offset;
         if (searchCache.has(key)) return searchCache.get(key);
-        const def = await getSearchPlaylistsDef();
-        const resp = await Spicetify.GraphQL.Request(def, {
-            searchTerm: term,
-            offset,
-            limit,
-            numberOfTopResults: 5,
-            includeAudiobooks: false,
-            includePreReleases: false,
-            includeAlbumPreReleases: false,
-            includeAuthors: false,
-            includeEpisodeContentRatingsV2: false,
-        });
-        const items = resp?.data?.searchV2?.playlists?.items || [];
+        const items = await window.SFCore.gql.searchPlaylists(term, limit, offset);
         const out = [];
-        for (const entry of items) {
-            const d = entry?.data || entry?.item?.data || entry;
-            if (!d?.uri || !d.uri.includes(":playlist:")) continue;
+        for (const d of items) {
             out.push({
                 uri: d.uri,
                 name: String(d.name || "Без названия"),
