@@ -430,8 +430,11 @@
                 --background-press: rgba(255, 255, 255, 0.06) !important;
                 --background-elevated-base: rgba(22, 24, 32, min(0.9, calc(var(--sf-panel-alpha, 0.48) + 0.18))) !important;
                 --background-elevated-highlight: rgba(34, 37, 48, min(0.94, calc(var(--sf-panel-alpha, 0.48) + 0.24))) !important;
-                --background-tinted-base: rgba(var(--sf-accent-rgb, 255, 92, 168), 0.16) !important;
-                --background-tinted-highlight: rgba(var(--sf-accent-rgb, 255, 92, 168), 0.25) !important;
+                /* «Тонированные» плашки (ярлыки на главной, чипы фильтров) — нейтральное стекло, а не цвет акцента:
+                   акцент поверх обоев другого цвета давал грязные синие/зелёные прямоугольники */
+                --background-tinted-base: rgba(255, 255, 255, 0.08) !important;
+                --background-tinted-highlight: rgba(255, 255, 255, 0.14) !important;
+                --background-tinted-press: rgba(255, 255, 255, 0.05) !important;
 
                 --essential-bright-accent: var(--sf-accent-bright, #ff7ab8) !important;
                 --essential-positive: var(--sf-accent, #ff5ca8) !important;
@@ -538,9 +541,26 @@
                 backdrop-filter: none !important;
             }
 
-            /* Убираем глухие непрозрачные градиенты в шапках плейлистов и главной страницы */
+            /* Цвет обложки (плейлист, альбом, артист, микс) с темой убираем ЦЕЛИКОМ — поверх обоев он ложился
+               несколькими слоями с жёсткими краями: заливка шапки, градиент под кнопкой Play (173px) и заливка
+               верхней полосы при прокрутке. Классы — из CSS самого Spotify 1.3.14 (1942.css / 5709.css). */
             html[data-sf-theme-active="true"] .main-entityHeader-backgroundColor,
+            html[data-sf-theme-active="true"] .main-entityHeader-overlay,
             html[data-sf-theme-active="true"] .main-actionBarBackground-background,
+            html[data-sf-theme-active="true"] .playlist-playlist-actionBarBackground-background,
+            html[data-sf-theme-active="true"] .gwZSIA8NaEYkjOgbOuZa.C2Sk74W6RXTckFrl3KgE::before,
+            html[data-sf-theme-active="true"] .playlist-playlist-mixingBackground::after,
+            html[data-sf-theme-active="true"] .main-topBar-mixingBackground::after {
+                background: none !important;
+                background-color: transparent !important;
+                background-image: none !important;
+            }
+            /* Верхняя полоса при прокрутке страницы: вместо цвета обложки — нейтральное тёмное стекло */
+            html[data-sf-theme-active="true"] .venMPE3QitySGonlITLf::after,
+            html[data-sf-theme-active="true"] .AE3dcjFNJ9068_vrnLB6::after {
+                background-image: none !important;
+                background-color: rgba(14, 15, 20, 0.78) !important;
+            }
             html[data-sf-theme-active="true"] .main-home-homeHeader,
             html[data-sf-theme-active="true"] .under-main-view div {
                 opacity: 0.28 !important;
