@@ -7,3 +7,6 @@ config.ini
 
 # Local backups
 backup-*/
+
+# Node (tests)
+node_modules/

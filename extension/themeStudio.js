@@ -472,15 +472,9 @@
             html[data-sf-theme-active="true"] .main-yourLibraryX-libraryRootlist,
             html[data-sf-theme-active="true"] .main-yourLibraryX-header,
             html[data-sf-theme-active="true"] .main-yourLibraryX-filterArea,
-            html[data-sf-theme-active="true"] .main-yourLibraryX-listHeader,
             html[data-sf-theme-active="true"] .main-nowPlayingView-container,
-            html[data-sf-theme-active="true"] .main-nowPlayingView-content,
-            html[data-sf-theme-active="true"] .main-nowPlayingView-gradient,
-            html[data-sf-theme-active="true"] .main-nowPlayingView-header,
             html[data-sf-theme-active="true"] [data-testid="NPV_Panel_OpenDiv"],
-            html[data-sf-theme-active="true"] [data-testid="NPV_Panel_OpenDiv"] > div,
-            html[data-sf-theme-active="true"] .main-buddyFeed-container,
-            html[data-sf-theme-active="true"] .main-queue-container {
+            html[data-sf-theme-active="true"] [data-testid="NPV_Panel_OpenDiv"] > div {
                 background: transparent !important;
                 background-color: transparent !important;
                 box-shadow: none !important;
@@ -609,9 +603,6 @@
                (и заново после прокрутки вверх / Alt+Tab) — на обоях это фиолетовое «свечение», убираем целиком */
             html[data-sf-theme-active="true"] .main-home-homeHeader {
                 display: none !important;
-            }
-            html[data-sf-theme-active="true"] .under-main-view div {
-                opacity: 0.28 !important;
             }
 
             /* Липкая полоска фильтров на главной («Все / Музыка / Подкасты») — прозрачная */
@@ -1755,6 +1746,35 @@
             return wcShown;
         },
     };
+
+    // Сторож для «Совместимость со Spotify»: правила темы цепляются за классы Spotify, часть из них
+    // обфусцирована (venMPE3Qit…) и меняется при обновлениях. Если класса больше нет ни в одном стиле
+    // Spotify — правило мёртвое, и цветные плашки поверх обоев вернутся. Сообщаем, сколько и какие.
+    // Классы, которые Spotify ставит из JS, но без собственного CSS-правила — в его стилях их не найти
+    const THEME_JS_ONLY_CLASSES = /^(sf-|GenericModal$)/;
+    function registerThemeHealthCheck() {
+        const core = window.SFCore;
+        if (!core?.health?.register || !core.css?.missingClasses) return false;
+        core.health.register({
+            id: "theme-layers",
+            label: "Слои темы",
+            features: "Theme Studio: прозрачные панели, без цветных плашек поверх обоев",
+            run: async () => {
+                const style = document.getElementById("sf-theme-studio-styles");
+                if (!style) return ["skip", "тема выключена"];
+                const res = await core.css.missingClasses(style.textContent, { scope: "data-sf-theme-active", ignore: THEME_JS_ONLY_CLASSES });
+                if (!res) return ["skip", "стили Spotify ещё не загрузились"];
+                if (!res.missing.length) return ["ok", ""];
+                const shown = res.missing.slice(0, 4).join(", ") + (res.missing.length > 4 ? "…" : "");
+                return [
+                    res.missing.length >= 6 ? "fail" : "warn",
+                    `Spotify переименовал ${res.missing.length} из ${res.total} классов: ${shown}`,
+                ];
+            },
+        });
+        return true;
+    }
+    if (!registerThemeHealthCheck()) window.addEventListener("sfcore-ready", registerThemeHealthCheck, { once: true });
 
     applyActiveWallpaperMedia();
     console.log("[ThemeStudio] Плагин кастомной темы и фонов успешно загружен.");

@@ -20,7 +20,7 @@ done
 # 2. Конфликт-маркеры и секреты
 for f in $staged; do
   [ -f "$f" ] || continue
-  case "$f" in .githooks/*) continue ;; esac
+  case "$f" in .githooks/*|package-lock.json) continue ;; esac  # lock: base64-хэши integrity похожи на токены
   if grep -nE '^(<<<<<<<|>>>>>>>)( |$)' "$f" >/dev/null; then err "маркеры конфликта: $f"; fi
   if grep -nEi '(BQ[A-Za-z0-9_-]{60,}|client_secret|refresh_token\s*[:=]|sp_dc\s*[:=]|Bearer [A-Za-z0-9._-]{20,})' "$f" >/dev/null; then
     err "похоже на токен/секрет: $f"
@@ -60,6 +60,19 @@ for f in $staged_js; do
   if grep -nE '\beval\(|new Function\(' "$f" >/dev/null; then err "$f: eval/new Function запрещены"; fi
   if command -v node >/dev/null 2>&1; then node --check "$f" 2>/dev/null || err "$f: синтаксическая ошибка"; fi
 done
+
+# 6. Тесты (jsdom + мок Spicetify): только те, что читают изменённые файлы
+staged_tests=$(echo "$staged" | grep -E '^(extension/.*\.js|tests/.*\.js|package\.json)$')
+if [ -n "$staged_tests" ] && command -v node >/dev/null 2>&1; then
+  if [ -d node_modules/jsdom ]; then
+    if ! node tests/run.js --changed $staged_tests > /tmp/sf-tests.txt 2>&1; then
+      err "тесты упали:"; grep -E '^(FAIL|────|FAIL  )' /tmp/sf-tests.txt | head -10
+      echo "    полный вывод: npm test"
+    fi
+  else
+    echo "  ⚠ тесты пропущены: нет node_modules — один раз выполните npm install"
+  fi
+fi
 
 if [ $fail -ne 0 ]; then
   echo "pre-commit: коммит остановлен."
