@@ -26,6 +26,7 @@
         "sqa:bridgePort",
         "ge:currentGenre_v1",
         "ge:rowEnabled_v2",
+        "sf:myWaveSettings_v1",
     ];
 
     function injectStyles() {
@@ -329,6 +330,13 @@
         cardTools.appendChild(el("div", "sf-sc-card-title", "Инструменты и резервная копия"));
 
         const quickBtns = el("div", "sf-sc-pills");
+        const waveBtn = el("button", "sf-sc-btn", "🌊 Моя волна");
+        waveBtn.type = "button";
+        waveBtn.addEventListener("click", () => {
+            Spicetify.PopupModal.hide();
+            window.__sfMyWave?.open?.();
+        });
+
         const mapBtn = el("button", "sf-sc-btn", "🗺 Карта жанров");
         mapBtn.type = "button";
         mapBtn.addEventListener("click", () => {
@@ -360,7 +368,7 @@
             });
         });
 
-        quickBtns.append(mapBtn, recentsBtn, exportBtn, importBtn);
+        quickBtns.append(waveBtn, mapBtn, recentsBtn, exportBtn, importBtn);
         cardTools.appendChild(quickBtns);
         wrap.appendChild(cardTools);
         wrap.appendChild(statusEl);
