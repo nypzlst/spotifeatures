@@ -556,29 +556,6 @@
         volRow.append(volLabel, saveVolBtn);
         cardPlayer.appendChild(volRow);
 
-        // Группа кнопок (эксперимент)
-        const hubRow = el("div", "sf-sc-row");
-        const hubLabel = el("div", "sf-sc-label");
-        const hubApi = window.__sfButtonHub;
-        hubLabel.append(
-            el("b", null, "Группа кнопок (эксперимент)"),
-            el("span", null, hubApi
-                ? "Все кнопки SpotiFeatures в одном меню в верхней панели; нужные можно закрепить 📌"
-                : "Расширение buttonHub.js не загружено")
-        );
-        const hubOn = hubApi ? hubApi.isEnabled() : false;
-        const hubBtn = el("button", "sf-sc-btn" + (hubOn ? " active" : ""), hubOn ? "Группа: ВКЛ" : "Группа: ВЫКЛ");
-        hubBtn.type = "button";
-        hubBtn.disabled = !hubApi;
-        hubBtn.addEventListener("click", () => {
-            const next = !window.__sfButtonHub.isEnabled();
-            window.__sfButtonHub.setEnabled(next);
-            hubBtn.classList.toggle("active", next);
-            hubBtn.textContent = next ? "Группа: ВКЛ" : "Группа: ВЫКЛ";
-        });
-        hubRow.append(hubLabel, hubBtn);
-        cardPlayer.appendChild(hubRow);
-
         // Авто-скип мусора
         const asRow = el("div", "sf-sc-row");
         const asLabel = el("div", "sf-sc-label");

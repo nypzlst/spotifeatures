@@ -1,6 +1,6 @@
 // NAME: Button Hub (SpotiFeatures, эксперимент)
 // AUTHOR: SpotiFeatures
-// DESCRIPTION: Экспериментальная группа кнопок: все кнопки SpotiFeatures из верхней панели (волна, карта жанров, Фокус-диджей, Splitter, чистка дублей, тема, статистика) и настройки (авто-скип, Quick Add, Центр управления) собраны в одно меню. Нужные можно закрепить 📌 отдельной кнопкой. Выключается в «Центре управления» — тогда всё как раньше.
+// DESCRIPTION: Группа кнопок: все кнопки SpotiFeatures из верхней панели (волна, карта жанров, Фокус-диджей, Splitter, чистка дублей, тема, статистика) и настройки (авто-скип, Quick Add, Центр управления) собраны в одно меню. Нужные можно закрепить 📌 отдельной кнопкой.
 
 (function ButtonHubExtension() {
     if (!window.Spicetify || !Spicetify.Topbar || !Spicetify.Topbar.Button || !Spicetify.LocalStorage || !document.body) {
@@ -30,9 +30,9 @@
     function loadSettings() {
         let raw = null;
         try { raw = JSON.parse(Spicetify.LocalStorage.get(STORAGE_KEY) || "null"); } catch (_) {}
-        const s = { enabled: true, pinned: [] };
+        // Группа включена всегда (старый флаг enabled из прошлой версии игнорируем)
+        const s = { pinned: [] };
         if (raw && typeof raw === "object") {
-            if (typeof raw.enabled === "boolean") s.enabled = raw.enabled;
             if (Array.isArray(raw.pinned)) s.pinned = raw.pinned.map(String).filter((x) => /^[\w-]{1,40}$/.test(x)).slice(0, 30);
         }
         return s;
@@ -51,13 +51,12 @@
     function applyVisibility(item) {
         const elmt = item.button && item.button.element;
         if (!elmt) return;
-        elmt.style.display = settings.enabled && !isPinned(item.id) ? "none" : "";
+        elmt.style.display = isPinned(item.id) ? "" : "none";
     }
 
     function applyAll() {
-        if (hubButton.element) hubButton.element.style.display = settings.enabled ? "" : "none";
+        if (hubButton.element) hubButton.element.style.display = "";
         for (const item of items.values()) applyVisibility(item);
-        if (!settings.enabled) close();
     }
 
     function add(item) {
@@ -126,8 +125,6 @@
             .sf-hub-pin:hover { color: #fff; background: rgba(255, 255, 255, .1); }
             .sf-hub-pin.on { color: #1ed760; }
             .sf-hub-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 4px 0; font-size: 11px; color: rgba(255, 255, 255, .45); }
-            .sf-hub-off { border: 0; background: none; color: rgba(255, 255, 255, .6); font-size: 11px; cursor: pointer; padding: 4px 0; text-decoration: underline; }
-            .sf-hub-off:hover { color: #fff; }
         `;
         document.head.appendChild(st);
     }
@@ -188,14 +185,7 @@
         }
 
         const foot = el("div", "sf-hub-foot");
-        foot.appendChild(el("span", null, "📌 — оставить отдельной кнопкой"));
-        const off = el("button", "sf-hub-off", "Вернуть все кнопки");
-        off.type = "button";
-        off.addEventListener("click", () => {
-            setEnabled(false);
-            Spicetify.showNotification?.("Группа кнопок выключена — включить снова можно в «Центре управления»");
-        });
-        foot.appendChild(off);
+        foot.appendChild(el("span", null, "📌 — закрепить функцию отдельной кнопкой в верхней панели"));
         pop.appendChild(foot);
     }
 
@@ -211,7 +201,6 @@
     }
 
     function open() {
-        if (!settings.enabled) return;
         if (pop) return;
         injectStyles();
         pop = el("div", "sf-hub-pop");
@@ -262,20 +251,13 @@
         render();
     }
 
-    function setEnabled(v) {
-        settings.enabled = Boolean(v);
-        saveSettings();
-        applyAll();
-    }
-
     applyAll();
+    saveSettings(); // убирает старый флаг «выключено», если он остался от прошлой версии
 
     window.__sfButtonHub = {
         open,
         close,
         toggle,
-        isEnabled: () => settings.enabled,
-        setEnabled,
         togglePin,
         isPinned,
         list: () => Array.from(items.values()).map((x) => ({ id: x.id, title: x.title, group: x.group, hasButton: Boolean(x.button), hidden: Boolean(x.button && x.button.element && x.button.element.style.display === "none") })),
