@@ -60,6 +60,7 @@
         { id: "fresh", label: "Свежие лайки" },
         { id: "target", label: "От целевого плейлиста" },
         { id: "wide", label: "Широкий охват" },
+        { id: "none", label: "Без привязки ко мне", expOnly: true },
     ];
 
     const TEMPOS = [
@@ -373,6 +374,7 @@
     }
 
     async function pickSeedUris(settings) {
+        if (settings.source === "none") settings = { ...settings, source: "taste" }; // вне Experimental — как «Мой вкус»
         const seeds = [];
         const currentUri = Spicetify.Player.data?.item?.uri || "";
 
@@ -840,14 +842,26 @@
     // Жанровые плейлисты под настроение: 3 случайных запроса × до 2 плейлистов
     async function fetchMoodGenrePool(settings) {
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
+        const noTaste = settings.source === "none";
         let terms = prof.terms.slice();
         if (settings.tempo === "veryFast" && !terms.length) terms = ["drum and bass", "breakcore", "speed metal"];
         if (settings.tempo === "verySlow" && !terms.length) terms = ["slow jams", "ambient", "downtempo"];
+        if (noTaste) {
+            // Без вкуса: добавляем запросы по выбранному звучанию/вайбу, а для «Микса» — общие подборки
+            const AXIS_TERMS = {
+                bass: ["bass music", "bass boosted"], soft: ["soft pop", "acoustic chill"], bright: ["indie pop", "summer hits"],
+                loud: ["rock anthems", "metal essentials"], acoustic: ["acoustic hits", "folk"], electronic: ["electronic hits", "edm"],
+                happy: ["happy hits", "feel good"], dark: ["dark", "dark electronic"], dance: ["dance hits", "dance party"],
+                calm: ["calm", "peaceful"], epic: ["epic music", "epic"],
+            };
+            for (const k of [settings.sound, settings.vibe]) for (const t of AXIS_TERMS[k] || []) if (!terms.includes(t)) terms.push(t);
+            if (!terms.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
+        }
         if (!terms.length) return [];
-        const picked = shuffleArray(terms).slice(0, 3);
+        const picked = shuffleArray(terms).slice(0, noTaste ? 5 : 3);
         const lists = await Promise.all(picked.map((t) => expSearchPlaylists(t, 8)));
         const playlistUris = [];
-        for (const l of lists) for (const u of shuffleArray(l.slice(0, 5)).slice(0, 2)) playlistUris.push(u);
+        for (const l of lists) for (const u of shuffleArray(l.slice(0, 5)).slice(0, noTaste ? 3 : 2)) playlistUris.push(u);
         const trackLists = await Promise.all(playlistUris.map((u) => expPlaylistTracks(u, 80)));
         const out = [];
         for (const l of trackLists) for (const t of l) { t.fromGenre = true; out.push(t); }
@@ -975,7 +989,8 @@
     }
 
     function expScore(tr, settings, tg) {
-        let score = scoreTrackForWave(tr, settings); // все обычные оси (звучание, вайб, вокал, длительность…)
+        const base = settings.source === "none" && settings.familiarity === "familiar" ? { ...settings, familiarity: "balanced" } : settings;
+        let score = scoreTrackForWave(tr, base); // все обычные оси (звучание, вайб, вокал, длительность…)
         if (tr.fromGenre) score += 12;
         if (tg.bpm) {
             const eb = effectiveBpm(tr, tg.bpm);
@@ -1020,24 +1035,34 @@
 
     async function buildWaveBatchExperimental(settings, desiredCount = 30) {
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
+        const noTaste = settings.source === "none";
         let seeds;
         if (ref) {
             seeds = [ref.uri];
             for (const u of waveState.boostedSeeds.slice(-2)) if (!seeds.includes(u)) seeds.push(u);
             if (ref.uri.startsWith("spotify:track:")) waveState.bpmByUri.delete(ref.uri);
+        } else if (noTaste) {
+            // Без привязки к библиотеке: только то, что лайкнул прямо в этой волне
+            seeds = waveState.boostedSeeds.slice(-2);
+            // для «Незнакомое» / «Только новое» всё равно нужно знать, что у тебя уже есть
+            if (settings.familiarity === "discovery" || settings.familiarity === "strict") {
+                try { await fetchLibraryTracks(120); } catch (_) {}
+            }
         } else {
             seeds = await pickSeedUris(settings);
         }
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
         // Сколько тянуть из жанровых плейлистов: «Любимое» — меньше, «Незнакомое» — больше
-        const wantGenre = !ref && (prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow");
+        const wantGenre = !ref && (noTaste || prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow");
         const [radioLists, genrePool] = await Promise.all([
             Promise.all(seeds.map(fetchRadioPlaylistForSeed)),
-            wantGenre && settings.familiarity !== "familiar" ? fetchMoodGenrePool(settings) : Promise.resolve([]),
+            wantGenre && (noTaste || settings.familiarity !== "familiar") ? fetchMoodGenrePool(settings) : Promise.resolve([]),
         ]);
         if (!seeds.length && !genrePool.length) {
-            throw new Error("Включи любой трек или выбери «Похоже на…», чтобы волне было от чего оттолкнуться");
+            throw new Error(noTaste
+                ? "Не удалось найти плейлисты под этот пресет — попробуй другой или «Похоже на…»"
+                : "Включи любой трек или выбери «Похоже на…», чтобы волне было от чего оттолкнуться");
         }
 
         const seen = new Set(waveState.playedUris);
@@ -1096,6 +1121,7 @@
             bpm: tg.bpm,
             energy: tg.energy,
             ref: ref ? ref.label : "",
+            noTaste,
         };
         if (!picked.length) throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку».");
         return orderBatch(picked, settings);
@@ -1108,6 +1134,7 @@
             `${s.candidates} кандидатов${s.fromGenre ? ` (${s.fromGenre} из жанровых плейлистов)` : ""}`,
             `темп известен у ${s.bpmKnown}, энергия у ${s.energyKnown}`,
             `прошли фильтр ${s.passed}`,
+            ...(s.noTaste ? ["без привязки к твоей библиотеке"] : []),
         ];
         if (s.bpm) parts.push(s.bpm[1] >= 200 ? `цель ${Math.round(s.bpm[0])}+ BPM` : `цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
         if (s.level === 1) parts.push("фильтры ослаблены");
@@ -2735,11 +2762,13 @@
                     waveState.settings[settingKey] = item.id;
                     onSettingChanged();
                 });
+                if (item.expOnly) b.classList.add("exp-only");
                 btns.push(b);
                 pills.appendChild(b);
             }
             allRefreshers.push(() => btns.forEach((x, i) => {
                 x.classList.toggle("active", x.dataset.val === waveState.settings[settingKey]);
+                if (items[i].expOnly) x.style.display = waveState.settings.experimental ? "" : "none";
                 if (settingKey === "tempo") {
                     const expLabel = EXP_TEMPO_LABELS[items[i].id];
                     x.textContent = waveState.settings.experimental && expLabel ? `${items[i].label.replace(/\s*\(.*\)$/, "")} (${expLabel.replace(" BPM", "")})` : items[i].label;
@@ -2924,7 +2953,7 @@
                     labelOf(FAMILIARITY, s.familiarity),
                     s.experimental && EXP_TEMPO_LABELS[s.tempo] ? `Темп ${EXP_TEMPO_LABELS[s.tempo]}` : labelOf(TEMPOS, s.tempo),
                     labelOf(VOCALS, s.vocal),
-                    labelOf(SOURCES, s.source),
+                    labelOf(SOURCES, s.source === "none" && !s.experimental ? "taste" : s.source),
                     s.duration !== "any" ? labelOf(DURATIONS, s.duration) : "",
                     s.sound !== "any" ? labelOf(SOUNDS, s.sound) : "",
                     s.vibe !== "any" ? labelOf(VIBES, s.vibe) : "",
