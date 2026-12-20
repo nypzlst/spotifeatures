@@ -1152,29 +1152,20 @@ namespace SpotifyQuickAdd
 
             float tx = cover.Right + 16;
             float tw = panel.Right - 18 - tx;
-            using (var fmt = new StringFormat(StringFormatFlags.NoWrap))
-            using (var headerFont = new Font("Segoe UI", 8.4f, FontStyle.Bold))
-            using (var titleFont = new Font("Segoe UI Semibold", 13.2f, FontStyle.Bold))
-            using (var artistFont = new Font("Segoe UI", 10.2f, FontStyle.Regular))
-            using (var albumFont = new Font("Segoe UI", 8.8f, FontStyle.Regular))
-            using (var timeFont = new Font("Segoe UI", 8.2f, FontStyle.Regular))
             using (var accentBrush = new SolidBrush(Lighten(accent)))
             using (var whiteBrush = new SolidBrush(Color.FromArgb(250, 255, 255, 255)))
             using (var artistBrush = new SolidBrush(Color.FromArgb(225, 226, 230, 236)))
             using (var dimBrush = new SolidBrush(Color.FromArgb(150, 210, 214, 222)))
             {
-                fmt.Trimming = StringTrimming.EllipsisCharacter;
-                fmt.LineAlignment = StringAlignment.Center;
-
                 // строка-заголовок: иконка действия + текст
                 DrawKindIcon(g, _data.Kind, new RectangleF(tx, panel.Y + 14, 12, 12), Lighten(accent));
-                g.DrawString((_data.Header ?? "").ToUpperInvariant(), headerFont, accentBrush, new RectangleF(tx + 18, panel.Y + 10, tw - 18, 20), fmt);
+                DrawCrispText(g, (_data.Header ?? "").ToUpperInvariant(), "Segoe UI", 8.4f, FontStyle.Bold, accentBrush, new RectangleF(tx + 18, panel.Y + 10, tw - 18, 20), StringAlignment.Near);
 
-                g.DrawString(_data.Title ?? "", titleFont, whiteBrush, new RectangleF(tx - 2, panel.Y + 30, tw + 2, 28), fmt);
+                DrawCrispText(g, _data.Title ?? "", "Segoe UI Semibold", 13.2f, FontStyle.Bold, whiteBrush, new RectangleF(tx - 2, panel.Y + 30, tw + 2, 28), StringAlignment.Near);
                 if (!string.IsNullOrEmpty(_data.Artist))
-                    g.DrawString(_data.Artist, artistFont, artistBrush, new RectangleF(tx - 1, panel.Y + 57, tw + 1, 22), fmt);
+                    DrawCrispText(g, _data.Artist, "Segoe UI", 10.2f, FontStyle.Regular, artistBrush, new RectangleF(tx - 1, panel.Y + 57, tw + 1, 22), StringAlignment.Near);
                 if (!string.IsNullOrEmpty(_data.Album))
-                    g.DrawString(_data.Album, albumFont, dimBrush, new RectangleF(tx - 1, panel.Y + 77, tw + 1, 18), fmt);
+                    DrawCrispText(g, _data.Album, "Segoe UI", 8.8f, FontStyle.Regular, dimBrush, new RectangleF(tx - 1, panel.Y + 77, tw + 1, 18), StringAlignment.Near);
 
                 // нижняя полоса: громкость или прогресс трека
                 float barY = panel.Y + PanelH - 22;
@@ -1213,13 +1204,40 @@ namespace SpotifyQuickAdd
                             g.FillPath(fb, fp);
                         }
                     }
-                    using (var rf = new StringFormat(StringFormatFlags.NoWrap))
-                    {
-                        rf.Alignment = StringAlignment.Far;
-                        rf.LineAlignment = StringAlignment.Center;
-                        g.DrawString(label, timeFont, dimBrush, new RectangleF(barX + barW + 4, barY - 8, labelW + 4, 20), rf);
-                    }
+                    DrawCrispText(g, label, "Segoe UI", 8.2f, FontStyle.Regular, dimBrush, new RectangleF(barX + barW + 4, barY - 8, labelW + 4, 20), StringAlignment.Far);
                 }
+            }
+        }
+
+        // Текст рисуется прямо в пикселях окна, а не через ScaleTransform(HudScale): при дробном масштабе
+        // буквы вставали между пикселями и сглаживание их «мылило». Шрифт уменьшается заранее,
+        // строка ставится на целый пиксель, без сдвига PixelOffsetMode.HighQuality на полпикселя.
+        private static void DrawCrispText(Graphics g, string text, string family, float designSize, FontStyle style, Brush brush, RectangleF designRect, StringAlignment align)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ResetTransform();
+                g.PixelOffsetMode = PixelOffsetMode.None;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.TextContrast = 0;
+                using (var font = new Font(family, designSize * HudScale, style, GraphicsUnit.Point))
+                using (var fmt = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    fmt.Trimming = StringTrimming.EllipsisCharacter;
+                    fmt.Alignment = align;
+                    fmt.LineAlignment = StringAlignment.Near;
+                    float h = font.GetHeight(g);
+                    float x = (float)Math.Round(designRect.X * HudScale);
+                    float w = (float)Math.Floor(designRect.Width * HudScale);
+                    float y = (float)Math.Round(designRect.Y * HudScale + (designRect.Height * HudScale - h) / 2f);
+                    g.DrawString(text, font, brush, new RectangleF(x, y, w, (float)Math.Ceiling(h) + 1), fmt);
+                }
+            }
+            finally
+            {
+                g.Restore(st);
             }
         }
 
