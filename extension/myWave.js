@@ -429,23 +429,38 @@
     async function playEphemeralTracks(tracks) {
         const uris = tracks.map((t) => t.uri);
         const playerApi = Spicetify.Platform.PlayerAPI;
-        try {
-            await playerApi.play(
-                {
-                    uri: "",
-                    pages: [{ items: uris.map((uri) => ({ uri })) }],
-                },
-                {},
-                { skipTo: { index: 0 } }
-            );
-            return;
-        } catch (_) {}
+        let started = false;
 
-        // Фолбэк через playUri + addToQueue
-        await Spicetify.Player.playUri(uris[0]);
-        if (typeof playerApi.addToQueue === "function" && uris.length > 1) {
+        if (playerApi && typeof playerApi.play === "function") {
             try {
-                await playerApi.addToQueue(uris.slice(1, 20).map((uri) => ({ uri })));
+                await playerApi.play(
+                    {
+                        uri: `spotify:internal:spotifeatures-wave:${Date.now()}`,
+                        pages: [{ items: uris.map((uri) => ({ uri })) }],
+                    },
+                    { featureIdentifier: "spotifeatures-my-wave" },
+                    { skipTo: { index: 0 }, shuffle: false }
+                );
+                started = true;
+            } catch (err) {
+                console.warn("[MyWave] ContextPlayer play failed, using fallback:", err);
+            }
+        }
+
+        // Проверяем через 350 мс, реально ли пошло воспроизведение; если нет — запускаем напрямую через playUri + addToQueue
+        if (started) {
+            await new Promise((r) => setTimeout(r, 350));
+            const curUri = Spicetify.Player.data?.item?.uri || "";
+            if (curUri === uris[0] && Spicetify.Player.isPlaying?.()) {
+                return;
+            }
+        }
+
+        await Spicetify.Player.playUri(uris[0]);
+        const addQueue = Spicetify.addToQueue || playerApi?.addToQueue?.bind(playerApi);
+        if (typeof addQueue === "function" && uris.length > 1) {
+            try {
+                await addQueue(uris.slice(1, 25).map((uri) => ({ uri })));
             } catch (_) {}
         }
     }
@@ -584,33 +599,33 @@
             .sf-mw-brand {
                 display: flex;
                 align-items: center;
-                gap: 10px;
-                font-size: 22px;
+                gap: 12px;
+                font-size: 28px;
                 font-weight: 800;
                 letter-spacing: -0.02em;
             }
             .sf-mw-close {
-                background: rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.12);
                 color: #fff;
                 border: 0;
                 border-radius: 999px;
-                padding: 8px 16px;
-                font-size: 13px;
+                padding: 10px 20px;
+                font-size: 15px;
                 font-weight: 700;
                 cursor: pointer;
             }
-            .sf-mw-close:hover { background: rgba(255, 255, 255, 0.18); }
+            .sf-mw-close:hover { background: rgba(255, 255, 255, 0.2); }
             .sf-mw-hero {
                 display: flex;
                 flex-direction: column;
                 align-items: center;
-                gap: 14px;
-                margin: 6px auto 22px;
+                gap: 16px;
+                margin: 8px auto 24px;
             }
             .sf-mw-orb-wrap {
                 position: relative;
-                width: 240px;
-                height: 240px;
+                width: 260px;
+                height: 260px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -621,8 +636,8 @@
             .sf-mw-orb-canvas {
                 position: absolute;
                 inset: 0;
-                width: 240px;
-                height: 240px;
+                width: 260px;
+                height: 260px;
                 pointer-events: none;
             }
             .sf-mw-orb-btn {
@@ -630,36 +645,36 @@
                 z-index: 2;
                 border: 0;
                 border-radius: 999px;
-                padding: 14px 26px;
-                background: rgba(10, 11, 16, 0.62);
-                border: 1px solid rgba(255, 255, 255, 0.24);
+                padding: 16px 32px;
+                background: rgba(10, 11, 16, 0.66);
+                border: 1px solid rgba(255, 255, 255, 0.26);
                 color: #fff;
-                font-size: 16px;
+                font-size: 19px;
                 font-weight: 800;
                 cursor: pointer;
                 box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
             }
             .sf-mw-status {
-                font-size: 13.5px;
-                color: rgba(255, 255, 255, 0.78);
+                font-size: 16px;
+                color: rgba(255, 255, 255, 0.84);
                 text-align: center;
             }
             .sf-mw-now {
                 display: flex;
                 align-items: center;
-                gap: 14px;
-                background: rgba(255, 255, 255, 0.06);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                border-radius: 14px;
-                padding: 10px 14px;
-                max-width: 620px;
+                gap: 16px;
+                background: rgba(255, 255, 255, 0.07);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 16px;
+                padding: 12px 18px;
+                max-width: 720px;
                 width: 100%;
-                margin: 0 auto 20px;
+                margin: 0 auto 24px;
             }
             .sf-mw-now img {
-                width: 48px;
-                height: 48px;
-                border-radius: 8px;
+                width: 60px;
+                height: 60px;
+                border-radius: 10px;
                 object-fit: cover;
                 background: #222;
                 flex: 0 0 auto;
@@ -670,60 +685,63 @@
             }
             .sf-mw-now-title {
                 font-weight: 700;
-                font-size: 14px;
+                font-size: 17px;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
             .sf-mw-now-artist {
-                font-size: 12px;
-                color: rgba(255, 255, 255, 0.65);
+                font-size: 14.5px;
+                color: rgba(255, 255, 255, 0.7);
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
             .sf-mw-grid {
                 display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-                gap: 14px;
+                grid-template-columns: repeat(2, minmax(300px, 1fr));
+                gap: 16px;
                 max-width: 980px;
                 width: 100%;
                 margin: 0 auto;
             }
+            @media (max-width: 720px) {
+                .sf-mw-grid { grid-template-columns: 1fr; }
+            }
             .sf-mw-card {
-                background: rgba(255, 255, 255, 0.05);
-                border: 1px solid rgba(255, 255, 255, 0.09);
-                border-radius: 14px;
-                padding: 14px 16px;
+                background: rgba(255, 255, 255, 0.055);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 16px;
+                padding: 18px 20px;
                 display: flex;
                 flex-direction: column;
-                gap: 10px;
+                gap: 12px;
             }
             .sf-mw-card-title {
-                font-size: 11.5px;
+                font-size: 13.5px;
                 font-weight: 700;
                 text-transform: uppercase;
                 letter-spacing: 0.07em;
-                color: rgba(255, 255, 255, 0.56);
+                color: rgba(255, 255, 255, 0.64);
             }
             .sf-mw-pills {
                 display: flex;
                 flex-wrap: wrap;
-                gap: 8px;
+                gap: 10px;
             }
             .sf-mw-pill {
-                padding: 7px 13px;
+                padding: 9px 16px;
                 border-radius: 999px;
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                background: rgba(255, 255, 255, 0.06);
-                color: rgba(255, 255, 255, 0.9);
-                font-size: 12.5px;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                background: rgba(255, 255, 255, 0.07);
+                color: rgba(255, 255, 255, 0.94);
+                font-size: 14.5px;
                 font-weight: 600;
                 cursor: pointer;
                 transition: background 0.15s, border-color 0.15s, transform 0.1s;
             }
             .sf-mw-pill:hover {
-                background: rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.16);
                 transform: translateY(-1px);
             }
             .sf-mw-pill.active {
@@ -732,12 +750,12 @@
                 border-color: #fff;
             }
             .sf-mw-fb-btn {
-                padding: 7px 12px;
+                padding: 9px 15px;
                 border-radius: 999px;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                background: rgba(255, 255, 255, 0.08);
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                background: rgba(255, 255, 255, 0.09);
                 color: #fff;
-                font-size: 12.5px;
+                font-size: 14.5px;
                 font-weight: 700;
                 cursor: pointer;
                 white-space: nowrap;
@@ -826,8 +844,8 @@
         const orbWrap = el("div", "sf-mw-orb-wrap");
         const canvas = document.createElement("canvas");
         canvas.className = "sf-mw-orb-canvas";
-        canvas.width = 240;
-        canvas.height = 240;
+        canvas.width = 260;
+        canvas.height = 260;
         const orbBtn = el("button", "sf-mw-orb-btn", "▶ Запустить волну");
         orbBtn.type = "button";
         orbWrap.append(canvas, orbBtn);
