@@ -29,71 +29,71 @@
     const ICON_WAVE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M1.2 9.4c1.3 0 1.9-1.6 3.1-1.6 1.2 0 1.8 1.6 3.1 1.6 1.3 0 1.9-1.6 3.1-1.6 1.2 0 1.8 1.6 3.1 1.6.5 0 .9-.2 1.2-.5v1.8c-.4.2-.8.3-1.2.3-1.7 0-2.3-1.6-3.1-1.6-.8 0-1.4 1.6-3.1 1.6-1.7 0-2.3-1.6-3.1-1.6-.8 0-1.4 1.6-3.1 1.6-.4 0-.8-.1-1.2-.3V8.9c.3.3.7.5 1.2.5zm0-4.2c1.3 0 1.9-1.6 3.1-1.6 1.2 0 1.8 1.6 3.1 1.6 1.3 0 1.9-1.6 3.1-1.6 1.2 0 1.8 1.6 3.1 1.6.5 0 .9-.2 1.2-.5v1.8c-.4.2-.8.3-1.2.3-1.7 0-2.3-1.6-3.1-1.6-.8 0-1.4 1.6-3.1 1.6-1.7 0-2.3-1.6-3.1-1.6-.8 0-1.4 1.6-3.1 1.6-.4 0-.8-.1-1.2-.3V4.7c.3.3.7.5 1.2.5z"/></svg>`;
 
     const MOODS = [
-        { id: "mix", label: "🎲 Микс", colors: ["#a855f7", "#38bdf8", "#f472b6"], desc: "Идеальный баланс всех настроений" },
-        { id: "energy", label: "⚡ Энергия", colors: ["#fb923c", "#ef4444", "#facc15"], desc: "Бодрые треки и высокий темп" },
-        { id: "chill", label: "🌙 Чилл", colors: ["#38bdf8", "#2dd4bf", "#6366f1"], desc: "Спокойный атмосферный поток" },
-        { id: "gaming", label: "🔥 Кач / Игры", colors: ["#f43f5e", "#c026d3", "#fb7185"], desc: "Драйв, бас и плотный ритм для каток" },
-        { id: "focus", label: "🧠 Фокус", colors: ["#34d399", "#06b6d4", "#60a5fa"], desc: "Ровный темп, минимум отвлекающего вокала" },
-        { id: "melancholy", label: "🌧 Меланхолия", colors: ["#818cf8", "#6366f1", "#c084fc"], desc: "Глубокий, грустный и лиричный вайб" },
-        { id: "night", label: "🌌 Ночной вайб", colors: ["#6366f1", "#3b82f6", "#ec4899"], desc: "Ночной синт, дрим-поп и атмосферная электроника" },
-        { id: "rave", label: "🔊 Рейв / Разнос", colors: ["#ec4899", "#f97316", "#a855f7"], desc: "Максимальная энергия, жёсткий бас и скорость" },
+        { id: "mix", label: "Микс", colors: ["#a855f7", "#38bdf8", "#f472b6"], desc: "Идеальный баланс всех настроений" },
+        { id: "energy", label: "Энергия", colors: ["#fb923c", "#ef4444", "#facc15"], desc: "Бодрые треки и высокий темп" },
+        { id: "chill", label: "Чилл", colors: ["#38bdf8", "#2dd4bf", "#6366f1"], desc: "Спокойный атмосферный поток" },
+        { id: "gaming", label: "Кач / Игры", colors: ["#f43f5e", "#c026d3", "#fb7185"], desc: "Драйв, бас и плотный ритм для каток" },
+        { id: "focus", label: "Фокус", colors: ["#34d399", "#06b6d4", "#60a5fa"], desc: "Ровный темп, минимум отвлекающего вокала" },
+        { id: "melancholy", label: "Меланхолия", colors: ["#818cf8", "#6366f1", "#c084fc"], desc: "Глубокий, грустный и лиричный вайб" },
+        { id: "night", label: "Ночной вайб", colors: ["#6366f1", "#3b82f6", "#ec4899"], desc: "Ночной синт, дрим-поп и атмосферная электроника" },
+        { id: "rave", label: "Рейв / Разнос", colors: ["#ec4899", "#f97316", "#a855f7"], desc: "Максимальная энергия, жёсткий бас и скорость" },
     ];
 
     const FAMILIARITY = [
-        { id: "familiar", label: "❤️ Любимое" },
-        { id: "balanced", label: "⚖ Баланс" },
-        { id: "discovery", label: "🔭 Незнакомое" },
+        { id: "familiar", label: "Любимое" },
+        { id: "balanced", label: "Баланс" },
+        { id: "discovery", label: "Незнакомое" },
     ];
 
     const VOCALS = [
-        { id: "any", label: "🌐 Любой" },
-        { id: "instrumental", label: "🎹 Без слов" },
-        { id: "vocal", label: "🎤 С вокалом" },
+        { id: "any", label: "Любой" },
+        { id: "instrumental", label: "Без слов" },
+        { id: "vocal", label: "С вокалом" },
     ];
 
     const SOURCES = [
-        { id: "taste", label: "🎧 Мой вкус" },
-        { id: "current", label: "🎵 От текущего трека" },
-        { id: "target", label: "📋 От целевого плейлиста" },
+        { id: "taste", label: "Мой вкус" },
+        { id: "current", label: "От текущего трека" },
+        { id: "target", label: "От целевого плейлиста" },
     ];
 
     const TEMPOS = [
-        { id: "any", label: "🎛 Любой" },
-        { id: "slow", label: "🐢 Медленный (< 100)" },
-        { id: "mid", label: "🚶 Средний (100–130)" },
-        { id: "fast", label: "🏃 Быстрый (130+)" },
+        { id: "any", label: "Любой" },
+        { id: "slow", label: "Медленный (< 100)" },
+        { id: "mid", label: "Средний (100–130)" },
+        { id: "fast", label: "Быстрый (130+)" },
     ];
 
     const TEXTURES = [
-        { id: "any", label: "✨ Любой" },
-        { id: "short", label: "⚡ Короткие (< 3 мин)" },
-        { id: "long", label: "🎧 Длинные (4+ мин)" },
-        { id: "bass", label: "🔊 Плотный бас" },
-        { id: "soft", label: "🎸 Мягкий звук" },
+        { id: "any", label: "Любой" },
+        { id: "short", label: "Короткие (< 3 мин)" },
+        { id: "long", label: "Длинные (4+ мин)" },
+        { id: "bass", label: "Плотный бас" },
+        { id: "soft", label: "Мягкий звук" },
     ];
 
     // Тонкая настройка волны
     const ARTIST_VARIETY = [
-        { id: "1", label: "🎯 1 трек артиста" },
-        { id: "2", label: "⚖ До 2 треков" },
-        { id: "3", label: "🔁 До 3 треков" },
+        { id: "1", label: "1 трек артиста" },
+        { id: "2", label: "До 2 треков" },
+        { id: "3", label: "До 3 треков" },
     ];
 
     const ORDERS = [
-        { id: "smart", label: "🧠 Как подобрала волна" },
-        { id: "smooth", label: "🌊 Плавные переходы (BPM)" },
-        { id: "shuffle", label: "🔀 Вперемешку" },
+        { id: "smart", label: "Как подобрала волна" },
+        { id: "smooth", label: "Плавные переходы (BPM)" },
+        { id: "shuffle", label: "Вперемешку" },
     ];
 
     const VERSIONS = [
-        { id: "all", label: "🌐 Любые версии" },
-        { id: "noSpeed", label: "🚫 Без sped up / slowed" },
-        { id: "original", label: "💎 Только оригиналы" },
+        { id: "all", label: "Любые версии" },
+        { id: "noSpeed", label: "Без sped up / slowed" },
+        { id: "original", label: "Только оригиналы" },
     ];
 
     const EXPLICIT = [
-        { id: "allow", label: "🔞 Можно explicit" },
-        { id: "clean", label: "🧼 Без explicit" },
+        { id: "allow", label: "Можно explicit" },
+        { id: "clean", label: "Без explicit" },
     ];
 
     const BATCH_SIZES = [
@@ -620,10 +620,10 @@
 
             const moodObj = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
             waveState.statusText = `Волна запущена • ${moodObj.label} • ${batch.length} треков в потоке`;
-            Spicetify.showNotification?.(`🌊 Моя волна: ${moodObj.label}`);
+            Spicetify.showNotification?.(`Моя волна: ${moodObj.label}`);
         } catch (err) {
             waveState.statusText = err?.message || "Не удалось запустить волну";
-            Spicetify.showNotification?.(`🌊 ${waveState.statusText}`, true);
+            Spicetify.showNotification?.(`${waveState.statusText}`, true);
         } finally {
             waveState.loading = false;
             if (overlayRefreshFn) overlayRefreshFn();
@@ -664,12 +664,12 @@
             if (!waveState.boostedSeeds.includes(item.uri)) {
                 waveState.boostedSeeds.push(item.uri);
             }
-            waveState.statusText = `👍 Запомнил! Будет больше похожего на «${item.name || "трек"}»`;
-            Spicetify.showNotification?.("🌊 Волна: будет больше такого!");
+            waveState.statusText = `Запомнил! Будет больше похожего на «${item.name || "трек"}»`;
+            Spicetify.showNotification?.("Волна: будет больше такого!");
             if (waveState.active) refillWaveInBackground();
         } else {
-            waveState.statusText = `👎 Пропущено — подстраиваю волну дальше`;
-            Spicetify.showNotification?.("🌊 Волна: учту, меньше такого");
+            waveState.statusText = `Пропущено — подстраиваю волну дальше`;
+            Spicetify.showNotification?.("Волна: учту, меньше такого");
             Spicetify.Player.next();
         }
         if (overlayRefreshFn) overlayRefreshFn();
@@ -693,7 +693,7 @@
                         (r) => r?.uri === item.uri || r?.track?.uri === item.uri
                     );
                     if (exists) {
-                        Spicetify.showNotification?.(`⚡ Уже есть в «${targetName}»`);
+                        Spicetify.showNotification?.(`Уже есть в «${targetName}»`);
                         return;
                     }
                 } catch (_) {}
@@ -705,14 +705,14 @@
                         await playlistApi.add(targetUri, [item.uri], {});
                     }
                 }
-                Spicetify.showNotification?.(`✅ Добавлено в «${targetName}»: ${item.name || ""}`);
+                Spicetify.showNotification?.(`Добавлено в «${targetName}»: ${item.name || ""}`);
             } else {
                 if (Spicetify.Platform.LibraryAPI?.add) {
                     await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri] });
                 } else {
                     Spicetify.Player.toggleHeart();
                 }
-                Spicetify.showNotification?.(`❤️ Добавлено в Любимые треки`);
+                Spicetify.showNotification?.(`Добавлено в Любимые треки`);
             }
             waveState.knownLibraryUris.add(item.uri);
             if (!waveState.boostedSeeds.includes(item.uri)) {
@@ -720,7 +720,7 @@
             }
         } catch (err) {
             console.warn("[MyWave] Add to playlist failed:", err);
-            Spicetify.showNotification?.("❌ Не удалось добавить трек в плейлист", true);
+            Spicetify.showNotification?.("Не удалось добавить трек в плейлист", true);
         }
     }
 
@@ -1302,10 +1302,10 @@
     // Визуалайзеры в центре пульта. Пульсация синхронизирована с BPM текущего трека
     // (BPM приходит из MetadataExtensionsAPI при сборке волны; без него — 110 BPM).
     const VISUALIZERS = [
-        { id: "orb", label: "🔮 Сфера" },
-        { id: "rings", label: "📡 Пульс-кольца" },
-        { id: "blob", label: "🫧 Жидкий блоб" },
-        { id: "particles", label: "✨ Частицы" },
+        { id: "orb", label: "Сфера" },
+        { id: "rings", label: "Пульс-кольца" },
+        { id: "blob", label: "Жидкий блоб" },
+        { id: "particles", label: "Частицы" },
     ];
 
     function hexToRgb(hex) {
@@ -1592,7 +1592,7 @@
         minimizeBtn.type = "button";
         minimizeBtn.title = "Спрятать пульт, волна продолжит играть (Esc)";
         minimizeBtn.addEventListener("click", () => closeOverlay(false));
-        const closeBtn = el("button", "sf-mw-top-btn close", "✕ Закрыть");
+        const closeBtn = el("button", "sf-mw-top-btn close", "Закрыть");
         closeBtn.type = "button";
         closeBtn.title = "Закрыть пульт и поставить волну на паузу";
         closeBtn.addEventListener("click", () => closeOverlay(true));
@@ -1674,14 +1674,14 @@
 
         const actions = el("div", "sf-mw-actions");
         const targetPlaylistLabel = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "Любимые";
-        const addPlBtn = el("button", "sf-mw-fb-btn add", `⚡ В «${targetPlaylistLabel}»`);
+        const addPlBtn = el("button", "sf-mw-fb-btn add", `В «${targetPlaylistLabel}»`);
         addPlBtn.type = "button";
         addPlBtn.title = "Добавить текущий трек в целевой плейлист";
         addPlBtn.addEventListener("click", () => addCurrentTrackToTargetPlaylist());
-        const likeBtn = el("button", "sf-mw-fb-btn like", "👍 Больше такого");
+        const likeBtn = el("button", "sf-mw-fb-btn like", "Больше такого");
         likeBtn.type = "button";
         likeBtn.addEventListener("click", () => recordWaveFeedback(true));
-        const dislikeBtn = el("button", "sf-mw-fb-btn dislike", "👎 Не то");
+        const dislikeBtn = el("button", "sf-mw-fb-btn dislike", "Не то");
         dislikeBtn.type = "button";
         dislikeBtn.addEventListener("click", () => recordWaveFeedback(false));
         actions.append(addPlBtn, likeBtn, dislikeBtn);
@@ -1762,7 +1762,7 @@
 
         const advanced = document.createElement("details");
         advanced.className = "sf-mw-advanced";
-        advanced.appendChild(el("summary", null, "⚙ Тонкая настройка"));
+        advanced.appendChild(el("summary", null, "Тонкая настройка"));
         const advGrid = el("div", "sf-mw-grid");
         advGrid.append(
             buildOptionCard("Разнообразие артистов", ARTIST_VARIETY, "artistVariety"),
@@ -1779,7 +1779,7 @@
         // ---- Плавающая панель применения ----
         const applyBar = el("div", "sf-mw-applybar");
         applyBar.appendChild(el("span", null, "Настройки изменены"));
-        const applyBtn = el("button", null, "🌊 Применить");
+        const applyBtn = el("button", null, "Применить");
         applyBtn.type = "button";
         applyBtn.addEventListener("click", () => startOrRefreshWave());
         applyBar.appendChild(applyBtn);
@@ -1803,11 +1803,11 @@
 
             orbBtn.classList.toggle("dirty", Boolean(waveState.dirty && !waveState.loading));
             orbLabel.textContent = waveState.loading
-                ? "⏳ Настраиваю…"
+                ? "Настраиваю…"
                 : waveState.dirty
-                ? "🌊 Применить"
+                ? "Применить"
                 : waveState.active
-                ? "🌊 Обновить волну"
+                ? "Обновить волну"
                 : "▶ Моя волна";
             orbSub.textContent = waveState.loading ? "подбираю треки" : mood.label;
             statusEl.textContent = waveState.dirty
@@ -1846,7 +1846,7 @@
                 nowArtist.textContent = Array.isArray(item.artists)
                     ? item.artists.map((a) => a?.name).filter(Boolean).join(", ")
                     : "";
-                nowTag.textContent = waveOn ? "🌊 Играет из волны" : "Сейчас играет";
+                nowTag.textContent = waveOn ? "Играет из волны" : "Сейчас играет";
                 nowTag.classList.toggle("wave", waveOn);
             }
         }
@@ -1868,7 +1868,7 @@
     try {
         if (Spicetify.Topbar?.Button) {
             new Spicetify.Topbar.Button(
-                "🌊 Моя волна (бесконечный поток под твой вкус)",
+                "Моя волна (бесконечный поток под твой вкус)",
                 ICON_WAVE_SVG,
                 openOverlay,
                 false
@@ -1877,7 +1877,7 @@
     } catch (_) {}
 
     try {
-        new Spicetify.Menu.Item("🌊 Моя волна", false, openOverlay).register();
+        new Spicetify.Menu.Item("Моя волна", false, openOverlay).register();
     } catch (_) {}
 
     window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState };
