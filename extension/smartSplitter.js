@@ -1077,11 +1077,12 @@
 
     // Кнопка в верхней панели Spotify (Topbar)
     if (Spicetify.Topbar?.Button) {
-        new Spicetify.Topbar.Button(
+        const btn = new Spicetify.Topbar.Button(
             "🧬 Smart Splitter — Авто-сортировка плейлистов по вайбу и BPM",
             ICON_SPLIT_SVG,
             () => openSplitterModal("")
         );
+        (window.__sfHub = window.__sfHub || []).push({ id: "splitter", title: "Smart Splitter", desc: "Разобрать плейлист по вайбу и BPM", group: "playlists", order: 1, icon: ICON_SPLIT_SVG, open: () => openSplitterModal(""), button: btn });
     }
 
     console.log("[SmartSplitter] Плагин авто-сортировки плейлистов успешно загружен.");

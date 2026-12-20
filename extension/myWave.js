@@ -3687,12 +3687,14 @@
     // ------------------------------------------------------------------
     try {
         if (Spicetify.Topbar?.Button) {
-            new Spicetify.Topbar.Button(
+            const btn = new Spicetify.Topbar.Button(
                 "Моя волна (бесконечный поток под твой вкус)",
                 ICON_WAVE_SVG,
                 openOverlay,
                 false
             );
+            // Группа кнопок SpotiFeatures (buttonHub.js) соберёт её в общее меню
+            (window.__sfHub = window.__sfHub || []).push({ id: "wave", title: "Моя волна", desc: "Бесконечный поток под твой вкус", group: "music", order: 1, icon: ICON_WAVE_SVG, open: openOverlay, button: btn });
         }
     } catch (_) {}
 

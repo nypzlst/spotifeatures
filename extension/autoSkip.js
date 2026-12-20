@@ -269,4 +269,5 @@
     try {
         if (Spicetify.Menu && Spicetify.Menu.Item) new Spicetify.Menu.Item("⏭ Авто-скип", false, open).register();
     } catch (_) {}
+    (window.__sfHub = window.__sfHub || []).push({ id: "autoskip", title: "Авто-скип", desc: "Sped up, караоке, скиты, чёрный список", group: "settings", order: 1, icon: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.2v9.6a.7.7 0 0 0 1.1.6L9 9v3.8a.7.7 0 0 0 1.1.6l5.6-4.8a.7.7 0 0 0 0-1.1L10.1 2.7A.7.7 0 0 0 9 3.2V7L3.1 2.6A.7.7 0 0 0 2 3.2z"/></svg>', open });
 })();

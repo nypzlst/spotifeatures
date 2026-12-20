@@ -1501,11 +1501,12 @@
 
     // Кнопка палитры 🎨 в верхней панели Spotify (Topbar)
     if (Spicetify.Topbar?.Button) {
-        new Spicetify.Topbar.Button(
+        const btn = new Spicetify.Topbar.Button(
             "🎨 Тема и аниме-фон Spotify (Theme Studio)",
             ICON_PALETTE_SVG,
             () => openThemeStudioModal()
         );
+        (window.__sfHub = window.__sfHub || []).push({ id: "theme", title: "Тема и фон", desc: "Обои, GIF/MP4, акцентный цвет", group: "look", order: 1, icon: ICON_PALETTE_SVG, open: () => openThemeStudioModal(), button: btn });
     } else if (Spicetify.Playbar?.Button) {
         new Spicetify.Playbar.Button(
             "🎨 Тема и фон Spotify",

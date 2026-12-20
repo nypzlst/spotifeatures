@@ -848,11 +848,12 @@
 
     // Кнопка в верхней панели Spotify (Topbar)
     if (Spicetify.Topbar?.Button) {
-        new Spicetify.Topbar.Button(
+        const btn = new Spicetify.Topbar.Button(
             "🧹 Умный чистильщик скрытых дубликатов",
             ICON_CLEAN_SVG,
             () => openDeduplicatorModal("")
         );
+        (window.__sfHub = window.__sfHub || []).push({ id: "dedup", title: "Чистка дубликатов", desc: "Найти скрытые повторы в плейлисте", group: "playlists", order: 2, icon: ICON_CLEAN_SVG, open: () => openDeduplicatorModal(""), button: btn });
     }
 
     console.log("[SmartDeduplicator] Плагин очистки скрытых дубликатов успешно загружен.");
