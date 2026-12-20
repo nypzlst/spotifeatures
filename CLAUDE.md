@@ -43,6 +43,7 @@ Installed to `%APPDATA%\spicetify\Extensions\` and enabled in `%APPDATA%\spiceti
 - `IDEAS.md` — saved roadmap of future feature ideas.
 
 ## Important Constraints & Gotchas
+0. **Window drag (`-webkit-app-region`)**: Spotify subtracts every `no-drag` area from every `drag` area regardless of nesting/order (its own drag strip is `.body-drag-top`, 60px). Never put `no-drag` on a full-screen overlay — mark only clickable elements (buttons, inputs, custom click targets) `no-drag`.
 1. **Performance**: Avoid global CSS `:has(...)`, universal `*` rules, `backdrop-filter` on scrollable panels, or unthrottled `MutationObserver` on `document.body` (causes sidebar resize and profile menu lag).
 2. **Spotify 1.3.14 APIs**: Public Web API `v1/search` and `v1/audio-features` are restricted; use Pathfinder GraphQL, `CosmosAsync` (`inspiredby-mix/v2/seed_to_playlist`), `MetadataExtensionsAPI`, and `Spicetify.Platform.*` APIs.
 3. **Deploying changes locally**:

@@ -60,7 +60,14 @@ const btnByText = (w, txt) => Array.from(w.document.querySelectorAll("#sf-mywave
         await sleep(450);
         check("wave started from internal context", st.ctx.startsWith("spotify:internal:spotifeatures-wave") && st.playing);
         const css = w.document.getElementById("sf-mywave-css").textContent;
-        check("overlay is no-drag (clicks not eaten by window drag region)", /-webkit-app-region:\s*no-drag/.test(css));
+        // Spotify вычитает no-drag из drag независимо от вложенности: no-drag на весь оверлей = окно не тянется
+        const rootRule = ((css.replace(/\/\*[\s\S]*?\*\//g, "").match(/#sf-mywave-overlay\s*\{([^}]*)\}/) || [])[1] || "").trim();
+        check("overlay itself has no app-region (a full-screen no-drag would cancel every drag region)", rootRule && !/app-region/.test(rootRule), rootRule.slice(0, 80));
+        check("clickable things are no-drag (clicks not eaten by window drag region)",
+            /:is\(button, input[^)]*\.sf-mw-orb-wrap[^)]*\)\s*\{\s*-webkit-app-region:\s*no-drag/.test(css));
+        const drag = ov(w).querySelector(".sf-mw-drag");
+        check("window can be dragged by the top: full-width drag strip is the overlay's first child",
+            drag && ov(w).firstElementChild === drag && /\.sf-mw-drag\s*\{[^}]*-webkit-app-region:\s*drag/.test(css) && /\.sf-mw-drag\s*\{[^}]*left:\s*0[^}]*right:\s*0/.test(css));
         btnByText(w, "Выключить волну").click();
         check("«Выключить волну» closes overlay", !ov(w));
         check("«Выключить волну» pauses the wave track", st.pauses === 1 && !st.playing);
