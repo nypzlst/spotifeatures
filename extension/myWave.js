@@ -1790,6 +1790,18 @@
             #${OVERLAY_ID}::-webkit-scrollbar { width: 0; height: 0; display: none; }
             @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
             #${OVERLAY_ID} button { -webkit-app-region: no-drag; font-family: inherit; }
+            /* Полоса перетаскивания окна на всю ширину над шапкой: оверлей целиком no-drag
+               (иначе Windows съедает клики), и без неё окно Spotify нельзя было утащить за верх.
+               Кнопки (no-drag, идут в DOM позже) вырезаются из неё; прокручивается вместе с шапкой,
+               чтобы не перекрывать ползунки и фильтры ниже. */
+            .sf-mw-drag {
+                position: absolute;
+                top: 0;
+                left: 0;
+                right: 0;
+                height: 84px;
+                -webkit-app-region: drag;
+            }
 
             /* Фон: размытая обложка + свечение цветов настроения (статичные слои, без backdrop-filter) */
             .sf-mw-bg {
@@ -2964,6 +2976,7 @@
 
         const root = el("div");
         root.id = OVERLAY_ID;
+        root.appendChild(el("div", "sf-mw-drag")); // первым: всё, что no-drag и идёт позже, вырезается из полосы
 
         const bg = el("div", "sf-mw-bg");
         const bgCover = el("img", "sf-mw-bg-cover");

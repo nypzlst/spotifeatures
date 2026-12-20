@@ -61,6 +61,10 @@ const btnByText = (w, txt) => Array.from(w.document.querySelectorAll("#sf-mywave
         check("wave started from internal context", st.ctx.startsWith("spotify:internal:spotifeatures-wave") && st.playing);
         const css = w.document.getElementById("sf-mywave-css").textContent;
         check("overlay is no-drag (clicks not eaten by window drag region)", /-webkit-app-region:\s*no-drag/.test(css));
+        const drag = ov(w).querySelector(".sf-mw-drag");
+        check("window can be dragged by the top: full-width drag strip is the overlay's first child",
+            drag && ov(w).firstElementChild === drag && /\.sf-mw-drag\s*\{[^}]*-webkit-app-region:\s*drag/.test(css) && /\.sf-mw-drag\s*\{[^}]*left:\s*0[^}]*right:\s*0/.test(css));
+        check("header buttons stay clickable over the drag strip", /button\s*\{[^}]*-webkit-app-region:\s*no-drag/.test(css) && !!btnByText(w, "Свернуть"));
         btnByText(w, "Выключить волну").click();
         check("«Выключить волну» closes overlay", !ov(w));
         check("«Выключить волну» pauses the wave track", st.pauses === 1 && !st.playing);
