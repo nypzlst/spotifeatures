@@ -18,6 +18,8 @@
 
     const SETTINGS_KEY = "sf:myWaveSettings_v1";
     const SESSION_KEY = "sf:myWaveSession_v1"; // пул текущей волны — переживает перезапуск Spotify
+    const TASTE_KEY = "sf:myWaveTaste_v1";     // память вкуса: лайки, «не то», скипы — между запусками
+    const PRESETS_KEY = "sf:myWavePresets_v1"; // свои сохранённые пресеты
     const OVERLAY_ID = "sf-mywave-overlay";
     const EXT = {
         TRACK_DESCRIPTOR: 6,
@@ -152,6 +154,7 @@
             visualizer: "orb",
             experimental: false,
             expRef: null,
+            tasteMemory: "on",
         };
         try {
             const raw = Spicetify.LocalStorage.get(SETTINGS_KEY);
@@ -193,7 +196,6 @@
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
         addBusy: false,
         artistScores: new Map(), // artistLower -> delta (-100 .. +100)
-        boostedSeeds: [],        // URIs лайкнутых треков текущей волны
         lastTrackUri: "",
         lastTrackStartMs: 0,
         refillInFlight: false,
@@ -727,7 +729,105 @@
     };
 
     // Сдвиги порогов от ранних скипов в текущей сессии
-    const expTuning = { bpmShift: 0, energyShift: 0, valenceShift: 0, skips: [], liked: [], disliked: [] };
+    // ---- Память вкуса: отдельно для каждого настроения/пресета (лайк в «Чилле» не тянет «Рейв») ----
+    const tasteByMood = {};
+    function moodTaste(mood) {
+        const m = mood || waveState.settings?.mood || "mix";
+        if (!tasteByMood[m]) tasteByMood[m] = { bpmShift: 0, energyShift: 0, valenceShift: 0, liked: [], disliked: [], seeds: [] };
+        return tasteByMood[m];
+    }
+    const expTuning = { skips: [] };
+    for (const key of ["bpmShift", "energyShift", "valenceShift", "liked", "disliked"]) {
+        Object.defineProperty(expTuning, key, {
+            get: () => moodTaste()[key],
+            set: (v) => { moodTaste()[key] = v; scheduleTasteSave(); },
+        });
+    }
+    // Лайкнутые треки как семена — тоже по настроению
+    Object.defineProperty(waveState, "boostedSeeds", { get: () => moodTaste().seeds, configurable: true });
+
+    let tasteSaveTimer = 0;
+    function scheduleTasteSave() {
+        clearTimeout(tasteSaveTimer);
+        tasteSaveTimer = setTimeout(saveTaste, 300);
+    }
+    function saveTaste() {
+        if (waveState.settings.tasteMemory === "off") return;
+        try {
+            const moods = {};
+            for (const [m, t] of Object.entries(tasteByMood)) {
+                moods[m] = {
+                    bpmShift: t.bpmShift, energyShift: t.energyShift, valenceShift: t.valenceShift,
+                    liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10),
+                };
+            }
+            const artists = Array.from(waveState.artistScores.entries()).filter(([, v]) => Math.abs(v) >= 3).slice(-400);
+            Spicetify.LocalStorage.set(TASTE_KEY, JSON.stringify({ v: 1, savedAt: Date.now(), artists, moods }));
+        } catch (_) {}
+    }
+    function loadTaste() {
+        if (waveState.settings.tasteMemory === "off") return;
+        try {
+            const d = JSON.parse(Spicetify.LocalStorage.get(TASTE_KEY) || "null");
+            if (!d || d.v !== 1) return;
+            // Старое потихоньку забывается: −3% в день
+            const days = Math.max(0, (Date.now() - (d.savedAt || Date.now())) / 86400000);
+            const decay = Math.pow(0.97, days);
+            for (const [k, v] of d.artists || []) {
+                const val = Math.round(v * decay);
+                if (Math.abs(val) >= 3) waveState.artistScores.set(k, val);
+            }
+            for (const [m, t] of Object.entries(d.moods || {})) {
+                const cur = moodTaste(m);
+                cur.bpmShift = (Number(t.bpmShift) || 0) * decay;
+                cur.energyShift = (Number(t.energyShift) || 0) * decay;
+                cur.valenceShift = (Number(t.valenceShift) || 0) * decay;
+                cur.liked = Array.isArray(t.liked) ? t.liked : [];
+                cur.disliked = Array.isArray(t.disliked) ? t.disliked : [];
+                cur.seeds = Array.isArray(t.seeds) ? t.seeds.filter((u) => typeof u === "string") : [];
+            }
+        } catch (_) {}
+    }
+    function forgetTaste() {
+        for (const k of Object.keys(tasteByMood)) delete tasteByMood[k];
+        waveState.artistScores.clear();
+        expTuning.skips = [];
+        try { Spicetify.LocalStorage.set(TASTE_KEY, ""); } catch (_) {}
+    }
+    function tasteSummary() {
+        let liked = 0, disliked = 0, tuned = 0;
+        for (const t of Object.values(tasteByMood)) {
+            liked += t.liked.length || t.seeds.length;
+            disliked += t.disliked.length;
+            if (t.bpmShift || t.energyShift || t.valenceShift) tuned++;
+        }
+        const artists = Array.from(waveState.artistScores.values());
+        return { liked, disliked, tuned, up: artists.filter((v) => v > 0).length, down: artists.filter((v) => v < 0).length };
+    }
+    loadTaste();
+
+    // ---- Свои пресеты: именованные наборы всех настроек волны ----
+    const PRESET_FIELDS = ["mood", "familiarity", "tempo", "duration", "sound", "vibe", "vocal", "source",
+        "artistVariety", "order", "versions", "explicit", "batchSize", "experimental", "expRef"];
+    function loadUserPresets() {
+        try {
+            const arr = JSON.parse(Spicetify.LocalStorage.get(PRESETS_KEY) || "[]");
+            return Array.isArray(arr) ? arr.filter((p) => p && typeof p.name === "string" && p.settings) : [];
+        } catch (_) {
+            return [];
+        }
+    }
+    function saveUserPresets(list) {
+        try { Spicetify.LocalStorage.set(PRESETS_KEY, JSON.stringify(list.slice(0, 24))); } catch (_) {}
+    }
+    function snapshotSettings(st) {
+        const out = {};
+        for (const k of PRESET_FIELDS) out[k] = st[k] && typeof st[k] === "object" ? { ...st[k] } : st[k];
+        return out;
+    }
+    function presetEquals(a, b) {
+        return PRESET_FIELDS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
+    }
 
     // Пресеты настроений для Experimental: что именно ставит каждая плитка
     const MOOD_PRESETS = {
@@ -1235,6 +1335,7 @@
             const mid = (tg.valence[0] + tg.valence[1]) / 2;
             expTuning.valenceShift = clamp(expTuning.valenceShift + sign * clamp((snap.valence - mid) * 0.3, 0.06), 0.25);
         }
+        scheduleTasteSave();
         return snap;
     }
 
@@ -1251,6 +1352,7 @@
         const s3 = expTuning.skips;
         if (s3.length >= 2 && s3.filter((x) => x.slow).length >= 2) expTuning.bpmShift = Math.min(25, expTuning.bpmShift + 6);
         if (s3.length >= 2 && s3.filter((x) => x.quiet).length >= 2) expTuning.energyShift = Math.min(0.2, expTuning.energyShift + 0.05);
+        scheduleTasteSave();
         if (s3.filter((x) => x.slow || x.quiet).length >= 2) {
             expTuning.skips = [];
             if (waveState.active) refillWaveInBackground();
@@ -1477,6 +1579,7 @@
             waveState.artistScores.set(key, Math.max(-100, Math.min(100, cur + delta)));
         }
 
+        scheduleTasteSave();
         const exp = Boolean(waveState.settings.experimental);
         const describe = (snap) => {
             const bits = [];
@@ -1829,7 +1932,7 @@
             }
             .sf-mw-ref { margin-bottom: 12px; }
             .sf-mw-ref-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-            .sf-mw-ref-input {
+            .sf-mw-ref-input, .sf-mw-mp-name {
                 flex: 1 1 260px;
                 height: 38px;
                 padding: 0 14px;
@@ -1841,7 +1944,7 @@
                 font-size: 14px;
                 outline: none;
             }
-            .sf-mw-ref-input:focus { border-color: rgba(255, 255, 255, 0.35); }
+            .sf-mw-ref-input:focus, .sf-mw-mp-name:focus { border-color: rgba(255, 255, 255, 0.35); }
             .sf-mw-ref-chip { display: flex; align-items: center; gap: 6px; }
             .sf-mw-ref-cur {
                 padding: 7px 12px;
@@ -1955,6 +2058,85 @@
                 transition: background 0.15s, color 0.15s;
             }
             .sf-mw-viz-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+            .sf-mw-viz-btn.fs { display: inline-flex; align-items: center; padding: 6px 10px; }
+            .sf-mw-fs {
+                position: fixed;
+                inset: 0;
+                z-index: 60;
+                background:
+                    radial-gradient(60% 60% at 50% 50%, color-mix(in srgb, var(--mw-c1) 22%, transparent) 0%, transparent 70%),
+                    #05060a;
+                cursor: none;
+            }
+            .sf-mw-fs:not(.idle) { cursor: default; }
+            .sf-mw-fs-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+            .sf-mw-fs-head {
+                position: absolute;
+                top: 7vh;
+                left: 0;
+                right: 0;
+                text-align: center;
+                pointer-events: none;
+                text-shadow: 0 2px 24px rgba(0, 0, 0, 0.6);
+            }
+            .sf-mw-fs-title { font-size: clamp(26px, 3.6vw, 56px); font-weight: 800; letter-spacing: -0.01em; padding: 0 8vw; }
+            .sf-mw-fs-artist { margin-top: 8px; font-size: clamp(15px, 1.6vw, 24px); color: rgba(255, 255, 255, 0.7); }
+            .sf-mw-fs-hint {
+                position: absolute;
+                bottom: 4vh;
+                left: 0;
+                right: 0;
+                text-align: center;
+                font-size: 13px;
+                color: rgba(255, 255, 255, 0.45);
+                transition: opacity 0.6s;
+            }
+            .sf-mw-fs.idle .sf-mw-fs-hint { opacity: 0; }
+            .sf-mw-mp-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+            .sf-mw-mp-chip {
+                display: inline-flex;
+                align-items: center;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.06);
+                overflow: hidden;
+            }
+            .sf-mw-mp-chip.active { background: linear-gradient(135deg, var(--mw-c1), var(--mw-c2)); border-color: transparent; }
+            .sf-mw-mp-go {
+                padding: 9px 6px 9px 16px;
+                border: 0;
+                background: transparent;
+                color: #fff;
+                font-size: 14.5px;
+                font-weight: 700;
+                cursor: pointer;
+            }
+            .sf-mw-mp-del {
+                width: 30px;
+                height: 36px;
+                border: 0;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.45);
+                font-size: 16px;
+                cursor: pointer;
+            }
+            .sf-mw-mp-del:hover { color: #fff; }
+            .sf-mw-mp-chip:hover { border-color: rgba(255, 255, 255, 0.3); }
+            .sf-mw-mp-add {
+                padding: 9px 15px;
+                border-radius: 999px;
+                border: 1px dashed rgba(255, 255, 255, 0.3);
+                background: transparent;
+                color: rgba(255, 255, 255, 0.8);
+                font-size: 14px;
+                font-weight: 700;
+                cursor: pointer;
+            }
+            .sf-mw-mp-add:hover { color: #fff; border-color: rgba(255, 255, 255, 0.55); }
+            .sf-mw-mp-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+            .sf-mw-mp-name { flex: 0 1 340px; }
+            .sf-mw-taste-text { font-size: 13px; line-height: 1.45; color: rgba(255, 255, 255, 0.65); margin-bottom: 10px; }
+            .sf-mw-pill.danger:hover { background: rgba(244, 63, 94, 0.25); border-color: rgba(244, 63, 94, 0.6); }
             .sf-mw-viz-btn.active { background: rgba(255, 255, 255, 0.92); color: #0b0c10; }
             .sf-mw-bg-cover:not([src]) { display: none; }
             .sf-mw-status {
@@ -2409,12 +2591,13 @@
 
     function startOrbAnimation(canvas) {
         if (orbAnimId) cancelAnimationFrame(orbAnimId);
-        const ctx = canvas.getContext("2d");
+        const baseCtx = canvas.getContext("2d");
+        let ctx = baseCtx; // в полноэкранном режиме рисуем тем же кодом в большой холст
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const SIZE = 300;
         canvas.width = SIZE * dpr;
         canvas.height = SIZE * dpr;
-        ctx.scale(dpr, dpr);
+        baseCtx.scale(dpr, dpr);
         const cx = SIZE / 2;
         const cy = SIZE / 2;
         let t = 0;
@@ -2636,12 +2819,31 @@
             // удар — мгновенно, спад — плавно (иначе пульс запаздывает за битом)
             smoothPulse = pulse > smoothPulse ? pulse : smoothPulse + (pulse - smoothPulse) * 0.45;
 
-            ctx.clearRect(0, 0, SIZE, SIZE);
+            const fs = waveState.fsCanvas && waveState.fsCanvas.isConnected ? waveState.fsCanvas : null;
+            if (fs) {
+                // Полный экран: тот же рисунок 300×300, увеличенный и по центру (векторно, без мыла)
+                const W = fs.clientWidth || window.innerWidth;
+                const H = fs.clientHeight || window.innerHeight;
+                if (fs.width !== Math.round(W * dpr) || fs.height !== Math.round(H * dpr)) {
+                    fs.width = Math.round(W * dpr);
+                    fs.height = Math.round(H * dpr);
+                }
+                const fctx = fs.getContext("2d");
+                fctx.setTransform(1, 0, 0, 1, 0, 0);
+                fctx.clearRect(0, 0, fs.width, fs.height);
+                const k = (Math.min(W, H * 0.74) / SIZE) * 0.95; // место сверху под название трека
+                fctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - (SIZE / 2) * k), dpr * (H * 0.57 - (SIZE / 2) * k));
+                ctx = fctx;
+            } else {
+                ctx = baseCtx;
+                ctx.clearRect(0, 0, SIZE, SIZE);
+            }
             const style = waveState.settings.visualizer || "orb";
             if (style === "rings") drawRings(mood, smoothPulse, beat, isPlaying, bar);
             else if (style === "blob") drawBlob(mood, smoothPulse);
             else if (style === "particles") drawParticles(mood, smoothPulse, beat, isPlaying);
             else drawOrb(mood, smoothPulse, isPlaying);
+            ctx = baseCtx;
 
             orbAnimId = requestAnimationFrame(frame);
         }
@@ -2672,6 +2874,8 @@
             clearWaveSession();
             waveState.statusText = "Волна на паузе — жми на сферу, чтобы продолжить";
         }
+        waveState.fsCanvas = null;
+        try { if (document.fullscreenElement) document.exitFullscreen(); } catch (_) {}
         document.getElementById(OVERLAY_ID)?.remove();
         window.__sfWindowControls?.release("mywave");
         if (orbAnimId) {
@@ -2771,6 +2975,65 @@
             vizBar.appendChild(b);
             return b;
         });
+        const fsBtn = el("button", "sf-mw-viz-btn fs");
+        fsBtn.type = "button";
+        fsBtn.title = "Визуалайзер на весь экран (Esc — выйти)";
+        fsBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>`;
+        fsBtn.addEventListener("click", (e) => { e.stopPropagation(); openFullscreenViz(); });
+        vizBar.appendChild(fsBtn);
+
+        // ---- Полноэкранный визуалайзер ----
+        let fsLayer = null;
+        let fsTitle = null;
+        let fsArtist = null;
+        let fsIdleTimer = 0;
+        function fsShowCursor() {
+            if (!fsLayer) return;
+            fsLayer.classList.remove("idle");
+            clearTimeout(fsIdleTimer);
+            fsIdleTimer = setTimeout(() => fsLayer && fsLayer.classList.add("idle"), 2500);
+        }
+        function openFullscreenViz() {
+            if (fsLayer) return;
+            fsLayer = el("div", "sf-mw-fs");
+            const fsCanvas = document.createElement("canvas");
+            fsCanvas.className = "sf-mw-fs-canvas";
+            const head = el("div", "sf-mw-fs-head");
+            fsTitle = el("div", "sf-mw-fs-title", "");
+            fsArtist = el("div", "sf-mw-fs-artist", "");
+            head.append(fsTitle, fsArtist);
+            const hint = el("div", "sf-mw-fs-hint", "Esc или клик — выйти · двойной клик — во весь монитор");
+            fsLayer.append(fsCanvas, head, hint);
+            fsLayer.addEventListener("click", () => {
+                clearTimeout(fsClickTimer);
+                fsClickTimer = setTimeout(closeFullscreenViz, 260);
+            });
+            fsLayer.addEventListener("dblclick", (e) => {
+                e.stopPropagation();
+                clearTimeout(fsClickTimer);
+                try {
+                    if (document.fullscreenElement) document.exitFullscreen();
+                    else fsLayer.requestFullscreen?.();
+                } catch (_) {}
+            });
+            fsLayer.addEventListener("mousemove", fsShowCursor);
+            root.appendChild(fsLayer);
+            waveState.fsCanvas = fsCanvas;
+            fsShowCursor();
+            refreshUi();
+        }
+        function closeFullscreenViz() {
+            clearTimeout(fsClickTimer);
+            if (!fsLayer) return;
+            try { if (document.fullscreenElement) document.exitFullscreen(); } catch (_) {}
+            clearTimeout(fsIdleTimer);
+            fsLayer.remove();
+            fsLayer = null;
+            waveState.fsCanvas = null;
+        }
+        // одиночный клик закрывает, двойной — во весь монитор (ждём, не двойной ли это клик)
+        let fsClickTimer = 0;
+
         orbCol.append(orbWrap, orbBtn, vizBar, statusEl, expLine, summaryEl);
 
         const nowBox = el("div", "sf-mw-now");
@@ -3043,6 +3306,86 @@
         moodSection.append(moodTitle, moodGrid);
         shell.appendChild(moodSection);
 
+        // ---- Мои пресеты ----
+        const myPresetsSection = el("div", "sf-mw-section sf-mw-mypresets");
+        const myTitle = el("div", "sf-mw-section-title", "Мои пресеты");
+        myTitle.appendChild(el("small", null, "все настройки волны под одним именем — клик запускает волну"));
+        const myRow = el("div", "sf-mw-mp-row");
+        const mySaveBtn = el("button", "sf-mw-mp-add", "+ Сохранить текущие");
+        mySaveBtn.type = "button";
+        const mySaveForm = el("div", "sf-mw-mp-form");
+        const myName = el("input", "sf-mw-mp-name");
+        myName.placeholder = "Название, например: Кач, Работа, Ночь";
+        myName.maxLength = 32;
+        const myOk = el("button", "sf-mw-pill", "Сохранить");
+        myOk.type = "button";
+        const myCancel = el("button", "sf-mw-pill", "Отмена");
+        myCancel.type = "button";
+        mySaveForm.append(myName, myOk, myCancel);
+        myPresetsSection.append(myTitle, myRow, mySaveForm);
+        shell.appendChild(myPresetsSection);
+
+        let presetFormOpen = false;
+        const setPresetForm = (open) => {
+            presetFormOpen = open;
+            mySaveForm.style.display = open ? "" : "none";
+            mySaveBtn.style.display = open ? "none" : "";
+            if (open) { myName.value = ""; setTimeout(() => myName.focus(), 0); }
+        };
+        setPresetForm(false);
+        mySaveBtn.addEventListener("click", () => setPresetForm(true));
+        myCancel.addEventListener("click", () => setPresetForm(false));
+        const commitPreset = () => {
+            const name = myName.value.trim();
+            if (!name) { myName.focus(); return; }
+            const list = loadUserPresets();
+            const snap = snapshotSettings(waveState.settings);
+            const same = list.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+            if (same >= 0) list[same] = { name, settings: snap };
+            else list.push({ name, settings: snap });
+            saveUserPresets(list);
+            setPresetForm(false);
+            Spicetify.showNotification?.(`Пресет «${name}» сохранён`);
+            refreshUi();
+        };
+        myOk.addEventListener("click", commitPreset);
+        myName.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") commitPreset();
+            if (e.key === "Escape") setPresetForm(false);
+        });
+
+        function renderMyPresets() {
+            const list = loadUserPresets();
+            const chips = list.map((pr) => {
+                const chip = el("div", "sf-mw-mp-chip");
+                if (presetEquals(pr.settings, waveState.settings)) chip.classList.add("active");
+                const go = el("button", "sf-mw-mp-go", pr.name);
+                go.type = "button";
+                go.title = "Применить и запустить волну";
+                go.addEventListener("click", () => {
+                    Object.assign(waveState.settings, snapshotSettings({ ...waveState.settings, ...pr.settings }));
+                    saveSettings(waveState.settings);
+                    waveState.expStats = null;
+                    startOrRefreshWave();
+                    refreshUi();
+                });
+                const del = el("button", "sf-mw-mp-del", "×");
+                del.type = "button";
+                del.title = "Удалить пресет";
+                del.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    saveUserPresets(loadUserPresets().filter((x) => x.name !== pr.name));
+                    refreshUi();
+                });
+                chip.append(go, del);
+                return chip;
+            });
+            if (!chips.length) chips.push(el("span", "sf-mw-ref-hint", "Пока пусто — настрой волну и сохрани"));
+            myRow.replaceChildren(...chips, mySaveBtn);
+        }
+        allRefreshers.push(renderMyPresets);
+
         const mainSection = el("div", "sf-mw-section");
         mainSection.appendChild(el("div", "sf-mw-section-title", "Характер волны"));
         const grid = el("div", "sf-mw-grid");
@@ -3121,6 +3464,57 @@
             buildOptionCard("Explicit-контент", EXPLICIT, "explicit"),
             buildOptionCard("Размер волны за раз", BATCH_SIZES, "batchSize")
         );
+        // Память вкуса
+        const tasteCard = el("div", "sf-mw-card sf-mw-taste");
+        tasteCard.appendChild(el("div", "sf-mw-card-title", "Память вкуса"));
+        const tasteText = el("div", "sf-mw-taste-text", "");
+        const tastePills = el("div", "sf-mw-pills");
+        const tasteOn = el("button", "sf-mw-pill", "Помнить");
+        const tasteOff = el("button", "sf-mw-pill", "Только эта сессия");
+        const tasteReset = el("button", "sf-mw-pill danger", "Забыть всё");
+        [tasteOn, tasteOff, tasteReset].forEach((b) => { b.type = "button"; });
+        tastePills.append(tasteOn, tasteOff, tasteReset);
+        tasteCard.append(tasteText, tastePills);
+        tasteOn.addEventListener("click", () => {
+            waveState.settings.tasteMemory = "on";
+            saveSettings(waveState.settings);
+            saveTaste();
+            refreshUi();
+        });
+        tasteOff.addEventListener("click", () => {
+            waveState.settings.tasteMemory = "off";
+            saveSettings(waveState.settings);
+            try { Spicetify.LocalStorage.set(TASTE_KEY, ""); } catch (_) {}
+            refreshUi();
+        });
+        let resetArmed = 0;
+        tasteReset.addEventListener("click", () => {
+            if (Date.now() - resetArmed > 3000) {
+                resetArmed = Date.now();
+                tasteReset.textContent = "Точно? Нажми ещё раз";
+                setTimeout(() => { tasteReset.textContent = "Забыть всё"; }, 3000);
+                return;
+            }
+            resetArmed = 0;
+            forgetTaste();
+            tasteReset.textContent = "Забыть всё";
+            Spicetify.showNotification?.("Волна забыла твой вкус");
+            refreshUi();
+        });
+        allRefreshers.push(() => {
+            const on = waveState.settings.tasteMemory !== "off";
+            tasteOn.classList.toggle("active", on);
+            tasteOff.classList.toggle("active", !on);
+            const t = tasteSummary();
+            const parts = [];
+            if (t.up || t.down) parts.push(`артистов: ${t.up} нравится, ${t.down} нет`);
+            if (t.liked || t.disliked) parts.push(`треков: ${t.liked} «больше такого», ${t.disliked} «не то»`);
+            if (t.tuned) parts.push(`подстроено пресетов: ${t.tuned}`);
+            tasteText.textContent = (parts.length ? parts.join(" · ") : "Пока ничего — жми «Больше такого» и «Не то», волна запомнит")
+                + (on ? "" : " (после перезапуска забудется)");
+        });
+        advGrid.appendChild(tasteCard);
+
         advanced.appendChild(advGrid);
         shell.appendChild(advanced);
 
@@ -3206,6 +3600,10 @@
                     ? item.artists.map((a) => a?.name).filter(Boolean).join(", ")
                     : "";
                 nowTag.textContent = waveOn ? "Играет из волны" : "Сейчас играет";
+                if (fsTitle) {
+                    fsTitle.textContent = nowTitle.textContent;
+                    fsArtist.textContent = nowArtist.textContent;
+                }
             }
             {
                 const curUri = Spicetify.Player.data?.item?.uri || "";
@@ -3231,7 +3629,9 @@
 
         overlayRefreshFn = refreshUi;
         escListener = (e) => {
-            if (e.key === "Escape") closeOverlay(false);
+            if (e.key !== "Escape") return;
+            if (fsLayer) { closeFullscreenViz(); return; }
+            closeOverlay(false);
         };
         document.addEventListener("keydown", escListener);
 
