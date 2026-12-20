@@ -72,6 +72,40 @@
         { id: "soft", label: "🎸 Мягкий звук" },
     ];
 
+    // Тонкая настройка волны
+    const ARTIST_VARIETY = [
+        { id: "1", label: "🎯 1 трек артиста" },
+        { id: "2", label: "⚖ До 2 треков" },
+        { id: "3", label: "🔁 До 3 треков" },
+    ];
+
+    const ORDERS = [
+        { id: "smart", label: "🧠 Как подобрала волна" },
+        { id: "smooth", label: "🌊 Плавные переходы (BPM)" },
+        { id: "shuffle", label: "🔀 Вперемешку" },
+    ];
+
+    const VERSIONS = [
+        { id: "all", label: "🌐 Любые версии" },
+        { id: "noSpeed", label: "🚫 Без sped up / slowed" },
+        { id: "original", label: "💎 Только оригиналы" },
+    ];
+
+    const EXPLICIT = [
+        { id: "allow", label: "🔞 Можно explicit" },
+        { id: "clean", label: "🧼 Без explicit" },
+    ];
+
+    const BATCH_SIZES = [
+        { id: "20", label: "20 треков" },
+        { id: "32", label: "32 трека" },
+        { id: "50", label: "50 треков" },
+    ];
+
+    // Пометки особых версий в названии трека
+    const SPEED_VERSION_RE = /(^|[^a-zа-яё0-9])(sped\s*up|speed\s*up|slowed|nightcore|daycore|reverb(ed)?)([^a-zа-яё0-9]|$)/i;
+    const NON_ORIGINAL_RE = /(^|[^a-zа-яё0-9])(remix|rmx|live|cover|karaoke|acoustic|mashup|bootleg|8d|bass\s*boosted|instrumental|acapella|a\s*cappella)([^a-zа-яё0-9]|$)/i;
+
     function loadSettings() {
         const defaults = {
             mood: "mix",
@@ -80,6 +114,12 @@
             source: "taste",
             tempo: "any",
             texture: "any",
+            artistVariety: "2",
+            order: "smart",
+            versions: "all",
+            explicit: "allow",
+            batchSize: "32",
+            visualizer: "orb",
         };
         try {
             const raw = Spicetify.LocalStorage.get(SETTINGS_KEY);
@@ -110,6 +150,7 @@
         lastTrackUri: "",
         lastTrackStartMs: 0,
         refillInFlight: false,
+        bpmByUri: new Map(),      // uri -> BPM (для пульсации визуалайзера)
         statusText: "Настрой волну и жми на сферу",
     };
 
@@ -205,7 +246,47 @@
             valence: null,
             danceability: null,
             isInstrumental: null,
+            isExplicit: t.isExplicit === true || row?.isExplicit === true,
+            isPlayable: t.isPlayable !== false && row?.isPlayable !== false,
         };
+    }
+
+    // Жёсткие фильтры из «Тонкой настройки» (до ранжирования)
+    function passesHardFilters(tr, settings) {
+        if (!tr.isPlayable) return false;
+        if (settings.explicit === "clean" && tr.isExplicit) return false;
+        if (settings.versions === "noSpeed" && SPEED_VERSION_RE.test(tr.name)) return false;
+        if (settings.versions === "original" && (SPEED_VERSION_RE.test(tr.name) || NON_ORIGINAL_RE.test(tr.name))) return false;
+        return true;
+    }
+
+    // Порядок треков внутри пачки
+    function orderBatch(picked, settings) {
+        if (picked.length < 3) return picked;
+        if (settings.order === "shuffle") return shuffleArray(picked);
+        if (settings.order !== "smooth") return picked;
+
+        // Жадная цепочка: каждый следующий трек — ближайший по BPM/энергии к предыдущему
+        const withBpm = picked.filter((t) => t.bpm > 0);
+        const noBpm = picked.filter((t) => !(t.bpm > 0));
+        if (withBpm.length < 3) return picked;
+        const chain = [withBpm.shift()];
+        while (withBpm.length) {
+            const last = chain[chain.length - 1];
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < withBpm.length; i++) {
+                const c = withBpm[i];
+                const dE = last.energy !== null && c.energy !== null ? Math.abs(last.energy - c.energy) * 40 : 0;
+                const d = Math.abs(last.bpm - c.bpm) + dE;
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            chain.push(withBpm.splice(bestIdx, 1)[0]);
+        }
+        return chain.concat(noBpm);
     }
 
     async function fetchLibraryTracks(limit = 120) {
@@ -448,12 +529,13 @@
             for (const tr of list) {
                 if (seen.has(tr.uri)) continue;
                 seen.add(tr.uri);
+                if (!passesHardFilters(tr, settings)) continue;
                 candidates.push(tr);
             }
         }
 
         if (!candidates.length) {
-            throw new Error("Spotify не вернул рекомендации для выбранного источника. Попробуй «Мой вкус».");
+            throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку» или смени источник на «Мой вкус».");
         }
 
         await enrichTracksMeta(candidates);
@@ -463,18 +545,19 @@
             .map((tr) => ({ tr, score: scoreTrackForWave(tr, settings) }))
             .sort((a, b) => b.score - a.score);
 
+        const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
         const picked = [];
         const artistCount = new Map();
         for (const { tr } of scored) {
             if (picked.length >= desiredCount) break;
             const mainArtist = (tr.artists[0] || "").toLowerCase();
             const c = artistCount.get(mainArtist) || 0;
-            if (mainArtist && c >= 2) continue;
+            if (mainArtist && c >= maxPerArtist) continue;
             artistCount.set(mainArtist, c + 1);
             picked.push(tr);
         }
 
-        return picked;
+        return orderBatch(picked, settings);
     }
 
     async function playEphemeralTracks(tracks) {
@@ -523,10 +606,12 @@
         if (overlayRefreshFn) overlayRefreshFn();
 
         try {
-            const batch = await buildWaveBatch(waveState.settings, 32);
+            const batchSize = Math.min(60, Math.max(10, parseInt(waveState.settings.batchSize, 10) || 32));
+            const batch = await buildWaveBatch(waveState.settings, batchSize);
             waveState.active = true;
             waveState.dirty = false;
             waveState.queuedUris = batch.map((t) => t.uri);
+            for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
             waveState.lastTrackUri = batch[0].uri;
             waveState.lastTrackStartMs = Date.now();
             waveState.playedUris.add(batch[0].uri);
@@ -549,10 +634,12 @@
         if (!waveState.active || waveState.refillInFlight) return;
         waveState.refillInFlight = true;
         try {
-            const batch = await buildWaveBatch(waveState.settings, 18);
+            const refillSize = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
+            const batch = await buildWaveBatch(waveState.settings, refillSize);
             if (batch.length && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
                 await Spicetify.Platform.PlayerAPI.addToQueue(batch.map((t) => ({ uri: t.uri })));
                 waveState.queuedUris.push(...batch.map((t) => t.uri));
+                for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
             }
         } catch (_) {
         } finally {
@@ -679,130 +766,305 @@
         style.id = "sf-mywave-css";
         style.textContent = `
             #${OVERLAY_ID} {
+                --mw-c1: #a855f7;
+                --mw-c2: #38bdf8;
+                --mw-c3: #f472b6;
                 position: fixed;
                 inset: 0;
                 z-index: 9998;
-                background: radial-gradient(circle at 50% 35%, rgba(22, 24, 34, 0.96) 0%, rgba(10, 11, 16, 0.98) 100%);
+                background: #07080c;
                 color: #fff;
-                display: flex;
-                flex-direction: column;
                 overflow-y: auto;
-                padding: 22px 28px 32px;
+                overflow-x: hidden;
                 box-sizing: border-box;
                 font-family: var(--encore-body-font-stack, sans-serif);
+                /* Верхняя полоса окна Spotify — зона перетаскивания (app-region: drag):
+                   без no-drag Windows «съедает» клики по кнопкам в шапке оверлея */
+                -webkit-app-region: no-drag;
+                animation: sfMwFadeIn 0.22s ease-out;
             }
+            @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
+            #${OVERLAY_ID} button { -webkit-app-region: no-drag; font-family: inherit; }
+
+            /* Фон: размытая обложка + свечение цветов настроения (статичные слои, без backdrop-filter) */
+            .sf-mw-bg {
+                position: fixed;
+                inset: 0;
+                pointer-events: none;
+                overflow: hidden;
+                z-index: 0;
+            }
+            .sf-mw-bg-cover {
+                position: absolute;
+                inset: -10%;
+                width: 120%;
+                height: 120%;
+                object-fit: cover;
+                filter: blur(70px) saturate(1.5);
+                opacity: 0.28;
+                transform: translateZ(0);
+                transition: opacity 0.6s ease;
+            }
+            .sf-mw-bg-tint {
+                position: absolute;
+                inset: 0;
+                background:
+                    radial-gradient(60% 55% at 18% 8%, color-mix(in srgb, var(--mw-c1) 34%, transparent) 0%, transparent 70%),
+                    radial-gradient(55% 50% at 88% 22%, color-mix(in srgb, var(--mw-c2) 26%, transparent) 0%, transparent 72%),
+                    radial-gradient(70% 60% at 50% 105%, color-mix(in srgb, var(--mw-c3) 22%, transparent) 0%, transparent 70%),
+                    linear-gradient(180deg, rgba(7, 8, 12, 0.35) 0%, rgba(7, 8, 12, 0.88) 60%, #07080c 100%);
+                transition: background 0.6s ease;
+            }
+
+            .sf-mw-shell {
+                position: relative;
+                z-index: 1;
+                max-width: 1100px;
+                margin: 0 auto;
+                padding: 18px 32px 120px;
+                box-sizing: border-box;
+            }
+
+            /* Шапка */
             .sf-mw-top {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 12px;
-                max-width: 980px;
-                width: 100%;
-                margin: 0 auto 12px;
+                gap: 16px;
+                min-height: 52px;
+                margin-bottom: 8px;
+            }
+            @media (max-width: 1360px) {
+                .sf-mw-top { padding-right: 132px; } /* не залезаем под кнопки окна Windows */
             }
             .sf-mw-brand {
                 display: flex;
                 align-items: center;
                 gap: 12px;
-                font-size: 30px;
+                font-size: 28px;
                 font-weight: 800;
                 letter-spacing: -0.02em;
             }
-            .sf-mw-close {
-                background: rgba(255, 255, 255, 0.12);
-                color: #fff;
-                border: 0;
+            .sf-mw-logo {
+                width: 40px;
+                height: 40px;
+                border-radius: 12px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: linear-gradient(135deg, var(--mw-c1), var(--mw-c2));
+                box-shadow: 0 6px 20px color-mix(in srgb, var(--mw-c1) 45%, transparent);
+            }
+            .sf-mw-logo svg { width: 22px; height: 22px; color: #fff; }
+            .sf-mw-live {
+                display: none;
+                align-items: center;
+                gap: 7px;
+                padding: 5px 11px;
                 border-radius: 999px;
-                padding: 10px 22px;
-                font-size: 16px;
+                font-size: 12.5px;
+                font-weight: 700;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                background: rgba(30, 215, 96, 0.14);
+                color: #4ade80;
+                border: 1px solid rgba(30, 215, 96, 0.35);
+            }
+            .sf-mw-live.on { display: inline-flex; }
+            .sf-mw-live::before {
+                content: "";
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: #22c55e;
+                box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+                animation: sfMwPulse 1.6s infinite;
+            }
+            @keyframes sfMwPulse {
+                0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); }
+                70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+                100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+            }
+            .sf-mw-top-actions { display: flex; gap: 8px; }
+            .sf-mw-top-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                height: 40px;
+                padding: 0 18px;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.08);
+                color: #fff;
+                font-size: 15px;
                 font-weight: 700;
                 cursor: pointer;
+                transition: background 0.15s, border-color 0.15s, transform 0.1s;
             }
-            .sf-mw-close:hover { background: rgba(255, 255, 255, 0.2); }
+            .sf-mw-top-btn:hover { background: rgba(255, 255, 255, 0.16); }
+            .sf-mw-top-btn:active { transform: scale(0.97); }
+            .sf-mw-top-btn.close:hover { background: rgba(244, 63, 94, 0.22); border-color: rgba(244, 63, 94, 0.6); }
+
+            /* Герой: сфера + сейчас играет */
             .sf-mw-hero {
+                display: grid;
+                grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.15fr);
+                gap: 28px;
+                align-items: center;
+                margin: 10px 0 34px;
+            }
+            @media (max-width: 860px) {
+                .sf-mw-hero { grid-template-columns: 1fr; }
+            }
+            .sf-mw-orb-col {
                 display: flex;
                 flex-direction: column;
                 align-items: center;
-                gap: 16px;
-                margin: 6px auto 22px;
+                gap: 14px;
             }
             .sf-mw-orb-wrap {
                 position: relative;
-                width: 260px;
-                height: 260px;
+                width: 300px;
+                height: 300px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 cursor: pointer;
-                transition: transform 0.2s ease;
+                transition: transform 0.25s ease;
             }
-            .sf-mw-orb-wrap:hover { transform: scale(1.03); }
+            .sf-mw-orb-wrap:hover { transform: scale(1.025); }
             .sf-mw-orb-canvas {
                 position: absolute;
                 inset: 0;
-                width: 260px;
-                height: 260px;
+                width: 300px;
+                height: 300px;
                 pointer-events: none;
             }
             .sf-mw-orb-btn {
                 position: relative;
                 z-index: 2;
-                border: 0;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 4px;
                 border-radius: 999px;
-                padding: 16px 32px;
-                background: rgba(10, 11, 16, 0.68);
-                border: 1.5px solid rgba(255, 255, 255, 0.28);
+                margin-top: -18px;
+                padding: 12px 28px;
+                background: rgba(8, 9, 14, 0.62);
+                border: 1.5px solid rgba(255, 255, 255, 0.26);
                 color: #fff;
-                font-size: 20.5px;
+                font-size: 20px;
                 font-weight: 800;
                 cursor: pointer;
-                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-                transition: border-color 0.2s, box-shadow 0.2s;
+                box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+                transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
             }
+            .sf-mw-orb-btn:hover { background: rgba(8, 9, 14, 0.78); border-color: rgba(255, 255, 255, 0.45); }
             .sf-mw-orb-btn.dirty {
                 border-color: #1ed760;
-                box-shadow: 0 0 24px rgba(30, 215, 96, 0.45);
+                box-shadow: 0 0 28px rgba(30, 215, 96, 0.5);
             }
+            .sf-mw-orb-sub {
+                font-size: 12px;
+                font-weight: 600;
+                letter-spacing: 0.04em;
+                color: rgba(255, 255, 255, 0.62);
+            }
+            .sf-mw-viz {
+                display: flex;
+                gap: 4px;
+                padding: 4px;
+                border-radius: 999px;
+                background: rgba(255, 255, 255, 0.06);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+            }
+            .sf-mw-viz-btn {
+                padding: 6px 12px;
+                white-space: nowrap;
+                border: 0;
+                border-radius: 999px;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.72);
+                font-size: 13px;
+                font-weight: 700;
+                cursor: pointer;
+                transition: background 0.15s, color 0.15s;
+            }
+            .sf-mw-viz-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+            .sf-mw-viz-btn.active { background: rgba(255, 255, 255, 0.92); color: #0b0c10; }
+            .sf-mw-bg-cover:not([src]) { display: none; }
             .sf-mw-status {
-                font-size: 17.5px;
-                color: rgba(255, 255, 255, 0.86);
+                font-size: 15.5px;
+                color: rgba(255, 255, 255, 0.82);
                 text-align: center;
+                max-width: 360px;
+                min-height: 22px;
             }
+            .sf-mw-summary {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 6px;
+            }
+            .sf-mw-summary span {
+                font-size: 12.5px;
+                font-weight: 600;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: rgba(255, 255, 255, 0.07);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                color: rgba(255, 255, 255, 0.78);
+            }
+
             .sf-mw-now {
+                position: relative;
+                display: flex;
+                flex-direction: column;
+                gap: 18px;
+                padding: 22px;
+                border-radius: 22px;
+                background: linear-gradient(160deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.035));
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+            }
+            .sf-mw-now-head {
                 display: flex;
                 align-items: center;
-                gap: 16px;
-                flex-wrap: wrap;
-                background: rgba(255, 255, 255, 0.07);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 16px;
-                padding: 14px 18px;
-                max-width: 980px;
-                width: 100%;
-                margin: 0 auto 22px;
+                gap: 18px;
+                min-width: 0;
             }
-            .sf-mw-now img {
-                width: 64px;
-                height: 64px;
-                border-radius: 10px;
-                object-fit: cover;
-                background: #222;
+            .sf-mw-cover {
+                width: 118px;
+                height: 118px;
                 flex: 0 0 auto;
+                border-radius: 14px;
+                object-fit: cover;
+                background: linear-gradient(135deg, var(--mw-c1), var(--mw-c2));
+                box-shadow: 0 14px 34px color-mix(in srgb, var(--mw-c1) 35%, rgba(0, 0, 0, 0.5));
             }
-            .sf-mw-now-meta {
-                flex: 1;
-                min-width: 160px;
-            }
-            .sf-mw-now-title {
+            .sf-mw-cover:not([src]), .sf-mw-cover[src=""] { visibility: visible; }
+            .sf-mw-now-meta { flex: 1; min-width: 0; }
+            .sf-mw-now-tag {
+                font-size: 12px;
                 font-weight: 700;
-                font-size: 18.5px;
+                letter-spacing: 0.08em;
+                text-transform: uppercase;
+                color: rgba(255, 255, 255, 0.55);
+                margin-bottom: 6px;
+            }
+            .sf-mw-now-tag.wave { color: color-mix(in srgb, var(--mw-c2) 75%, #fff); }
+            .sf-mw-now-title {
+                font-weight: 800;
+                font-size: 22px;
+                line-height: 1.2;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
             .sf-mw-now-artist {
-                font-size: 16px;
-                color: rgba(255, 255, 255, 0.72);
+                margin-top: 3px;
+                font-size: 15.5px;
+                color: rgba(255, 255, 255, 0.7);
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
@@ -810,147 +1072,484 @@
             .sf-mw-controls {
                 display: flex;
                 align-items: center;
-                gap: 8px;
-                flex-wrap: wrap;
+                justify-content: center;
+                gap: 14px;
             }
             .sf-mw-ctl-btn {
-                width: 40px;
-                height: 40px;
+                width: 44px;
+                height: 44px;
                 border-radius: 50%;
-                border: 1px solid rgba(255, 255, 255, 0.18);
-                background: rgba(255, 255, 255, 0.09);
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                background: rgba(255, 255, 255, 0.08);
                 color: #fff;
-                font-size: 17px;
                 cursor: pointer;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 transition: background 0.15s, transform 0.1s;
             }
-            .sf-mw-ctl-btn:hover { background: rgba(255, 255, 255, 0.2); transform: scale(1.06); }
+            .sf-mw-ctl-btn svg { width: 18px; height: 18px; }
+            .sf-mw-ctl-btn:hover { background: rgba(255, 255, 255, 0.18); transform: scale(1.06); }
             .sf-mw-ctl-btn.play {
+                width: 58px;
+                height: 58px;
                 background: #fff;
                 color: #090a0d;
                 border-color: #fff;
-                font-size: 18px;
+                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
             }
+            .sf-mw-ctl-btn.play svg { width: 22px; height: 22px; }
+            .sf-mw-actions {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 8px;
+            }
+            .sf-mw-fb-btn {
+                height: 40px;
+                padding: 0 12px;
+                border-radius: 12px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.07);
+                color: #fff;
+                font-size: 14px;
+                font-weight: 700;
+                cursor: pointer;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                transition: background 0.15s, border-color 0.15s;
+            }
+            .sf-mw-fb-btn:hover { background: rgba(255, 255, 255, 0.15); }
+            .sf-mw-fb-btn.add:hover { background: rgba(56, 189, 248, 0.24); border-color: #38bdf8; }
+            .sf-mw-fb-btn.like:hover { background: rgba(30, 215, 96, 0.24); border-color: #1ed760; }
+            .sf-mw-fb-btn.dislike:hover { background: rgba(244, 63, 94, 0.24); border-color: #f43f5e; }
+
+            /* Секции настроек */
+            .sf-mw-section { margin-bottom: 26px; }
+            .sf-mw-section-title {
+                display: flex;
+                align-items: baseline;
+                gap: 10px;
+                font-size: 19px;
+                font-weight: 800;
+                margin: 0 0 12px 2px;
+            }
+            .sf-mw-section-title small {
+                font-size: 13px;
+                font-weight: 500;
+                color: rgba(255, 255, 255, 0.5);
+            }
+            .sf-mw-moods {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+                gap: 10px;
+            }
+            .sf-mw-mood {
+                position: relative;
+                text-align: left;
+                padding: 14px 16px;
+                min-height: 82px;
+                border-radius: 16px;
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.05);
+                color: #fff;
+                cursor: pointer;
+                overflow: hidden;
+                transition: transform 0.12s, border-color 0.15s, background 0.15s;
+            }
+            .sf-mw-mood::before {
+                content: "";
+                position: absolute;
+                inset: 0;
+                background: linear-gradient(135deg, var(--m1), var(--m2) 55%, var(--m3));
+                opacity: 0.16;
+                transition: opacity 0.2s;
+            }
+            .sf-mw-mood:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.24); }
+            .sf-mw-mood:hover::before { opacity: 0.3; }
+            .sf-mw-mood.active { border-color: rgba(255, 255, 255, 0.85); box-shadow: 0 10px 28px color-mix(in srgb, var(--m1) 40%, transparent); }
+            .sf-mw-mood.active::before { opacity: 0.62; }
+            .sf-mw-mood b, .sf-mw-mood span { position: relative; display: block; }
+            .sf-mw-mood b { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
+            .sf-mw-mood span { font-size: 12.5px; line-height: 1.35; color: rgba(255, 255, 255, 0.78); }
+
             .sf-mw-grid {
                 display: grid;
-                grid-template-columns: repeat(2, minmax(300px, 1fr));
-                gap: 16px;
-                max-width: 980px;
-                width: 100%;
-                margin: 0 auto;
-            }
-            @media (max-width: 720px) {
-                .sf-mw-grid { grid-template-columns: 1fr; }
+                grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+                gap: 12px;
             }
             .sf-mw-card {
-                background: rgba(255, 255, 255, 0.055);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                border-radius: 16px;
-                padding: 18px 20px;
+                background: rgba(255, 255, 255, 0.045);
+                border: 1px solid rgba(255, 255, 255, 0.09);
+                border-radius: 18px;
+                padding: 16px 18px 18px;
                 display: flex;
                 flex-direction: column;
                 gap: 12px;
             }
             .sf-mw-card-title {
-                font-size: 15px;
+                font-size: 13px;
                 font-weight: 700;
                 text-transform: uppercase;
-                letter-spacing: 0.07em;
-                color: rgba(255, 255, 255, 0.66);
+                letter-spacing: 0.08em;
+                color: rgba(255, 255, 255, 0.58);
             }
             .sf-mw-pills {
                 display: flex;
                 flex-wrap: wrap;
-                gap: 10px;
+                gap: 8px;
             }
             .sf-mw-pill {
-                padding: 10px 17px;
+                padding: 9px 15px;
                 border-radius: 999px;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                background: rgba(255, 255, 255, 0.07);
-                color: rgba(255, 255, 255, 0.94);
-                font-size: 16px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.06);
+                color: rgba(255, 255, 255, 0.92);
+                font-size: 14.5px;
                 font-weight: 600;
                 cursor: pointer;
                 transition: background 0.15s, border-color 0.15s, transform 0.1s;
             }
-            .sf-mw-pill:hover {
-                background: rgba(255, 255, 255, 0.16);
-                transform: translateY(-1px);
-            }
+            .sf-mw-pill:hover { background: rgba(255, 255, 255, 0.14); transform: translateY(-1px); }
             .sf-mw-pill.active {
-                background: #fff;
-                color: #0b0c10;
-                border-color: #fff;
-            }
-            .sf-mw-fb-btn {
-                padding: 9px 15px;
-                border-radius: 999px;
-                border: 1px solid rgba(255, 255, 255, 0.18);
-                background: rgba(255, 255, 255, 0.09);
+                background: linear-gradient(135deg, var(--mw-c1), var(--mw-c2));
+                border-color: transparent;
                 color: #fff;
-                font-size: 15.5px;
-                font-weight: 700;
-                cursor: pointer;
-                white-space: nowrap;
+                box-shadow: 0 6px 18px color-mix(in srgb, var(--mw-c1) 38%, transparent);
             }
-            .sf-mw-fb-btn.add:hover { background: rgba(56, 189, 248, 0.28); border-color: #38bdf8; }
-            .sf-mw-fb-btn:hover { background: rgba(255, 255, 255, 0.18); }
-            .sf-mw-fb-btn.like:hover { background: rgba(30, 215, 96, 0.28); border-color: #1ed760; }
-            .sf-mw-fb-btn.dislike:hover { background: rgba(244, 63, 94, 0.28); border-color: #f43f5e; }
+
+            .sf-mw-advanced {
+                border-radius: 18px;
+                border: 1px solid rgba(255, 255, 255, 0.09);
+                background: rgba(255, 255, 255, 0.03);
+                padding: 4px 18px;
+            }
+            .sf-mw-advanced > summary {
+                list-style: none;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 14px 0;
+                font-size: 17px;
+                font-weight: 800;
+            }
+            .sf-mw-advanced > summary::-webkit-details-marker { display: none; }
+            .sf-mw-advanced > summary::after {
+                content: "▾";
+                font-size: 16px;
+                color: rgba(255, 255, 255, 0.6);
+                transition: transform 0.2s;
+            }
+            .sf-mw-advanced[open] > summary::after { transform: rotate(180deg); }
+            .sf-mw-advanced .sf-mw-grid { padding-bottom: 18px; }
+            .sf-mw-advanced .sf-mw-card { background: rgba(255, 255, 255, 0.035); }
+
+            .sf-mw-footer {
+                margin-top: 18px;
+                text-align: center;
+                font-size: 12.5px;
+                color: rgba(255, 255, 255, 0.4);
+            }
+
+            /* Плавающая панель «Применить настройки» */
+            .sf-mw-applybar {
+                position: fixed;
+                left: 50%;
+                bottom: 28px;
+                z-index: 3;
+                display: flex;
+                align-items: center;
+                gap: 14px;
+                padding: 10px 10px 10px 20px;
+                border-radius: 999px;
+                background: rgba(16, 18, 25, 0.96);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+                font-size: 14.5px;
+                font-weight: 600;
+                transform: translate(-50%, 140%);
+                opacity: 0;
+                pointer-events: none;
+                transition: transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.2s;
+            }
+            .sf-mw-applybar.show {
+                transform: translate(-50%, 0);
+                opacity: 1;
+                pointer-events: auto;
+            }
+            .sf-mw-applybar button {
+                height: 38px;
+                padding: 0 18px;
+                border-radius: 999px;
+                border: 0;
+                background: #1ed760;
+                color: #062b12;
+                font-size: 14.5px;
+                font-weight: 800;
+                cursor: pointer;
+            }
+            .sf-mw-applybar button:hover { background: #3be477; }
         `;
         document.head.appendChild(style);
+    }
+
+    const SVG_PREV = `<svg viewBox="0 0 16 16" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg>`;
+    const SVG_NEXT = `<svg viewBox="0 0 16 16" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg>`;
+    const SVG_PLAY = `<svg viewBox="0 0 16 16" fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg>`;
+    const SVG_PAUSE = `<svg viewBox="0 0 16 16" fill="currentColor"><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg>`;
+
+    // Визуалайзеры в центре пульта. Пульсация синхронизирована с BPM текущего трека
+    // (BPM приходит из MetadataExtensionsAPI при сборке волны; без него — 110 BPM).
+    const VISUALIZERS = [
+        { id: "orb", label: "🔮 Сфера" },
+        { id: "rings", label: "📡 Пульс-кольца" },
+        { id: "blob", label: "🫧 Жидкий блоб" },
+        { id: "particles", label: "✨ Частицы" },
+    ];
+
+    function hexToRgb(hex) {
+        const h = hex.replace("#", "");
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    function rgba(hex, a) {
+        const [r, g, b] = hexToRgb(hex);
+        return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
     }
 
     function startOrbAnimation(canvas) {
         if (orbAnimId) cancelAnimationFrame(orbAnimId);
         const ctx = canvas.getContext("2d");
-        const W = canvas.width;
-        const H = canvas.height;
-        const cx = W / 2;
-        const cy = H / 2;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const SIZE = 300;
+        canvas.width = SIZE * dpr;
+        canvas.height = SIZE * dpr;
+        ctx.scale(dpr, dpr);
+        const cx = SIZE / 2;
+        const cy = SIZE / 2;
         let t = 0;
+        let lastBeatIndex = -1;
+        let lastFrameTs = performance.now();
+        let smoothPulse = 0;
+        const rings = []; // для «Пульс-колец»: { r, a }
+        const particles = [];
+        for (let i = 0; i < 90; i++) {
+            particles.push({
+                ang: Math.random() * Math.PI * 2,
+                dist: 40 + Math.random() * 80,
+                speed: 0.002 + Math.random() * 0.006,
+                size: 0.8 + Math.random() * 2.2,
+                color: i % 3,
+                kick: 0,
+            });
+        }
 
-        function frame() {
-            if (!document.getElementById(OVERLAY_ID)) {
-                orbAnimId = null;
-                return;
+        function currentBpm() {
+            const uri = Spicetify.Player.data?.item?.uri || "";
+            const bpm = waveState.bpmByUri.get(uri) || 0;
+            return bpm >= 50 && bpm <= 220 ? bpm : 110;
+        }
+
+        // Возвращает { pulse 0..1 (резкая атака, плавный спад), beat — сработал ли новый удар }
+        function beatInfo(isPlaying, now) {
+            if (!isPlaying) {
+                return { pulse: 0.35 + Math.sin(now / 900) * 0.35, beat: false }; // спокойное «дыхание» на паузе
             }
-            const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
-            const isPlaying = Boolean(Spicetify.Player.isPlaying?.());
-            t += waveState.loading ? 0.08 : isPlaying ? 0.032 : 0.012;
+            const progress = Number(Spicetify.Player.getProgress?.()) || now;
+            const beats = (progress * currentBpm()) / 60000;
+            const idx = Math.floor(beats);
+            const phase = beats - idx;
+            const beat = idx !== lastBeatIndex;
+            lastBeatIndex = idx;
+            return { pulse: Math.exp(-phase * 5.5), beat };
+        }
 
-            ctx.clearRect(0, 0, W, H);
+        function drawOrb(mood, pulse, isPlaying) {
             ctx.globalCompositeOperation = "lighter";
-
             for (let b = 0; b < 3; b++) {
                 const angle = t * (0.7 + b * 0.25) + (b * Math.PI * 2) / 3;
-                const ox = cx + Math.cos(angle) * (16 + b * 4);
-                const oy = cy + Math.sin(angle * 1.15) * (16 + b * 4);
-                const r = 74 + Math.sin(t * 1.4 + b) * 10;
-
+                const ox = cx + Math.cos(angle) * (18 + b * 5);
+                const oy = cy + Math.sin(angle * 1.15) * (18 + b * 5);
+                const r = (82 + Math.sin(t * 1.4 + b) * 10) * (1 + pulse * 0.14);
                 const grad = ctx.createRadialGradient(ox, oy, 8, ox, oy, r);
-                grad.addColorStop(0, mood.colors[b] + "cc");
-                grad.addColorStop(0.55, mood.colors[b] + "55");
-                grad.addColorStop(1, mood.colors[b] + "00");
-
+                grad.addColorStop(0, rgba(mood.colors[b], 0.8));
+                grad.addColorStop(0.55, rgba(mood.colors[b], 0.33));
+                grad.addColorStop(1, rgba(mood.colors[b], 0));
                 ctx.fillStyle = grad;
                 ctx.beginPath();
                 ctx.arc(ox, oy, r, 0, Math.PI * 2);
                 ctx.fill();
             }
-
             ctx.globalCompositeOperation = "source-over";
+            for (let k = 0; k < 2; k++) {
+                ctx.beginPath();
+                for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 60) {
+                    const wobble = Math.sin(a * 6 + t * (2 + k)) * (isPlaying ? 3 + pulse * 4 : 2);
+                    const rr = 118 + k * 14 + wobble + pulse * 6;
+                    const x = cx + Math.cos(a) * rr;
+                    const y = cy + Math.sin(a) * rr;
+                    if (a === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.strokeStyle = rgba(mood.colors[k], k === 0 ? 0.34 + pulse * 0.25 : 0.2);
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+            }
+        }
+
+        function drawRings(mood, pulse, beat, isPlaying) {
+            if (beat && isPlaying) rings.push({ r: 62, a: 0.9 });
+            if (!isPlaying && rings.length < 1 && Math.random() < 0.01) rings.push({ r: 62, a: 0.5 });
+            for (let i = rings.length - 1; i >= 0; i--) {
+                const ring = rings[i];
+                ring.r += 1.5;
+                ring.a *= 0.972;
+                if (ring.r > 150 || ring.a < 0.02) {
+                    rings.splice(i, 1);
+                    continue;
+                }
+                ctx.beginPath();
+                ctx.arc(cx, cy, ring.r, 0, Math.PI * 2);
+                ctx.strokeStyle = rgba(mood.colors[i % 3], ring.a);
+                ctx.lineWidth = 2.5 * ring.a + 0.6;
+                ctx.stroke();
+            }
+            const R = 58 * (1 + pulse * 0.18);
+            const glow = ctx.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * 2.1);
+            glow.addColorStop(0, rgba(mood.colors[0], 0.5));
+            glow.addColorStop(1, rgba(mood.colors[1], 0));
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(cx, cy, R * 2.1, 0, Math.PI * 2);
+            ctx.fill();
+            const core = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R);
+            core.addColorStop(0, "rgba(255,255,255,0.95)");
+            core.addColorStop(0.25, rgba(mood.colors[2], 0.95));
+            core.addColorStop(1, rgba(mood.colors[0], 0.95));
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(cx, cy, R, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function drawBlob(mood, pulse) {
+            const R = 84 * (1 + pulse * 0.12);
+            const glow = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.9);
+            glow.addColorStop(0, rgba(mood.colors[1], 0.35 + pulse * 0.2));
+            glow.addColorStop(1, rgba(mood.colors[1], 0));
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(cx, cy, R * 1.9, 0, Math.PI * 2);
+            ctx.fill();
+
+            for (let layer = 0; layer < 2; layer++) {
+                ctx.beginPath();
+                const k = layer === 0 ? 1 : 0.72;
+                for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 90) {
+                    const n =
+                        Math.sin(a * 3 + t * 1.1 + layer) * 0.09 +
+                        Math.sin(a * 5 - t * 1.6) * 0.05 * (1 + pulse) +
+                        Math.sin(a * 7 + t * 2.3 + layer * 2) * 0.035;
+                    const rr = R * k * (1 + n);
+                    const x = cx + Math.cos(a) * rr;
+                    const y = cy + Math.sin(a) * rr;
+                    if (a === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
+                const g = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+                g.addColorStop(0, rgba(mood.colors[layer], layer === 0 ? 0.92 : 0.7));
+                g.addColorStop(1, rgba(mood.colors[2 - layer], layer === 0 ? 0.92 : 0.55));
+                ctx.fillStyle = g;
+                ctx.fill();
+            }
+            // Блик
+            const hl = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, 2, cx - R * 0.35, cy - R * 0.4, R * 0.6);
+            hl.addColorStop(0, "rgba(255,255,255,0.45)");
+            hl.addColorStop(1, "rgba(255,255,255,0)");
+            ctx.fillStyle = hl;
+            ctx.beginPath();
+            ctx.arc(cx - R * 0.35, cy - R * 0.4, R * 0.6, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function drawParticles(mood, pulse, beat, isPlaying) {
+            ctx.globalCompositeOperation = "lighter";
+            const core = ctx.createRadialGradient(cx, cy, 4, cx, cy, 56 * (1 + pulse * 0.2));
+            core.addColorStop(0, rgba(mood.colors[0], 0.85));
+            core.addColorStop(0.6, rgba(mood.colors[1], 0.3));
+            core.addColorStop(1, rgba(mood.colors[1], 0));
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 56 * (1 + pulse * 0.2), 0, Math.PI * 2);
+            ctx.fill();
+            for (const p of particles) {
+                if (beat && isPlaying) p.kick = 10 + Math.random() * 16;
+                p.kick *= 0.9;
+                p.ang += p.speed * (isPlaying ? 1.6 : 0.6);
+                const d = p.dist + p.kick + Math.sin(t * 2 + p.ang * 3) * 4;
+                const x = cx + Math.cos(p.ang) * d;
+                const y = cy + Math.sin(p.ang) * d;
+                const s = p.size * (1 + pulse * 0.6);
+                const g = ctx.createRadialGradient(x, y, 0, x, y, s * 3);
+                g.addColorStop(0, rgba(mood.colors[p.color], 0.9));
+                g.addColorStop(1, rgba(mood.colors[p.color], 0));
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(x, y, s * 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalCompositeOperation = "source-over";
+        }
+
+        function frame(now) {
+            if (!document.getElementById(OVERLAY_ID)) {
+                orbAnimId = null;
+                return;
+            }
+            const dt = Math.min(50, now - lastFrameTs);
+            lastFrameTs = now;
+            const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
+            const isPlaying = Boolean(Spicetify.Player.isPlaying?.());
+            t += (waveState.loading ? 0.08 : isPlaying ? 0.03 : 0.011) * (dt / 16.7);
+
+            const { pulse, beat } = beatInfo(isPlaying, now);
+            smoothPulse += (pulse - smoothPulse) * 0.45;
+
+            ctx.clearRect(0, 0, SIZE, SIZE);
+            const style = waveState.settings.visualizer || "orb";
+            if (style === "rings") drawRings(mood, smoothPulse, beat, isPlaying);
+            else if (style === "blob") drawBlob(mood, smoothPulse);
+            else if (style === "particles") drawParticles(mood, smoothPulse, beat, isPlaying);
+            else drawOrb(mood, smoothPulse, isPlaying);
+
             orbAnimId = requestAnimationFrame(frame);
         }
 
         orbAnimId = requestAnimationFrame(frame);
     }
 
-    function closeOverlay() {
+    // Играет ли сейчас трек именно из «Моей волны»
+    function isWaveTrackPlaying() {
+        if (!waveState.active) return false;
+        const data = Spicetify.Player.data;
+        const ctxUri = data?.context?.uri || data?.context_uri || "";
+        if (ctxUri.startsWith("spotify:internal:spotifeatures-wave")) return true;
+        const cur = data?.item?.uri || "";
+        return Boolean(cur) && waveState.queuedUris.includes(cur);
+    }
+
+    // stopWave = true («Закрыть»): ставим на паузу трек волны и выключаем волну.
+    // stopWave = false («Свернуть» / Esc): просто прячем пульт, музыка продолжает играть.
+    function closeOverlay(stopWave = false) {
+        if (stopWave && isWaveTrackPlaying()) {
+            try {
+                if (Spicetify.Player.isPlaying?.()) Spicetify.Player.pause();
+            } catch (_) {}
+            waveState.active = false;
+            waveState.dirty = false;
+            waveState.statusText = "Волна на паузе — жми на сферу, чтобы продолжить";
+        }
         document.getElementById(OVERLAY_ID)?.remove();
         if (orbAnimId) {
             cancelAnimationFrame(orbAnimId);
@@ -964,83 +1563,141 @@
     }
 
     function openOverlay() {
-        closeOverlay();
+        closeOverlay(false);
         injectStyles();
 
         const root = el("div");
         root.id = OVERLAY_ID;
 
-        const top = el("div", "sf-mw-top");
-        top.appendChild(el("div", "sf-mw-brand", "🌊 Моя волна"));
-        const closeBtn = el("button", "sf-mw-close", "✕ Закрыть");
-        closeBtn.type = "button";
-        closeBtn.addEventListener("click", closeOverlay);
-        top.appendChild(closeBtn);
-        root.appendChild(top);
+        const bg = el("div", "sf-mw-bg");
+        const bgCover = el("img", "sf-mw-bg-cover");
+        bgCover.alt = "";
+        bgCover.addEventListener("error", () => bgCover.removeAttribute("src"));
+        bg.append(bgCover, el("div", "sf-mw-bg-tint"));
+        root.appendChild(bg);
 
+        const shell = el("div", "sf-mw-shell");
+        root.appendChild(shell);
+
+        // ---- Шапка ----
+        const top = el("div", "sf-mw-top");
+        const brand = el("div", "sf-mw-brand");
+        const logo = el("div", "sf-mw-logo");
+        logo.innerHTML = ICON_WAVE_SVG;
+        const liveBadge = el("span", "sf-mw-live", "В эфире");
+        brand.append(logo, el("span", null, "Моя волна"), liveBadge);
+
+        const topActions = el("div", "sf-mw-top-actions");
+        const minimizeBtn = el("button", "sf-mw-top-btn", "— Свернуть");
+        minimizeBtn.type = "button";
+        minimizeBtn.title = "Спрятать пульт, волна продолжит играть (Esc)";
+        minimizeBtn.addEventListener("click", () => closeOverlay(false));
+        const closeBtn = el("button", "sf-mw-top-btn close", "✕ Закрыть");
+        closeBtn.type = "button";
+        closeBtn.title = "Закрыть пульт и поставить волну на паузу";
+        closeBtn.addEventListener("click", () => closeOverlay(true));
+        topActions.append(minimizeBtn, closeBtn);
+        top.append(brand, topActions);
+        shell.appendChild(top);
+
+        // ---- Герой: сфера + сейчас играет ----
         const hero = el("div", "sf-mw-hero");
+
+        const orbCol = el("div", "sf-mw-orb-col");
         const orbWrap = el("div", "sf-mw-orb-wrap");
         const canvas = document.createElement("canvas");
         canvas.className = "sf-mw-orb-canvas";
-        canvas.width = 260;
-        canvas.height = 260;
-        const orbBtn = el("button", "sf-mw-orb-btn", "▶ Запустить волну");
+        const orbBtn = el("button", "sf-mw-orb-btn");
         orbBtn.type = "button";
-        orbWrap.append(canvas, orbBtn);
+        const orbLabel = el("span", null, "▶ Моя волна");
+        const orbSub = el("span", "sf-mw-orb-sub", "");
+        orbBtn.append(orbLabel, orbSub);
+        orbWrap.append(canvas);
+        orbWrap.title = "Нажми на сферу, чтобы запустить / обновить волну";
         orbWrap.addEventListener("click", () => startOrRefreshWave());
-
+        orbBtn.addEventListener("click", () => startOrRefreshWave());
         const statusEl = el("div", "sf-mw-status", waveState.statusText);
-        hero.append(orbWrap, statusEl);
-        root.appendChild(hero);
+        const summaryEl = el("div", "sf-mw-summary");
 
-        // Текущий трек + управление плеером + добавить в плейлист + адаптация (👍 / 👎)
+        // Переключатель визуалайзера (не трогает саму волну — без «Применить»)
+        const vizBar = el("div", "sf-mw-viz");
+        const vizBtns = VISUALIZERS.map((v) => {
+            const b = el("button", "sf-mw-viz-btn", v.label);
+            b.type = "button";
+            b.dataset.val = v.id;
+            b.addEventListener("click", (e) => {
+                e.stopPropagation();
+                waveState.settings.visualizer = v.id;
+                saveSettings(waveState.settings);
+                vizBtns.forEach((x) => x.classList.toggle("active", x.dataset.val === v.id));
+            });
+            b.classList.toggle("active", (waveState.settings.visualizer || "orb") === v.id);
+            vizBar.appendChild(b);
+            return b;
+        });
+        orbCol.append(orbWrap, orbBtn, vizBar, statusEl, summaryEl);
+
         const nowBox = el("div", "sf-mw-now");
-        const nowImg = el("img");
+        const nowHead = el("div", "sf-mw-now-head");
+        const nowImg = el("img", "sf-mw-cover");
+        nowImg.alt = "";
+        nowImg.addEventListener("error", () => nowImg.removeAttribute("src"));
         const nowMeta = el("div", "sf-mw-now-meta");
+        const nowTag = el("div", "sf-mw-now-tag", "Сейчас играет");
         const nowTitle = el("div", "sf-mw-now-title", "Ничего не играет");
-        const nowArtist = el("div", "sf-mw-now-artist", "");
-        nowMeta.append(nowTitle, nowArtist);
+        const nowArtist = el("div", "sf-mw-now-artist", "Нажми на сферу, чтобы запустить волну");
+        nowMeta.append(nowTag, nowTitle, nowArtist);
+        nowHead.append(nowImg, nowMeta);
 
         const controls = el("div", "sf-mw-controls");
-
-        const prevBtn = el("button", "sf-mw-ctl-btn", "⏮");
+        const prevBtn = el("button", "sf-mw-ctl-btn");
         prevBtn.type = "button";
         prevBtn.title = "Предыдущий трек";
+        prevBtn.innerHTML = SVG_PREV;
         prevBtn.addEventListener("click", () => Spicetify.Player.back());
 
-        const playPauseBtn = el("button", "sf-mw-ctl-btn play", "▶");
+        const playPauseBtn = el("button", "sf-mw-ctl-btn play");
         playPauseBtn.type = "button";
         playPauseBtn.title = "Пауза / Воспроизведение";
+        playPauseBtn.innerHTML = SVG_PLAY;
         playPauseBtn.addEventListener("click", () => {
             Spicetify.Player.togglePlay();
             setTimeout(() => overlayRefreshFn && overlayRefreshFn(), 120);
         });
 
-        const nextBtn = el("button", "sf-mw-ctl-btn", "⏭");
+        const nextBtn = el("button", "sf-mw-ctl-btn");
         nextBtn.type = "button";
         nextBtn.title = "Следующий трек";
+        nextBtn.innerHTML = SVG_NEXT;
         nextBtn.addEventListener("click", () => Spicetify.Player.next());
+        controls.append(prevBtn, playPauseBtn, nextBtn);
 
-        const targetPlaylistLabel = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "плейлист";
+        const actions = el("div", "sf-mw-actions");
+        const targetPlaylistLabel = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "Любимые";
         const addPlBtn = el("button", "sf-mw-fb-btn add", `⚡ В «${targetPlaylistLabel}»`);
         addPlBtn.type = "button";
         addPlBtn.title = "Добавить текущий трек в целевой плейлист";
         addPlBtn.addEventListener("click", () => addCurrentTrackToTargetPlaylist());
-
         const likeBtn = el("button", "sf-mw-fb-btn like", "👍 Больше такого");
         likeBtn.type = "button";
         likeBtn.addEventListener("click", () => recordWaveFeedback(true));
-
         const dislikeBtn = el("button", "sf-mw-fb-btn dislike", "👎 Не то");
         dislikeBtn.type = "button";
         dislikeBtn.addEventListener("click", () => recordWaveFeedback(false));
+        actions.append(addPlBtn, likeBtn, dislikeBtn);
 
-        controls.append(prevBtn, playPauseBtn, nextBtn, addPlBtn, likeBtn, dislikeBtn);
-        nowBox.append(nowImg, nowMeta, controls);
-        root.appendChild(nowBox);
+        nowBox.append(nowHead, controls, actions);
+        hero.append(orbCol, nowBox);
+        shell.appendChild(hero);
 
-        // 6 блоков настройки волны (настройки применяются по кнопке на сфере — не сбрасывают трек сразу!)
-        const grid = el("div", "sf-mw-grid");
+        // ---- Настройки ----
+        const allRefreshers = [];
+
+        function onSettingChanged() {
+            saveSettings(waveState.settings);
+            if (waveState.active) waveState.dirty = true;
+            if (overlayRefreshFn) overlayRefreshFn();
+        }
 
         function buildOptionCard(title, items, settingKey) {
             const card = el("div", "sf-mw-card");
@@ -1051,64 +1708,152 @@
                 const b = el("button", "sf-mw-pill", item.label);
                 b.type = "button";
                 b.dataset.val = item.id;
-                if (waveState.settings[settingKey] === item.id) b.classList.add("active");
                 b.addEventListener("click", () => {
                     if (waveState.settings[settingKey] === item.id) return;
                     waveState.settings[settingKey] = item.id;
-                    saveSettings(waveState.settings);
-                    if (waveState.active) waveState.dirty = true;
-                    btns.forEach((x) => x.classList.toggle("active", x.dataset.val === item.id));
-                    if (overlayRefreshFn) overlayRefreshFn();
+                    onSettingChanged();
                 });
                 btns.push(b);
                 pills.appendChild(b);
             }
+            allRefreshers.push(() => btns.forEach((x) => x.classList.toggle("active", x.dataset.val === waveState.settings[settingKey])));
             card.appendChild(pills);
             return card;
         }
 
+        // Настроение — крупные плитки с цветами
+        const moodSection = el("div", "sf-mw-section");
+        const moodTitle = el("div", "sf-mw-section-title", "Настроение и занятие");
+        moodTitle.appendChild(el("small", null, "цвета сферы меняются под вайб"));
+        const moodGrid = el("div", "sf-mw-moods");
+        const moodBtns = [];
+        for (const m of MOODS) {
+            const tile = el("button", "sf-mw-mood");
+            tile.type = "button";
+            tile.dataset.val = m.id;
+            tile.style.setProperty("--m1", m.colors[0]);
+            tile.style.setProperty("--m2", m.colors[1]);
+            tile.style.setProperty("--m3", m.colors[2]);
+            tile.append(el("b", null, m.label), el("span", null, m.desc));
+            tile.addEventListener("click", () => {
+                if (waveState.settings.mood === m.id) return;
+                waveState.settings.mood = m.id;
+                onSettingChanged();
+            });
+            moodBtns.push(tile);
+            moodGrid.appendChild(tile);
+        }
+        allRefreshers.push(() => moodBtns.forEach((x) => x.classList.toggle("active", x.dataset.val === waveState.settings.mood)));
+        moodSection.append(moodTitle, moodGrid);
+        shell.appendChild(moodSection);
+
+        const mainSection = el("div", "sf-mw-section");
+        mainSection.appendChild(el("div", "sf-mw-section-title", "Характер волны"));
+        const grid = el("div", "sf-mw-grid");
         grid.append(
-            buildOptionCard("Настроение и занятие", MOODS, "mood"),
-            buildOptionCard("Характер потока", FAMILIARITY, "familiarity"),
+            buildOptionCard("Знакомость", FAMILIARITY, "familiarity"),
             buildOptionCard("Темп (BPM)", TEMPOS, "tempo"),
             buildOptionCard("Длительность и звучание", TEXTURES, "texture"),
             buildOptionCard("Вокал", VOCALS, "vocal"),
             buildOptionCard("База твоего вкуса", SOURCES, "source")
         );
-        root.appendChild(grid);
+        mainSection.appendChild(grid);
+        shell.appendChild(mainSection);
+
+        const advanced = document.createElement("details");
+        advanced.className = "sf-mw-advanced";
+        advanced.appendChild(el("summary", null, "⚙ Тонкая настройка"));
+        const advGrid = el("div", "sf-mw-grid");
+        advGrid.append(
+            buildOptionCard("Разнообразие артистов", ARTIST_VARIETY, "artistVariety"),
+            buildOptionCard("Порядок треков", ORDERS, "order"),
+            buildOptionCard("Версии треков", VERSIONS, "versions"),
+            buildOptionCard("Explicit-контент", EXPLICIT, "explicit"),
+            buildOptionCard("Размер волны за раз", BATCH_SIZES, "batchSize")
+        );
+        advanced.appendChild(advGrid);
+        shell.appendChild(advanced);
+
+        shell.appendChild(el("div", "sf-mw-footer", "Esc — свернуть пульт • «Закрыть» ставит волну на паузу"));
+
+        // ---- Плавающая панель применения ----
+        const applyBar = el("div", "sf-mw-applybar");
+        applyBar.appendChild(el("span", null, "Настройки изменены"));
+        const applyBtn = el("button", null, "🌊 Применить");
+        applyBtn.type = "button";
+        applyBtn.addEventListener("click", () => startOrRefreshWave());
+        applyBar.appendChild(applyBtn);
+        root.appendChild(applyBar);
+
+        function labelOf(list, id) {
+            return (list.find((x) => x.id === id) || list[0]).label;
+        }
 
         function refreshUi() {
-            const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
+            const s = waveState.settings;
+            const mood = MOODS.find((m) => m.id === s.mood) || MOODS[0];
+            root.style.setProperty("--mw-c1", mood.colors[0]);
+            root.style.setProperty("--mw-c2", mood.colors[1]);
+            root.style.setProperty("--mw-c3", mood.colors[2]);
+
+            allRefreshers.forEach((fn) => fn());
+
+            const waveOn = isWaveTrackPlaying();
+            liveBadge.classList.toggle("on", waveOn && Boolean(Spicetify.Player.isPlaying?.()));
+
             orbBtn.classList.toggle("dirty", Boolean(waveState.dirty && !waveState.loading));
-            orbBtn.textContent = waveState.loading
+            orbLabel.textContent = waveState.loading
                 ? "⏳ Настраиваю…"
                 : waveState.dirty
-                ? "🌊 Применить настройки"
+                ? "🌊 Применить"
                 : waveState.active
                 ? "🌊 Обновить волну"
                 : "▶ Моя волна";
+            orbSub.textContent = waveState.loading ? "подбираю треки" : mood.label;
             statusEl.textContent = waveState.dirty
                 ? "Настройки изменены — нажми на сферу, чтобы обновить волну"
                 : waveState.active
                 ? waveState.statusText
                 : mood.desc;
 
-            playPauseBtn.textContent = Spicetify.Player.isPlaying?.() ? "⏸" : "▶";
+            summaryEl.replaceChildren(
+                ...[
+                    labelOf(FAMILIARITY, s.familiarity),
+                    labelOf(TEMPOS, s.tempo),
+                    labelOf(VOCALS, s.vocal),
+                    labelOf(SOURCES, s.source),
+                ].map((txt) => el("span", null, txt))
+            );
+
+            applyBar.classList.toggle("show", Boolean(waveState.dirty && !waveState.loading));
+
+            const playing = Boolean(Spicetify.Player.isPlaying?.());
+            const wantIcon = playing ? "pause" : "play";
+            if (playPauseBtn.dataset.icon !== wantIcon) {
+                playPauseBtn.dataset.icon = wantIcon;
+                playPauseBtn.innerHTML = playing ? SVG_PAUSE : SVG_PLAY;
+            }
 
             const item = Spicetify.Player.data?.item;
             if (item) {
                 const cov = extractCover(item);
-                if (cov && nowImg.src !== cov) nowImg.src = cov;
+                if (cov && nowImg.dataset.cov !== cov) {
+                    nowImg.dataset.cov = cov;
+                    nowImg.src = cov;
+                    bgCover.src = cov;
+                }
                 nowTitle.textContent = item.name || "Без названия";
                 nowArtist.textContent = Array.isArray(item.artists)
                     ? item.artists.map((a) => a?.name).filter(Boolean).join(", ")
                     : "";
+                nowTag.textContent = waveOn ? "🌊 Играет из волны" : "Сейчас играет";
+                nowTag.classList.toggle("wave", waveOn);
             }
         }
 
         overlayRefreshFn = refreshUi;
         escListener = (e) => {
-            if (e.key === "Escape") closeOverlay();
+            if (e.key === "Escape") closeOverlay(false);
         };
         document.addEventListener("keydown", escListener);
 
