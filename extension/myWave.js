@@ -1151,6 +1151,73 @@
         return score;
     }
 
+    // ---- Проверка по аудио-анализу Spotify (тот же, что даёт биты визуалайзеру) ----
+    // Метаданные плейлистов часто врут: темп вдвое меньше, «энергия» — лишь громкость волновой формы.
+    // Аудио-анализ даёт настоящий темп, громкость (dB) и плотность звука — по ним проверяем лучших кандидатов.
+    const analysisCache = new Map();
+    function fetchAnalysisFeatures(uri) {
+        if (analysisCache.has(uri)) return analysisCache.get(uri);
+        const id = uri.split(":").pop();
+        const pr = new Promise((resolve) =>
+            resolve(
+                typeof Spicetify.getAudioData === "function"
+                    ? Spicetify.getAudioData(uri)
+                    : Spicetify.CosmosAsync?.get?.(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`)
+            )
+        )
+            .then((a) => {
+                const tempo = Number(a?.track?.tempo) || 0;
+                const loud = Number(a?.track?.loudness);
+                const dur = Number(a?.track?.duration) || 0;
+                const segs = Array.isArray(a?.segments) ? a.segments : [];
+                if (!(tempo > 0) && !Number.isFinite(loud)) return null;
+                // плотность атак: сегментов в секунду (тихая музыка ~2–3, плотная электроника 5+)
+                const segRate = dur > 0 ? segs.length / dur : 0;
+                // доля громких моментов
+                const loudMax = segs.map((x) => Number(x.loudness_max)).filter(Number.isFinite);
+                const hot = loudMax.length ? loudMax.filter((v) => v > -9).length / loudMax.length : 0;
+                const n = (v, lo, hi) => Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+                const energy = Number.isFinite(loud)
+                    ? 0.5 * n(loud, -17, -4) + 0.25 * n(segRate, 2, 6.5) + 0.25 * hot
+                    : null;
+                return { tempo, tempoConf: Number(a?.track?.tempo_confidence) || 0, loud, energy };
+            })
+            .catch(() => null);
+        analysisCache.set(uri, pr);
+        if (analysisCache.size > 1500) analysisCache.delete(analysisCache.keys().next().value);
+        return pr;
+    }
+
+    // Идём по рейтингу сверху вниз, проверяем аудио-анализом, отбрасываем то, что не подходит.
+    async function verifyByAnalysis(ordered, tg, need) {
+        const result = { accepted: [], unchecked: [], checked: 0, rejected: 0 };
+        if (!tg.bpm && !tg.energy) {
+            result.accepted = ordered.slice();
+            return result;
+        }
+        const budget = Math.min(ordered.length, Math.max(40, need * 3), 120);
+        let i = 0;
+        const worker = async () => {
+            while (i < budget && result.accepted.length < need + 6) {
+                const tr = ordered[i++];
+                const f = await fetchAnalysisFeatures(tr.uri);
+                if (!f) { result.unchecked.push(tr); continue; }
+                result.checked++;
+                if (f.tempo > 0) tr.bpm = Math.round(f.tempo);
+                if (f.energy !== null) { tr.energy = f.energy; tr.energySrc = "analysis"; }
+                tr.analysed = true;
+                if (expPasses(tr, tg, 1)) result.accepted.push(tr);
+                else result.rejected++;
+            }
+        };
+        await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+        // сохраняем порядок рейтинга
+        const rank = new Map(ordered.map((t, k) => [t.uri, k]));
+        result.accepted.sort((a, b) => rank.get(a.uri) - rank.get(b.uri));
+        result.unchecked.push(...ordered.slice(i));
+        return result;
+    }
+
     async function buildWaveBatchExperimental(settings, desiredCount = 30) {
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
         const noTaste = settings.source === "none";
@@ -1227,9 +1294,21 @@
 
         const scored = pool.map((tr) => ({ tr, score: expScore(tr, settings, tg) })).sort((a, b) => b.score - a.score);
         const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
+        // Предварительный отбор с учётом артистов, затем проверка аудио-анализом
+        const preArtist = new Map();
+        const ordered = [];
+        for (const { tr } of scored) {
+            const a = (tr.artists[0] || "").toLowerCase();
+            const c = preArtist.get(a) || 0;
+            if (a && c >= maxPerArtist + 1) continue;
+            preArtist.set(a, c + 1);
+            ordered.push(tr);
+        }
+        const verified = await verifyByAnalysis(ordered, tg, desiredCount);
+        const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.unchecked);
         const picked = [];
         const artistCount = new Map();
-        for (const { tr } of scored) {
+        for (const tr of finalOrder) {
             if (picked.length >= desiredCount) break;
             const a = (tr.artists[0] || "").toLowerCase();
             const c = artistCount.get(a) || 0;
@@ -1254,6 +1333,8 @@
             passed: nearest ? 0 : pool.length,
             nearest,
             reasons,
+            analysed: verified.checked,
+            analysisRejected: verified.rejected,
             medBpm: (() => { const b = candidates.map((t) => effectiveBpm(t, tg.bpm)).filter((x) => x > 0).sort((x, y) => x - y); return b.length ? Math.round(b[Math.floor(b.length / 2)]) : 0; })(),
             rawWaveMedian,
             energyFromWave: waveE.length,
@@ -1287,6 +1368,7 @@
             if (s.reasons.valence) r.push(`настроение ${s.reasons.valence}`);
             parts.push("отсеяно: " + r.join(", "));
         }
+        if (s.analysed) parts.push(`проверено аудио-анализом ${s.analysed}, отбраковано ${s.analysisRejected}`);
         if (s.medBpm) parts.push(`медиана пула ${s.medBpm} BPM`);
         if (s.energyFromWave) parts.push(`энергия по волновой форме у ${s.energyFromWave}${s.rawWaveMedian !== null ? ` (сырая медиана ${s.rawWaveMedian.toFixed(2)})` : ""}`);
         if (expTuning.liked.length || expTuning.disliked.length) parts.push(`учтено: ${expTuning.liked.length} «больше такого», ${expTuning.disliked.length} «не то»`);
