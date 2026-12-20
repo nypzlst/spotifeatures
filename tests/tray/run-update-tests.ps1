@@ -17,7 +17,10 @@ $out = Join-Path ([System.IO.Path]::GetTempPath()) ("sf-update-tests-" + [guid]:
 if ($LASTEXITCODE -ne 0) { throw "тесты обновлятора не компилируются" }
 
 try {
-    if ($Online) { & $out --online } else { & $out }
+    # На 2 ядрах, как раннер GitHub: так ловятся задержки пула потоков, которых не видно на мощной машине
+    $argsLine = if ($Online) { " --online" } else { "" }
+    # /v:on + !errorlevel! — иначе cmd теряет код возврата теста и CI не увидит провал
+    cmd /v:on /c "start `"`" /wait /b /affinity 3 `"$out`"$argsLine & exit !errorlevel!"
     $code = $LASTEXITCODE
 } finally {
     Remove-Item $out -Force -ErrorAction SilentlyContinue
