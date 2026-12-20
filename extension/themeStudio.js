@@ -555,6 +555,40 @@
                 background-color: transparent !important;
                 background-image: none !important;
             }
+            /* ГЛАВНАЯ ПРИЧИНА цветных плашек. Spotify 1.3.14 красит страницу плейлиста/альбома/артиста не классами,
+               а ИНЛАЙН-переменными в атрибуте style конкретных элементов: --background-base, --background-base-70,
+               --background-base-20, --bgColor (1942.js / 1367.js: style={...higherContrastColors}). Инлайн-переменная на
+               ближайшем предке всегда перебивала наши значения с <html>, поэтому любой компонент с var(--background-base)
+               внутри страницы оставался цвета обложки. !important в таблице стилей сильнее инлайна без !important —
+               переопределяем переменные прямо на этих элементах, как бы ни назывались их классы. */
+            html[data-sf-theme-active="true"] .Root__main-view[style*="--background-base"],
+            html[data-sf-theme-active="true"] .Root__main-view [style*="--background-base"],
+            html[data-sf-theme-active="true"] .Root__main-view [style*="--bgColor"] {
+                --background-base: transparent !important;
+                --background-base-70: transparent !important;
+                --background-base-20: transparent !important;
+                --background-base-min-contrast: transparent !important;
+                --bgColor: transparent !important;
+                --background-highlight: rgba(255, 255, 255, 0.1) !important;
+                --background-press: rgba(255, 255, 255, 0.06) !important;
+                --background-elevated-base: rgba(22, 24, 32, min(0.9, calc(var(--sf-panel-alpha, 0.48) + 0.18))) !important;
+                --background-elevated-highlight: rgba(34, 37, 48, min(0.94, calc(var(--sf-panel-alpha, 0.48) + 0.24))) !important;
+                --background-tinted-base: rgba(255, 255, 255, 0.08) !important;
+                --background-tinted-highlight: rgba(255, 255, 255, 0.14) !important;
+            }
+            /* Отдельный слой с инлайн-заливкой 70% цвета обложки, проявляется при прокрутке (полоса с резким краем) */
+            html[data-sf-theme-active="true"] [data-testid="overscroll-background"] {
+                display: none !important;
+            }
+            /* Липкие элементы без своего фона стали бы прозрачными — даём им тёмное стекло, чтобы текст не наезжал */
+            html[data-sf-theme-active="true"] .main-topBar-background {
+                background-color: rgba(14, 15, 20, 0.82) !important;
+            }
+            html[data-sf-theme-active="true"] .iPo4a2lbrsxW9Iedav3h.main-trackList-trackListHeader,
+            html[data-sf-theme-active="true"] .WLAk85ZDVJOveF8S8x2S {
+                background: rgba(14, 15, 20, 0.88) !important;
+            }
+
             /* Верхняя полоса при прокрутке страницы: вместо цвета обложки — нейтральное тёмное стекло */
             html[data-sf-theme-active="true"] .venMPE3QitySGonlITLf::after,
             html[data-sf-theme-active="true"] .AE3dcjFNJ9068_vrnLB6::after {
