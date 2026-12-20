@@ -605,7 +605,11 @@
             html[data-sf-theme-active="true"] .AE3dcjFNJ9068_vrnLB6::after {
                 background: none !important;
             }
-            html[data-sf-theme-active="true"] .main-home-homeHeader,
+            /* Цветная полоса 256px на главной: Spotify перекрашивает её в цвет плитки под курсором
+               (и заново после прокрутки вверх / Alt+Tab) — на обоях это фиолетовое «свечение», убираем целиком */
+            html[data-sf-theme-active="true"] .main-home-homeHeader {
+                display: none !important;
+            }
             html[data-sf-theme-active="true"] .under-main-view div {
                 opacity: 0.28 !important;
             }
