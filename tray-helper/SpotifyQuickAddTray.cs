@@ -641,6 +641,8 @@ namespace SpotifyQuickAdd
         private const int ScreenMargin = 18;
         private const int FadeInMs = 180;
         private const int FadeOutMs = 320;
+        private const float HudScale = 0.8f;         // HUD компактнее макета: всё рисуется в масштабе
+        private const int PanelAlpha = 178;        // прозрачность фона плашки (0..255)
 
         private readonly System.Windows.Forms.Timer _timer;
         private HudData _data = new HudData();
@@ -658,8 +660,8 @@ namespace SpotifyQuickAdd
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            Width = PanelW + ShadowSize * 2;
-            Height = PanelH + ShadowSize * 2;
+            Width = (int)Math.Ceiling((PanelW + ShadowSize * 2) * HudScale);
+            Height = (int)Math.Ceiling((PanelH + ShadowSize * 2) * HudScale);
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 15;
             _timer.Tick += OnTick;
@@ -774,7 +776,7 @@ namespace SpotifyQuickAdd
         private Point ComputeLocation()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int inset = ScreenMargin - ShadowSize;
+            int inset = ScreenMargin - (int)(ShadowSize * HudScale);
             bool right = Corner.EndsWith("right");
             bool top = Corner.StartsWith("top");
             int x = right ? wa.Right - Width - inset : wa.Left + inset;
@@ -856,6 +858,7 @@ namespace SpotifyQuickAdd
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             g.Clear(Color.Transparent);
+            g.ScaleTransform(HudScale, HudScale);
 
             Color accent = _data.Accent;
             var panel = new RectangleF(ShadowSize, ShadowSize, PanelW, PanelH);
@@ -865,7 +868,7 @@ namespace SpotifyQuickAdd
             {
                 var sr = new RectangleF(panel.X - i + 2, panel.Y - i + 5, panel.Width + i * 2 - 4, panel.Height + i * 2 - 6);
                 using (GraphicsPath sp = RoundedRect(sr, Radius + i))
-                using (var sb = new SolidBrush(Color.FromArgb(7, 0, 0, 0)))
+                using (var sb = new SolidBrush(Color.FromArgb(5, 0, 0, 0)))
                 {
                     g.FillPath(sb, sp);
                 }
@@ -873,11 +876,11 @@ namespace SpotifyQuickAdd
 
             using (GraphicsPath path = RoundedRect(panel, Radius))
             {
-                using (var bg = new LinearGradientBrush(panel, Color.FromArgb(247, 28, 30, 36), Color.FromArgb(247, 15, 16, 20), LinearGradientMode.Vertical))
+                using (var bg = new LinearGradientBrush(panel, Color.FromArgb(PanelAlpha, 28, 30, 36), Color.FromArgb(PanelAlpha, 15, 16, 20), LinearGradientMode.Vertical))
                 {
                     g.FillPath(bg, path);
                 }
-                using (var tint = new LinearGradientBrush(panel, Color.FromArgb(64, accent), Color.FromArgb(0, accent), LinearGradientMode.Horizontal))
+                using (var tint = new LinearGradientBrush(panel, Color.FromArgb(48, accent), Color.FromArgb(0, accent), LinearGradientMode.Horizontal))
                 {
                     g.FillPath(tint, path);
                 }
