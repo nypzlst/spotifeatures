@@ -1581,11 +1581,14 @@ namespace SpotifyQuickAdd
                         try { client.Close(); } catch { }
                         continue;
                     }
-                    ThreadPool.QueueUserWorkItem(_ =>
+                    // Свой поток на соединение (их не больше MaxClients): в пуле потоков на 2 ядрах
+                    // соединения ждали очереди, и 10-секундный таймаут начинался с опозданием
+                    var worker = new Thread(() =>
                     {
                         try { HandleClient(client); }
                         finally { Interlocked.Decrement(ref _activeClients); }
-                    });
+                    }) { IsBackground = true, Name = "SQA_BridgeClient" };
+                    worker.Start();
                 }
                 catch
                 {
