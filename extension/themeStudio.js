@@ -430,8 +430,11 @@
                 --background-press: rgba(255, 255, 255, 0.06) !important;
                 --background-elevated-base: rgba(22, 24, 32, min(0.9, calc(var(--sf-panel-alpha, 0.48) + 0.18))) !important;
                 --background-elevated-highlight: rgba(34, 37, 48, min(0.94, calc(var(--sf-panel-alpha, 0.48) + 0.24))) !important;
-                --background-tinted-base: rgba(var(--sf-accent-rgb, 255, 92, 168), 0.16) !important;
-                --background-tinted-highlight: rgba(var(--sf-accent-rgb, 255, 92, 168), 0.25) !important;
+                /* «Тонированные» плашки (ярлыки на главной, чипы фильтров) — нейтральное стекло, а не цвет акцента:
+                   акцент поверх обоев другого цвета давал грязные синие/зелёные прямоугольники */
+                --background-tinted-base: rgba(255, 255, 255, 0.08) !important;
+                --background-tinted-highlight: rgba(255, 255, 255, 0.14) !important;
+                --background-tinted-press: rgba(255, 255, 255, 0.05) !important;
 
                 --essential-bright-accent: var(--sf-accent-bright, #ff7ab8) !important;
                 --essential-positive: var(--sf-accent, #ff5ca8) !important;
@@ -538,12 +541,22 @@
                 backdrop-filter: none !important;
             }
 
-            /* Убираем глухие непрозрачные градиенты в шапках плейлистов и главной страницы */
+            /* Цвет обложки в шапке плейлиста/альбома/артиста: лёгкий оттенок, который плавно растворяется в обоях.
+               Раньше шапка и полоса кнопок под ней были двумя отдельными цветными прямоугольниками с жёсткими краями */
             html[data-sf-theme-active="true"] .main-entityHeader-backgroundColor,
-            html[data-sf-theme-active="true"] .main-actionBarBackground-background,
             html[data-sf-theme-active="true"] .main-home-homeHeader,
             html[data-sf-theme-active="true"] .under-main-view div {
-                opacity: 0.28 !important;
+                opacity: 0.34 !important;
+                -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%) !important;
+                mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%) !important;
+            }
+            /* Тёмная вуаль шапки Spotify поверх цвета — на обоях она даёт ещё одну полосу */
+            html[data-sf-theme-active="true"] .main-entityHeader-overlay {
+                background: none !important;
+            }
+            /* Полоса под кнопками (Play / перемешать / …) — без своего цвета, чтобы не было второй плашки */
+            html[data-sf-theme-active="true"] .main-actionBarBackground-background {
+                opacity: 0 !important;
             }
 
             /* Липкая полоска фильтров на главной («Все / Музыка / Подкасты») — прозрачная */
