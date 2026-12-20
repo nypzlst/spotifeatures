@@ -492,6 +492,23 @@
                 --spice-main: transparent !important;
             }
 
+            /* Свёрнутая правая панель (узкое окно → «peek»-полоска 40px со стрелкой «<»).
+               Spotify прячет под ней содержимое панели за плашкой .Root__right-sidebar-overlay
+               с фоном var(--background-base). Мы делаем эту переменную прозрачной, поэтому
+               плашка должна получить собственный плотный фон, иначе сквозь неё видны
+               обрезанные заголовки «Сейчас играет». */
+            html[data-sf-theme-active="true"] .Root__right-sidebar-collapsed.Root__right-sidebar-peek {
+                background-color: rgba(14, 15, 20, var(--sf-panel-alpha, 0.54)) !important;
+                border: 1px solid rgba(255, 255, 255, 0.07);
+            }
+            html[data-sf-theme-active="true"] .Root__right-sidebar-collapsed .Root__right-sidebar-overlay {
+                background-color: rgb(18, 20, 27) !important;
+                border-radius: 10px;
+            }
+            html[data-sf-theme-active="true"] .Root__right-sidebar-collapsed .Root__right-sidebar-overlayWrapper {
+                border-radius: 10px;
+            }
+
             /* Карточки внутри правой панели (Сведения, Артист, Очередь) — аккуратное полупрозрачное стекло */
             html[data-sf-theme-active="true"] .Root__right-sidebar .main-nowPlayingView-section {
                 background-color: rgba(18, 20, 28, min(0.75, calc(var(--sf-panel-alpha, 0.54) + 0.08))) !important;
