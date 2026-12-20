@@ -918,9 +918,9 @@
                 top: 0;
                 left: 0;
                 right: 0;
-                height: 48px;
+                height: 64px; /* высота нативной плашки кнопок окна Spotify */
                 z-index: 4;
-                background: #07080c;
+                background: #000; /* плашка кнопок — полупрозрачный чёрный: на чистом чёрном её не видно */
                 -webkit-app-region: drag;
             }
             .sf-mw-titlebar::after {
@@ -929,8 +929,8 @@
                 left: 0;
                 right: 0;
                 top: 100%;
-                height: 22px;
-                background: linear-gradient(#07080c, rgba(7, 8, 12, 0));
+                height: 28px;
+                background: linear-gradient(#000, rgba(0, 0, 0, 0));
                 pointer-events: none;
             }
             @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -971,7 +971,7 @@
                 z-index: 1;
                 max-width: 1100px;
                 margin: 0 auto;
-                padding: 66px 32px 120px;
+                padding: 78px 32px 120px;
                 box-sizing: border-box;
             }
 
@@ -1457,6 +1457,53 @@
 
     // Визуалайзеры в центре пульта. Пульсация синхронизирована с BPM текущего трека
     // (BPM приходит из MetadataExtensionsAPI при сборке волны; без него — 110 BPM).
+    // Реальные доли трека из аудио-анализа Spotify (Spicetify.getAudioData → spclient audio-analysis).
+    // beats/bars — начала долей и тактов в секундах, loud — громкость сегментов (для силы удара).
+    const beatGridCache = new Map(); // uri -> { beats, bars, segStarts, segLoud, tempo } | null (нет данных)
+    const beatGridPending = new Set();
+    const BEAT_LATENCY_MS = 40; // звук выходит из колонок чуть позже, чем идёт прогресс плеера
+
+    function requestBeatGrid(uri) {
+        if (!uri || !uri.startsWith("spotify:track:") || beatGridCache.has(uri) || beatGridPending.has(uri)) return;
+        beatGridPending.add(uri);
+        const id = uri.split(":").pop();
+        // синхронная ошибка не должна ронять цикл анимации — всё через промис
+        new Promise((resolve) =>
+            resolve(
+                typeof Spicetify.getAudioData === "function"
+                    ? Spicetify.getAudioData(uri)
+                    : Spicetify.CosmosAsync.get(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`)
+            )
+        )
+            .then((a) => {
+                const beats = (a?.beats || []).map((b) => Number(b.start)).filter(Number.isFinite);
+                const bars = (a?.bars || []).map((b) => Number(b.start)).filter(Number.isFinite);
+                const segs = Array.isArray(a?.segments) ? a.segments : [];
+                const tempo = Number(a?.track?.tempo) || 0;
+                if (tempo >= 50 && tempo <= 220 && !waveState.bpmByUri.has(uri)) waveState.bpmByUri.set(uri, Math.round(tempo));
+                beatGridCache.set(uri, beats.length > 8 ? {
+                    beats,
+                    bars,
+                    segStarts: segs.map((x) => Number(x.start) || 0),
+                    segLoud: segs.map((x) => Number(x.loudness_max) || -60),
+                    tempo,
+                } : null);
+            })
+            .catch(() => beatGridCache.set(uri, null))
+            .finally(() => beatGridPending.delete(uri));
+        if (beatGridCache.size > 60) beatGridCache.delete(beatGridCache.keys().next().value);
+    }
+
+    // Индекс последнего элемента массива, который <= t (бинарный поиск)
+    function floorIndex(arr, t) {
+        let lo = 0, hi = arr.length - 1, ans = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (arr[mid] <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return ans;
+    }
+
     const VISUALIZERS = [
         { id: "orb", label: "Сфера" },
         { id: "rings", label: "Пульс-кольца" },
@@ -1484,7 +1531,7 @@
         const cx = SIZE / 2;
         const cy = SIZE / 2;
         let t = 0;
-        let lastBeatIndex = -1;
+        let lastBeatIndex = "";
         let lastFrameTs = performance.now();
         let smoothPulse = 0;
         const rings = []; // для «Пульс-колец»: { r, a }
@@ -1500,25 +1547,54 @@
             });
         }
 
-        function currentBpm() {
-            const uri = Spicetify.Player.data?.item?.uri || "";
+        function currentBpm(uri) {
             const bpm = waveState.bpmByUri.get(uri) || 0;
             return bpm >= 50 && bpm <= 220 ? bpm : 110;
         }
 
-        // Возвращает { pulse 0..1 (резкая атака, плавный спад), beat — сработал ли новый удар }
+        // Возвращает { pulse 0..1 (резкая атака, плавный спад), beat — новая доля, bar — новая доля стала началом такта }
         function beatInfo(isPlaying, now) {
             if (!isPlaying) {
-                return { pulse: 0.35 + Math.sin(now / 900) * 0.35, beat: false }; // спокойное «дыхание» на паузе
+                return { pulse: 0.35 + Math.sin(now / 900) * 0.35, beat: false, bar: false }; // спокойное «дыхание» на паузе
             }
-            const progress = Number(Spicetify.Player.getProgress?.()) || now;
-            const beats = (progress * currentBpm()) / 60000;
+            const uri = Spicetify.Player.data?.item?.uri || "";
+            requestBeatGrid(uri);
+            const progressMs = Number(Spicetify.Player.getProgress?.());
+            const hasProgress = Number.isFinite(progressMs) && progressMs >= 0;
+            const tSec = ((hasProgress ? progressMs : now) + BEAT_LATENCY_MS) / 1000;
+            const grid = beatGridCache.get(uri);
+
+            if (grid && hasProgress) {
+                const i = floorIndex(grid.beats, tSec);
+                if (i >= 0) {
+                    const start = grid.beats[i];
+                    const next = grid.beats[i + 1] || start + 60 / (grid.tempo || currentBpm(uri));
+                    const phase = Math.min(1, (tSec - start) / Math.max(0.15, next - start));
+                    // сила удара — от громкости сегмента на этой доле (-35 dB … 0 dB)
+                    const si = floorIndex(grid.segStarts, start + 0.02);
+                    const loud = si >= 0 ? grid.segLoud[si] : -12;
+                    const strength = 0.45 + 0.55 * Math.max(0, Math.min(1, (loud + 35) / 35));
+                    const bi = floorIndex(grid.bars, start + 0.05);
+                    const onBar = bi >= 0 && Math.abs(grid.bars[bi] - start) < 0.06;
+                    const key = uri + "#" + i;
+                    const beat = key !== lastBeatIndex;
+                    lastBeatIndex = key;
+                    return { pulse: Math.min(1, Math.exp(-phase * 5.5) * strength * (onBar ? 1.2 : 1)), beat, bar: beat && onBar };
+                }
+                // до первой доли (тишина в начале трека) — почти без пульса
+                return { pulse: 0.08, beat: false, bar: false };
+            }
+
+            // Нет аудио-анализа: сетка по BPM от начала трека
+            const beats = (tSec * 1000 * currentBpm(uri)) / 60000;
             const idx = Math.floor(beats);
-            const phase = beats - idx;
-            const beat = idx !== lastBeatIndex;
-            lastBeatIndex = idx;
-            return { pulse: Math.exp(-phase * 5.5), beat };
+            const key = uri + "#" + idx;
+            const beat = key !== lastBeatIndex;
+            lastBeatIndex = key;
+            return { pulse: Math.exp(-(beats - idx) * 5.5), beat, bar: beat && idx % 4 === 0 };
         }
+
+        if (window.__sfMyWave) window.__sfMyWave._beatInfo = beatInfo; // для отладки/тестов синхронизации
 
         function drawOrb(mood, pulse, isPlaying) {
             ctx.globalCompositeOperation = "lighter";
@@ -1553,8 +1629,8 @@
             }
         }
 
-        function drawRings(mood, pulse, beat, isPlaying) {
-            if (beat && isPlaying) rings.push({ r: 62, a: 0.9 });
+        function drawRings(mood, pulse, beat, isPlaying, bar) {
+            if (beat && isPlaying) rings.push({ r: 62, a: bar ? 1 : 0.75, w: bar ? 1.8 : 1 });
             if (!isPlaying && rings.length < 1 && Math.random() < 0.01) rings.push({ r: 62, a: 0.5 });
             for (let i = rings.length - 1; i >= 0; i--) {
                 const ring = rings[i];
@@ -1567,7 +1643,7 @@
                 ctx.beginPath();
                 ctx.arc(cx, cy, ring.r, 0, Math.PI * 2);
                 ctx.strokeStyle = rgba(mood.colors[i % 3], ring.a);
-                ctx.lineWidth = 2.5 * ring.a + 0.6;
+                ctx.lineWidth = (2.5 * ring.a + 0.6) * (ring.w || 1);
                 ctx.stroke();
             }
             const R = 58 * (1 + pulse * 0.18);
@@ -1669,12 +1745,13 @@
             const isPlaying = Boolean(Spicetify.Player.isPlaying?.());
             t += (waveState.loading ? 0.08 : isPlaying ? 0.03 : 0.011) * (dt / 16.7);
 
-            const { pulse, beat } = beatInfo(isPlaying, now);
-            smoothPulse += (pulse - smoothPulse) * 0.45;
+            const { pulse, beat, bar } = beatInfo(isPlaying, now);
+            // удар — мгновенно, спад — плавно (иначе пульс запаздывает за битом)
+            smoothPulse = pulse > smoothPulse ? pulse : smoothPulse + (pulse - smoothPulse) * 0.45;
 
             ctx.clearRect(0, 0, SIZE, SIZE);
             const style = waveState.settings.visualizer || "orb";
-            if (style === "rings") drawRings(mood, smoothPulse, beat, isPlaying);
+            if (style === "rings") drawRings(mood, smoothPulse, beat, isPlaying, bar);
             else if (style === "blob") drawBlob(mood, smoothPulse);
             else if (style === "particles") drawParticles(mood, smoothPulse, beat, isPlaying);
             else drawOrb(mood, smoothPulse, isPlaying);
