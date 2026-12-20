@@ -715,7 +715,39 @@
     };
 
     // Сдвиги порогов от ранних скипов в текущей сессии
-    const expTuning = { bpmShift: 0, energyShift: 0, skips: [] };
+    const expTuning = { bpmShift: 0, energyShift: 0, valenceShift: 0, skips: [], liked: [], disliked: [] };
+
+    // Пресеты настроений для Experimental: что именно ставит каждая плитка
+    const MOOD_PRESETS = {
+        mix: { tempo: "any", sound: "any", vibe: "any", vocal: "any" },
+        energy: { tempo: "any", sound: "loud", vibe: "happy", vocal: "any" },
+        chill: { tempo: "slow", sound: "soft", vibe: "calm", vocal: "any" },
+        gaming: { tempo: "fast", sound: "bass", vibe: "epic", vocal: "any" },
+        focus: { tempo: "mid", sound: "soft", vibe: "calm", vocal: "instrumental" },
+        melancholy: { tempo: "any", sound: "acoustic", vibe: "dark", vocal: "any" },
+        night: { tempo: "any", sound: "electronic", vibe: "dark", vocal: "any" },
+        rave: { tempo: "veryFast", sound: "bass", vibe: "dance", vocal: "any" },
+    };
+    const PRESET_KEYS = ["tempo", "sound", "vibe", "vocal"];
+    // Подписи темпа в Experimental (здесь «быстрый» без верхней границы)
+    const EXP_TEMPO_LABELS = { verySlow: "до 80 BPM", slow: "до 100 BPM", mid: "100–130 BPM", fast: "130+ BPM", veryFast: "150+ BPM" };
+    const presetLabel = (list, id) => (list.find((x) => x.id === id) || {}).label || id;
+    function presetSummary(moodId) {
+        const pr = MOOD_PRESETS[moodId];
+        const prof = MOOD_PROFILES[moodId];
+        if (!pr) return "";
+        const parts = [];
+        if (pr.tempo !== "any") parts.push(EXP_TEMPO_LABELS[pr.tempo]);
+        else if (prof?.bpm) parts.push(`${prof.bpm[0]}–${prof.bpm[1]} BPM`);
+        if (pr.sound !== "any") parts.push(presetLabel(SOUNDS, pr.sound));
+        if (pr.vibe !== "any") parts.push(presetLabel(VIBES, pr.vibe));
+        if (pr.vocal !== "any") parts.push(presetLabel(VOCALS, pr.vocal));
+        return parts.length ? parts.join(" · ") : "Без ограничений — только твой вкус";
+    }
+    function presetMatches(settings) {
+        const pr = MOOD_PRESETS[settings.mood];
+        return !pr || PRESET_KEYS.every((k) => settings[k] === pr[k]);
+    }
 
     // --- Поиск через Pathfinder GraphQL (плейлисты, треки, артисты)
     const EXP_FALLBACK_HASHES = {
@@ -907,13 +939,17 @@
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
         let bpm = TEMPO_RANGES[settings.tempo] || prof.bpm;
         let energy = prof.energy ? prof.energy.slice() : null;
-        if (bpm) bpm = [bpm[0] + expTuning.bpmShift, bpm[1] + Math.max(0, expTuning.bpmShift)];
-        if (energy) energy = [Math.max(0, Math.min(0.95, energy[0] + expTuning.energyShift)), energy[1]];
+        const clamp01 = (x) => Math.max(0, Math.min(1, x));
+        if (bpm) bpm = [Math.max(0, bpm[0] + expTuning.bpmShift), bpm[1] + expTuning.bpmShift];
+        if (energy) energy = [clamp01(Math.min(0.95, energy[0] + expTuning.energyShift)), clamp01(Math.max(0.1, energy[1] + expTuning.energyShift))];
         else if (expTuning.energyShift > 0) energy = [Math.min(0.9, 0.3 + expTuning.energyShift), 1];
+        else if (expTuning.energyShift < 0) energy = [0, Math.max(0.3, 0.8 + expTuning.energyShift)];
+        let valence = prof.valence ? prof.valence.slice() : null;
+        if (valence) valence = [clamp01(valence[0] + expTuning.valenceShift), clamp01(valence[1] + expTuning.valenceShift)];
         if (settings.sound === "loud") energy = [Math.max(energy ? energy[0] : 0, 0.6), 1];
         if (settings.sound === "soft") energy = [0, Math.min(energy ? energy[1] : 1, 0.55)];
         if (settings.vibe === "calm") energy = [0, Math.min(energy ? energy[1] : 1, 0.5)];
-        return { prof, bpm, energy, valence: prof.valence };
+        return { prof, bpm, energy, valence };
     }
 
     // level 0 — строго, 1 — диапазоны шире на 15%, 2 — плюс треки без данных
@@ -955,6 +991,26 @@
             } else score -= 18;
         }
         if (tg.prof.instrumental && tr.isInstrumental === true) score += 18;
+        // Похожесть на лайкнутые треки сессии и непохожесть на «Не то»
+        const eb2 = effectiveBpm(tr, tg.bpm);
+        if (expTuning.liked.length) {
+            const lb = expTuning.liked.filter((x) => x.bpm > 0);
+            const le = expTuning.liked.filter((x) => x.energy !== null);
+            if (eb2 > 0 && lb.length) {
+                const avg = lb.reduce((a, x) => a + x.bpm, 0) / lb.length;
+                score += 14 - Math.min(14, Math.abs(eb2 - avg) * 0.4);
+            }
+            if (tr.energy !== null && le.length) {
+                const avg = le.reduce((a, x) => a + x.energy, 0) / le.length;
+                score += 12 - Math.min(12, Math.abs(tr.energy - avg) * 40);
+            }
+        }
+        for (const d of expTuning.disliked) {
+            const nearB = d.bpm > 0 && eb2 > 0 ? Math.abs(eb2 - d.bpm) < 7 : false;
+            const nearE = d.energy !== null && tr.energy !== null ? Math.abs(tr.energy - d.energy) < 0.08 : false;
+            if (nearB && nearE) score -= 20;
+            else if (nearB || nearE) score -= 6;
+        }
         const terms = tg.prof.terms || [];
         if (tr.tags?.length && terms.length) {
             for (const tag of tr.tags) if (terms.some((t) => tag.includes(t) || t.includes(tag))) { score += 14; break; }
@@ -967,6 +1023,7 @@
         let seeds;
         if (ref) {
             seeds = [ref.uri];
+            for (const u of waveState.boostedSeeds.slice(-2)) if (!seeds.includes(u)) seeds.push(u);
             if (ref.uri.startsWith("spotify:track:")) waveState.bpmByUri.delete(ref.uri);
         } else {
             seeds = await pickSeedUris(settings);
@@ -1052,18 +1109,62 @@
             `темп известен у ${s.bpmKnown}, энергия у ${s.energyKnown}`,
             `прошли фильтр ${s.passed}`,
         ];
-        if (s.bpm) parts.push(`цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
+        if (s.bpm) parts.push(s.bpm[1] >= 200 ? `цель ${Math.round(s.bpm[0])}+ BPM` : `цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
         if (s.level === 1) parts.push("фильтры ослаблены");
         if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
-        if (expTuning.bpmShift || expTuning.energyShift) parts.push("подстроено по скипам");
+        if (expTuning.liked.length || expTuning.disliked.length) parts.push(`учтено: ${expTuning.liked.length} «больше такого», ${expTuning.disliked.length} «не то»`);
+        if (expTuning.bpmShift || expTuning.energyShift || expTuning.valenceShift) {
+            const sh = [];
+            if (expTuning.bpmShift) sh.push(`темп ${expTuning.bpmShift > 0 ? "+" : ""}${Math.round(expTuning.bpmShift)}`);
+            if (expTuning.energyShift) sh.push(`энергия ${expTuning.energyShift > 0 ? "+" : ""}${Math.round(expTuning.energyShift * 100)}%`);
+            if (expTuning.valenceShift) sh.push(`позитив ${expTuning.valenceShift > 0 ? "+" : ""}${Math.round(expTuning.valenceShift * 100)}%`);
+            parts.push("подстройка: " + sh.join(", "));
+        }
         return "Experimental · " + parts.join(" · ");
     }
 
     // Ранний скип в экспериментальном режиме: если пропускаешь слишком медленное/тихое — поднимаем пороги
-    function expRecordSkip(uri) {
+    // Аудио-данные трека: из кэша волны или запросом (для треков, включённых вручную)
+    async function expTrackFeatures(uri) {
+        if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
+        const cached = waveState.expTrackInfo.get(uri);
+        if (cached && (cached.bpm > 0 || cached.energy !== null)) return cached;
+        const tr = cached || { uri, artists: [], bpm: 0, energy: null, valence: null, isInstrumental: null };
+        try { await expEnrichTracks([tr]); } catch (_) {}
+        waveState.expTrackInfo.set(uri, tr);
+        return tr;
+    }
+
+    // «Больше такого» / «Не то» в Experimental: сдвигаем цели к треку или от него
+    async function expRecordFeedback(uri, isPositive) {
+        const tr = await expTrackFeatures(uri);
+        const tg = expTargets(waveState.settings);
+        const eb = effectiveBpm(tr, tg.bpm);
+        const snap = { bpm: eb > 0 ? eb : 0, energy: tr.energy, valence: tr.valence ?? null };
+        const list = isPositive ? expTuning.liked : expTuning.disliked;
+        list.push(snap);
+        if (list.length > 6) list.shift();
+        const sign = isPositive ? 1 : -1;
+        const clamp = (x, m) => Math.max(-m, Math.min(m, x));
+        if (tg.bpm && snap.bpm > 0) {
+            const mid = (tg.bpm[0] + Math.min(tg.bpm[1], 200)) / 2;
+            expTuning.bpmShift = clamp(expTuning.bpmShift + sign * clamp((snap.bpm - mid) * 0.3, 8), 30);
+        }
+        if (tg.energy && snap.energy !== null) {
+            const mid = (tg.energy[0] + tg.energy[1]) / 2;
+            expTuning.energyShift = clamp(expTuning.energyShift + sign * clamp((snap.energy - mid) * 0.3, 0.06), 0.25);
+        }
+        if (tg.valence && snap.valence !== null) {
+            const mid = (tg.valence[0] + tg.valence[1]) / 2;
+            expTuning.valenceShift = clamp(expTuning.valenceShift + sign * clamp((snap.valence - mid) * 0.3, 0.06), 0.25);
+        }
+        return snap;
+    }
+
+    async function expRecordSkip(uri) {
         if (!waveState.settings.experimental) return;
         const tg = expTargets(waveState.settings);
-        const tr = waveState.expTrackInfo?.get(uri);
+        const tr = await expTrackFeatures(uri);
         if (!tr) return;
         const eb = effectiveBpm(tr, tg.bpm);
         const slow = tg.bpm && eb > 0 && eb < tg.bpm[0] + Math.min(20, (tg.bpm[1] - tg.bpm[0]) / 2);
@@ -1179,16 +1280,39 @@
             waveState.artistScores.set(key, Math.max(-100, Math.min(100, cur + delta)));
         }
 
+        const exp = Boolean(waveState.settings.experimental);
+        const describe = (snap) => {
+            const bits = [];
+            if (snap?.bpm > 0) bits.push(`~${Math.round(snap.bpm)} BPM`);
+            if (snap?.energy !== null && snap?.energy !== undefined) bits.push(`энергия ${Math.round(snap.energy * 100)}%`);
+            return bits.length ? ` (${bits.join(", ")})` : "";
+        };
         if (isPositive) {
             if (!waveState.boostedSeeds.includes(item.uri)) {
                 waveState.boostedSeeds.push(item.uri);
             }
             waveState.statusText = `Запомнил! Будет больше похожего на «${item.name || "трек"}»`;
             Spicetify.showNotification?.("Волна: будет больше такого!");
-            if (waveState.active) refillWaveInBackground();
+            if (exp) {
+                expRecordFeedback(item.uri, true).then((snap) => {
+                    waveState.statusText = `Запомнил! Больше похожего на «${item.name || "трек"}»${describe(snap)}`;
+                    if (overlayRefreshFn) overlayRefreshFn();
+                    if (waveState.active) refillWaveInBackground();
+                });
+            } else if (waveState.active) refillWaveInBackground();
         } else {
             waveState.statusText = `Пропущено — подстраиваю волну дальше`;
             Spicetify.showNotification?.("Волна: учту, меньше такого");
+            waveState.playedUris.add(item.uri);
+            if (exp) {
+                // «Не то» всегда считается скипом, сколько бы трек ни играл
+                waveState.dislikeHandledUri = item.uri;
+                Promise.all([expRecordFeedback(item.uri, false), expRecordSkip(item.uri)]).then(([snap]) => {
+                    waveState.statusText = `Меньше такого${describe(snap)} — подстраиваю волну`;
+                    if (overlayRefreshFn) overlayRefreshFn();
+                    if (waveState.active) refillWaveInBackground();
+                });
+            }
             Spicetify.Player.next();
         }
         if (overlayRefreshFn) overlayRefreshFn();
@@ -1279,7 +1403,9 @@
         const curUri = curItem?.uri || "";
 
         if (waveState.active && prevUri && prevUri !== curUri) {
-            if (elapsedMs > 2500 && elapsedMs < 24000) {
+            if (waveState.dislikeHandledUri === prevUri) {
+                waveState.dislikeHandledUri = "";
+            } else if (elapsedMs > 2500 && elapsedMs < 24000) {
                 // Ранний скип — мягко запоминаем
                 waveState.playedUris.add(prevUri);
                 expRecordSkip(prevUri);
@@ -1832,7 +1958,24 @@
             .sf-mw-mood:hover::before { opacity: 0.3; }
             .sf-mw-mood.active { border-color: rgba(255, 255, 255, 0.85); box-shadow: 0 10px 28px color-mix(in srgb, var(--m1) 40%, transparent); }
             .sf-mw-mood.active::before { opacity: 0.62; }
-            .sf-mw-mood b, .sf-mw-mood span { position: relative; display: block; }
+            .sf-mw-mood b, .sf-mw-mood span, .sf-mw-mood i { position: relative; display: block; }
+            .sf-mw-mood-preset { display: none !important; }
+            .sf-mw-moods.presets .sf-mw-mood-preset {
+                display: block !important;
+                margin-top: 8px;
+                padding-top: 7px;
+                border-top: 1px solid rgba(255, 255, 255, 0.12);
+                font-style: normal;
+                font-size: 11.5px;
+                font-weight: 700;
+                line-height: 1.4;
+                color: rgba(255, 255, 255, 0.92);
+            }
+            .sf-mw-mood.edited .sf-mw-mood-preset::after {
+                content: " · свои правки";
+                font-weight: 600;
+                color: rgba(255, 255, 255, 0.6);
+            }
             .sf-mw-mood b { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
             .sf-mw-mood span { font-size: 12.5px; line-height: 1.35; color: rgba(255, 255, 255, 0.78); }
 
@@ -2595,7 +2738,13 @@
                 btns.push(b);
                 pills.appendChild(b);
             }
-            allRefreshers.push(() => btns.forEach((x) => x.classList.toggle("active", x.dataset.val === waveState.settings[settingKey])));
+            allRefreshers.push(() => btns.forEach((x, i) => {
+                x.classList.toggle("active", x.dataset.val === waveState.settings[settingKey]);
+                if (settingKey === "tempo") {
+                    const expLabel = EXP_TEMPO_LABELS[items[i].id];
+                    x.textContent = waveState.settings.experimental && expLabel ? `${items[i].label.replace(/\s*\(.*\)$/, "")} (${expLabel.replace(" BPM", "")})` : items[i].label;
+                }
+            }));
             card.appendChild(pills);
             return card;
         }
@@ -2603,7 +2752,8 @@
         // Настроение — крупные плитки с цветами
         const moodSection = el("div", "sf-mw-section");
         const moodTitle = el("div", "sf-mw-section-title", "Настроение и занятие");
-        moodTitle.appendChild(el("small", null, "цвета сферы меняются под вайб"));
+        const moodHint = el("small", null, "цвета сферы меняются под вайб");
+        moodTitle.appendChild(moodHint);
         const moodGrid = el("div", "sf-mw-moods");
         const moodBtns = [];
         for (const m of MOODS) {
@@ -2613,16 +2763,36 @@
             tile.style.setProperty("--m1", m.colors[0]);
             tile.style.setProperty("--m2", m.colors[1]);
             tile.style.setProperty("--m3", m.colors[2]);
-            tile.append(el("b", null, m.label), el("span", null, m.desc));
+            const presetLine = el("i", "sf-mw-mood-preset", presetSummary(m.id));
+            tile.append(el("b", null, m.label), el("span", null, m.desc), presetLine);
             tile.addEventListener("click", () => {
-                if (waveState.settings.mood === m.id) return;
-                waveState.settings.mood = m.id;
+                const st = waveState.settings;
+                if (st.experimental) {
+                    // В Experimental плитка — пресет: ставит темп, звучание, вайб и вокал
+                    if (st.mood === m.id && presetMatches(st)) return;
+                    st.mood = m.id;
+                    Object.assign(st, MOOD_PRESETS[m.id]);
+                    onSettingChanged();
+                    return;
+                }
+                if (st.mood === m.id) return;
+                st.mood = m.id;
                 onSettingChanged();
             });
             moodBtns.push(tile);
             moodGrid.appendChild(tile);
         }
-        allRefreshers.push(() => moodBtns.forEach((x) => x.classList.toggle("active", x.dataset.val === waveState.settings.mood)));
+        allRefreshers.push(() => {
+            const st = waveState.settings;
+            moodBtns.forEach((x) => {
+                const on = x.dataset.val === st.mood;
+                x.classList.toggle("active", on);
+                x.classList.toggle("edited", Boolean(on && st.experimental && !presetMatches(st)));
+            });
+            moodGrid.classList.toggle("presets", Boolean(st.experimental));
+            moodTitle.firstChild.textContent = st.experimental ? "Пресеты волны" : "Настроение и занятие";
+            moodHint.textContent = st.experimental ? "плитка выставляет темп, звучание, вайб и вокал — дальше можно подправить ниже" : "цвета сферы меняются под вайб";
+        });
         moodSection.append(moodTitle, moodGrid);
         shell.appendChild(moodSection);
 
@@ -2752,7 +2922,7 @@
             summaryEl.replaceChildren(
                 ...[
                     labelOf(FAMILIARITY, s.familiarity),
-                    labelOf(TEMPOS, s.tempo),
+                    s.experimental && EXP_TEMPO_LABELS[s.tempo] ? `Темп ${EXP_TEMPO_LABELS[s.tempo]}` : labelOf(TEMPOS, s.tempo),
                     labelOf(VOCALS, s.vocal),
                     labelOf(SOURCES, s.source),
                     s.duration !== "any" ? labelOf(DURATIONS, s.duration) : "",
