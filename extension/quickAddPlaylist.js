@@ -831,6 +831,7 @@
             playlist: getTargetName() || "",
             playlistUri: getTargetUri() || "",
             currentTrack: track && !track.isUnsupported ? track.label : "",
+            cover: track && !track.isUnsupported ? track.cover : "",
         };
     }
 

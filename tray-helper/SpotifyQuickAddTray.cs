@@ -32,6 +32,7 @@ namespace SpotifyQuickAdd
                 }
 
                 SetProcessDPIAwareSafe();
+                EnableModernTlsSafe();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayAppContext(args));
@@ -44,6 +45,19 @@ namespace SpotifyQuickAdd
         private static void SetProcessDPIAwareSafe()
         {
             try { SetProcessDPIAware(); } catch { }
+        }
+
+        private static void EnableModernTlsSafe()
+        {
+            try
+            {
+                // .NET 4.0 по умолчанию использует TLS 1.0, а CDN Spotify (i.scdn.co) требует TLS 1.2+
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288;
+            }
+            catch
+            {
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            }
         }
     }
 
@@ -431,16 +445,21 @@ namespace SpotifyQuickAdd
                     {
                         if (stream != null)
                         {
-                            using (var raw = Image.FromStream(stream))
+                            using (var mem = new MemoryStream())
                             {
-                                var thumb = new Bitmap(52, 52);
-                                using (var g = Graphics.FromImage(thumb))
+                                stream.CopyTo(mem);
+                                mem.Position = 0;
+                                using (var raw = Image.FromStream(mem))
                                 {
-                                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                                    g.DrawImage(raw, 0, 0, 52, 52);
+                                    var thumb = new Bitmap(52, 52);
+                                    using (var g = Graphics.FromImage(thumb))
+                                    {
+                                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                                        g.DrawImage(raw, 0, 0, 52, 52);
+                                    }
+                                    result = thumb;
                                 }
-                                result = thumb;
                             }
                         }
                     }
@@ -1529,6 +1548,11 @@ namespace SpotifyQuickAdd
             if (type == "state")
             {
                 _targetPlaylistName = GetStr(msg, "playlist");
+                string stateCover = GetStr(msg, "cover");
+                if (CoverArtCache.IsAllowedCoverUrl(stateCover))
+                {
+                    CoverArtCache.FetchAsync(stateCover, null);
+                }
                 UpdateConnectionUi(_server.IsSpotifyConnected);
                 return;
             }
