@@ -520,7 +520,7 @@
 
     window.SFCore = {
         version: 1, // версия API ядра для расширений
-        release: "1.5.1", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
+        release: "1.6.0", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
         utils: { shuffle, mean, collectStrings },
         gql: { hashes, def, defFrom, search, searchPlaylists, entity, FALLBACK_HASHES },
         css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
