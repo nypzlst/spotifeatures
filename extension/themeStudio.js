@@ -541,22 +541,29 @@
                 backdrop-filter: none !important;
             }
 
-            /* Цвет обложки в шапке плейлиста/альбома/артиста: лёгкий оттенок, который плавно растворяется в обоях.
-               Раньше шапка и полоса кнопок под ней были двумя отдельными цветными прямоугольниками с жёсткими краями */
+            /* Цвет обложки (плейлист, альбом, артист, микс) с темой убираем ЦЕЛИКОМ — поверх обоев он ложился
+               несколькими слоями с жёсткими краями: заливка шапки, градиент под кнопкой Play (173px) и заливка
+               верхней полосы при прокрутке. Классы — из CSS самого Spotify 1.3.14 (1942.css / 5709.css). */
             html[data-sf-theme-active="true"] .main-entityHeader-backgroundColor,
+            html[data-sf-theme-active="true"] .main-entityHeader-overlay,
+            html[data-sf-theme-active="true"] .main-actionBarBackground-background,
+            html[data-sf-theme-active="true"] .playlist-playlist-actionBarBackground-background,
+            html[data-sf-theme-active="true"] .gwZSIA8NaEYkjOgbOuZa.C2Sk74W6RXTckFrl3KgE::before,
+            html[data-sf-theme-active="true"] .playlist-playlist-mixingBackground::after,
+            html[data-sf-theme-active="true"] .main-topBar-mixingBackground::after {
+                background: none !important;
+                background-color: transparent !important;
+                background-image: none !important;
+            }
+            /* Верхняя полоса при прокрутке страницы: вместо цвета обложки — нейтральное тёмное стекло */
+            html[data-sf-theme-active="true"] .venMPE3QitySGonlITLf::after,
+            html[data-sf-theme-active="true"] .AE3dcjFNJ9068_vrnLB6::after {
+                background-image: none !important;
+                background-color: rgba(14, 15, 20, 0.78) !important;
+            }
             html[data-sf-theme-active="true"] .main-home-homeHeader,
             html[data-sf-theme-active="true"] .under-main-view div {
-                opacity: 0.34 !important;
-                -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%) !important;
-                mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%) !important;
-            }
-            /* Тёмная вуаль шапки Spotify поверх цвета — на обоях она даёт ещё одну полосу */
-            html[data-sf-theme-active="true"] .main-entityHeader-overlay {
-                background: none !important;
-            }
-            /* Полоса под кнопками (Play / перемешать / …) — без своего цвета, чтобы не было второй плашки */
-            html[data-sf-theme-active="true"] .main-actionBarBackground-background {
-                opacity: 0 !important;
+                opacity: 0.28 !important;
             }
 
             /* Липкая полоска фильтров на главной («Все / Музыка / Подкасты») — прозрачная */
