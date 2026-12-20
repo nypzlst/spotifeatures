@@ -121,6 +121,7 @@ npm run check        # синтаксис, шапка // NAME:, версия, с
 
 - Pre-commit хук сам запускает тесты, которые читают изменённые файлы. Тот же набор гоняет GitHub Actions на каждый push.
 - После обновления Spotify запусти `npm test -- theme`: тест сверит все классы из правил Theme Studio с CSS установленного Spotify.
+- **Установщик для друзей:** `powershell -ExecutionPolicy Bypass -File tools\build-package.ps1` → `dist\SpotiFeatures-<версия>.zip`. Внутри расширения, свежесобранный трей-агент с исходником, `install.bat` / `uninstall.bat` и `УСТАНОВКА.txt` с пошаговой инструкцией; получателю достаточно распаковать и запустить `install.bat`.
 - **Как выпустить версию:** опиши изменения в разделе `[Unreleased]` файла [CHANGELOG.md](./CHANGELOG.md), затем в `main` выполни `node tools/release.js 1.6.0` (проставит версию в `package.json` и `sfCore.js`, сделает коммит и тег) и `git push origin main --follow-tags`.
 
 ---

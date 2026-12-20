@@ -38,6 +38,7 @@ Installed to `%APPDATA%\spicetify\Extensions\` and enabled in `%APPDATA%\spiceti
 - `tests/` — `npm install` once, `npm test [filter]` (runner `tests/run.js`, map test → extension file in `TESTS`; add new tests there), `npm run check` (`tests/check-syntax.js`: syntax, `// NAME:`, eval ban, `release` == package.json, every extension listed in install/uninstall). Pre-commit runs `run.js --changed <staged files>`; `theme_layers` also diffs Theme Studio classes against the installed Spotify CSS — run `npm test -- theme` after every Spotify update.
 - `.github/workflows/ci.yml` — on push/PR: check-syntax + tests (Ubuntu, `SF_TEST_PARALLEL=2`) and tray compile (`csc.exe`, Windows).
 - Releases: `CHANGELOG.md` (`[Unreleased]` section) + `node tools/release.js X.Y.Z` on `main` (bumps package.json + `sfCore.js release`, commits, annotated tag `vX.Y.Z`), then `git push origin main --follow-tags`. Theme rules must only target classes that exist in Spotify CSS; JS-only classes go to `THEME_JS_ONLY_CLASSES` in themeStudio.js.
+- `tools/build-package.ps1` — shareable zip `dist/SpotiFeatures-<label>.zip` (label = `v<package.json version>`, `-dev-<sha>[-modified]` if HEAD isn't that tag): extensions from install.ps1's list, freshly compiled tray exe + .cs, install/uninstall .bat+.ps1, README, CHANGELOG, `УСТАНОВКА.txt` (template `tools/УСТАНОВКА.txt`, `{VERSION}`). Zip is written entry by entry with `/` paths (PS 5.1's Compress-Archive/ZipFile write `\`).
 - `IDEAS.md` — saved roadmap of future feature ideas.
 
 ## Important Constraints & Gotchas

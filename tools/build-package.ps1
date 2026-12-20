@@ -52,10 +52,21 @@ $readme = Get-Content (Join-Path $root "tools\УСТАНОВКА.txt") -Raw -Enc
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-# ZipFile вместо Compress-Archive: в PowerShell 5.1 тот пишет пути через «\», и часть архиваторов
-# распаковывает такие файлы плоско («extension\myWave.js» одним именем)
+# Записываем zip вручную с путями через «/»: Compress-Archive и даже ZipFile.CreateFromDirectory в Windows
+# PowerShell 5.1 пишут «\», и часть архиваторов распаковывает такие файлы плоско («extension\myWave.js»)
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+$fs = [System.IO.File]::Open($zip, [System.IO.FileMode]::CreateNew)
+$archive = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false, [System.Text.Encoding]::UTF8)
+try {
+    foreach ($file in Get-ChildItem $stage -Recurse -File) {
+        $rel = $name + "/" + $file.FullName.Substring($stage.Length + 1).Replace([string][char]92, "/")
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally {
+    $archive.Dispose()
+    $fs.Dispose()
+}
 Remove-Item $stage -Recurse -Force
 
 $size = [math]::Round((Get-Item $zip).Length / 1KB)
