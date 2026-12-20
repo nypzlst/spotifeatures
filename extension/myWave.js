@@ -68,10 +68,10 @@
 
     const TEMPOS = [
         { id: "any", label: "Любой" },
-        { id: "verySlow", label: "Очень медленный (< 80)" },
-        { id: "slow", label: "Медленный (80–100)" },
+        { id: "verySlow", label: "Очень медленный (до 80)" },
+        { id: "slow", label: "Медленный (до 100)" },
         { id: "mid", label: "Средний (100–130)" },
-        { id: "fast", label: "Быстрый (130–150)" },
+        { id: "fast", label: "Быстрый (130+)" },
         { id: "veryFast", label: "Очень быстрый (150+)" },
     ];
 
@@ -152,7 +152,7 @@
             explicit: "allow",
             batchSize: "32",
             visualizer: "orb",
-            experimental: false,
+            experimental: true,
             expRef: null,
             tasteMemory: "on",
         };
@@ -166,7 +166,7 @@
                 else if (saved.texture === "bass" || saved.texture === "soft") saved.sound = saved.sound || saved.texture;
             }
             delete saved.texture;
-            return { ...defaults, ...saved };
+            return { ...defaults, ...saved, experimental: true }; // новый подбор — основной
         } catch (_) {
             return defaults;
         }
@@ -206,7 +206,7 @@
     let overlayRefreshFn = null;
     let orbAnimId = null;
     let escListener = null;
-    let transportTimer = 0; // обновление полосы времени/громкости в Experimental
+    let transportTimer = 0; // обновление полосы времени/громкости
 
     // ------------------------------------------------------------------
     // 1. Вспомогательные функции работы с треками и API Spotify 1.3.14
@@ -386,7 +386,7 @@
     }
 
     async function pickSeedUris(settings) {
-        if (settings.source === "none") settings = { ...settings, source: "taste" }; // вне Experimental — как «Мой вкус»
+        if (settings.source === "none") settings = { ...settings, source: "taste" }; // «Без привязки» сюда не доходит; на всякий случай — как «Мой вкус»
         const seeds = [];
         const currentUri = Spicetify.Player.data?.item?.uri || "";
 
@@ -470,44 +470,6 @@
             console.warn("[MyWave] seed_to_playlist failed for", seedUri, err);
             return [];
         }
-    }
-
-    async function enrichTracksMeta(tracks) {
-        const metaApi =
-            Spicetify.Platform?.MetadataExtensionsAPI ||
-            Spicetify.Platform?.PlaylistAPI?._metadataExtensionsAPI;
-        if (!metaApi || typeof metaApi.fetch !== "function" || !tracks.length) return;
-
-        const byUri = new Map();
-        for (const tr of tracks) byUri.set(tr.uri, tr);
-        const uris = Array.from(byUri.keys()).slice(0, 120);
-
-        const exts = [EXT.AUDIO_ATTRIBUTES_V2, EXT.VOCAL_ACTIVITY, EXT.TRACK_EXTRA_AUDIO_ATTRIBUTES];
-        try {
-            const resp = await metaApi.fetch(
-                uris.map((entityUri) => ({ entityUri, extensionKinds: exts }))
-            );
-            const rows = Array.isArray(resp) ? resp : resp?.results || resp?.data || [];
-            for (const row of rows) {
-                const tr = byUri.get(row?.entityUri || row?.uri);
-                if (!tr) continue;
-                const d = row?.data || row?.value || row;
-                if (!d || typeof d !== "object") continue;
-
-                if (typeof d.tempo === "number" && d.tempo > 0 && !tr.bpm) tr.bpm = Math.round(d.tempo);
-                if (typeof d.bpm === "number" && d.bpm > 0 && !tr.bpm) tr.bpm = Math.round(d.bpm);
-                if (typeof d.energy === "number") tr.energy = d.energy;
-                if (typeof d.valence === "number") tr.valence = d.valence;
-                if (typeof d.danceability === "number") tr.danceability = d.danceability;
-                if (typeof d.acousticness === "number") tr.acousticness = d.acousticness;
-                if (typeof d.instrumentalness === "number") {
-                    tr.isInstrumental = d.instrumentalness >= 0.55;
-                }
-                if (Array.isArray(d.segments) && row?.extensionKind === EXT.VOCAL_ACTIVITY) {
-                    tr.isInstrumental = d.segments.length === 0;
-                }
-            }
-        } catch (_) {}
     }
 
     function scoreTrackForWave(tr, settings) {
@@ -635,54 +597,12 @@
     }
 
     async function buildWaveBatch(settings, desiredCount = 30) {
-        if (settings.experimental) return buildWaveBatchExperimental(settings, desiredCount);
-        const seeds = await pickSeedUris(settings);
-        if (!seeds.length) {
-            throw new Error("Включи любой трек или добавь треки в библиотеку, чтобы волна узнала твой вкус");
-        }
-
-        const radioLists = await Promise.all(seeds.map(fetchRadioPlaylistForSeed));
-        const seen = new Set(waveState.playedUris);
-        const candidates = [];
-
-        for (const list of radioLists) {
-            for (const tr of list) {
-                if (seen.has(tr.uri)) continue;
-                seen.add(tr.uri);
-                if (!passesHardFilters(tr, settings)) continue;
-                candidates.push(tr);
-            }
-        }
-
-        if (!candidates.length) {
-            throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку» или смени источник на «Мой вкус».");
-        }
-
-        await enrichTracksMeta(candidates);
-
-        // Ранжируем и ограничиваем максимум 2 трека одного артиста подряд/в пачке
-        const scored = candidates
-            .map((tr) => ({ tr, score: scoreTrackForWave(tr, settings) }))
-            .sort((a, b) => b.score - a.score);
-
-        const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
-        const picked = [];
-        const artistCount = new Map();
-        for (const { tr } of scored) {
-            if (picked.length >= desiredCount) break;
-            const mainArtist = (tr.artists[0] || "").toLowerCase();
-            const c = artistCount.get(mainArtist) || 0;
-            if (mainArtist && c >= maxPerArtist) continue;
-            artistCount.set(mainArtist, c + 1);
-            picked.push(tr);
-        }
-
-        return orderBatch(picked, settings);
+        return buildWaveBatchExperimental(settings, desiredCount);
     }
 
     // ==================================================================
-    // ЭКСПЕРИМЕНТАЛЬНЫЙ ПОДБОР (кнопка «Experimental» на пульте)
-    // Отличия от обычного:
+    // ПОДБОР ВОЛНЫ (бывший режим «Experimental», теперь основной)
+    // Как устроен:
     //  1. Аудио-данные запрашиваются в рабочем формате MetadataExtensionsAPI
     //     (как в Smart Splitter): fetch([uri, ...ext], …) → resp[uri][ext].
     //  2. Пул кандидатов расширяется жанровыми плейлистами под настроение,
@@ -719,7 +639,7 @@
             terms: ["rave", "hard techno", "hardstyle", "drum and bass", "gabber", "breakcore", "frenchcore"] },
     };
 
-    // В Experimental «быстрый/медленный» — открытые диапазоны: «Быстрый» = от 130 и выше
+    // «Быстрый/медленный» — открытые диапазоны: «Быстрый» = от 130 и выше
     const TEMPO_RANGES = {
         verySlow: [0, 80],
         slow: [0, 100],
@@ -808,7 +728,7 @@
 
     // ---- Свои пресеты: именованные наборы всех настроек волны ----
     const PRESET_FIELDS = ["mood", "familiarity", "tempo", "duration", "sound", "vibe", "vocal", "source",
-        "artistVariety", "order", "versions", "explicit", "batchSize", "experimental", "expRef"];
+        "artistVariety", "order", "versions", "explicit", "batchSize", "expRef"];
     function loadUserPresets() {
         try {
             const arr = JSON.parse(Spicetify.LocalStorage.get(PRESETS_KEY) || "[]");
@@ -829,7 +749,7 @@
         return PRESET_FIELDS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
     }
 
-    // Пресеты настроений для Experimental: что именно ставит каждая плитка
+    // Пресеты настроений: что именно ставит каждая плитка
     const MOOD_PRESETS = {
         mix: { tempo: "any", sound: "any", vibe: "any", vocal: "any" },
         energy: { tempo: "any", sound: "loud", vibe: "happy", vocal: "any" },
@@ -841,7 +761,7 @@
         rave: { tempo: "veryFast", sound: "bass", vibe: "dance", vocal: "any" },
     };
     const PRESET_KEYS = ["tempo", "sound", "vibe", "vocal"];
-    // Подписи темпа в Experimental (здесь «быстрый» без верхней границы)
+    // Подписи темпа (здесь «быстрый» без верхней границы)
     const EXP_TEMPO_LABELS = { verySlow: "до 80 BPM", slow: "до 100 BPM", mid: "100–130 BPM", fast: "130+ BPM", veryFast: "150+ BPM" };
     const presetLabel = (list, id) => (list.find((x) => x.id === id) || {}).label || id;
     function presetSummary(moodId) {
@@ -1260,7 +1180,7 @@
                 if (seen.has(tr.uri)) continue;
                 seen.add(tr.uri);
                 if (!passesHardFilters(tr, settings)) continue;
-                if (wantsNew && isKnownTrack(tr.uri)) continue; // в Experimental «Незнакомое» — без твоих треков
+                if (wantsNew && isKnownTrack(tr.uri)) continue; // «Незнакомое» — без твоих треков
                 candidates.push(tr);
             }
         };
@@ -1350,7 +1270,7 @@
 
     function expStatsText() {
         const s = waveState.expStats;
-        if (!s) return "Experimental: нажми на сферу, чтобы собрать волну новым подбором";
+        if (!s) return "Нажми на сферу — подбор покажет здесь, что нашёл и как отфильтровал";
         const parts = [
             `${s.candidates} кандидатов${s.fromGenre ? ` (${s.fromGenre} из жанровых плейлистов)` : ""}`,
             `темп известен у ${s.bpmKnown}, энергия у ${s.energyKnown}`,
@@ -1379,7 +1299,7 @@
             if (expTuning.valenceShift) sh.push(`позитив ${expTuning.valenceShift > 0 ? "+" : ""}${Math.round(expTuning.valenceShift * 100)}%`);
             parts.push("подстройка: " + sh.join(", "));
         }
-        return "Experimental · " + parts.join(" · ");
+        return "Подбор · " + parts.join(" · ");
     }
 
     // Ранний скип в экспериментальном режиме: если пропускаешь слишком медленное/тихое — поднимаем пороги
@@ -1394,7 +1314,7 @@
         return tr;
     }
 
-    // «Больше такого» / «Не то» в Experimental: сдвигаем цели к треку или от него
+    // «Больше такого» / «Не то»: сдвигаем цели к треку или от него
     async function expRecordFeedback(uri, isPositive) {
         const tr = await expTrackFeatures(uri);
         const tg = expTargets(waveState.settings);
@@ -1997,13 +1917,6 @@
             }
             .sf-mw-top-btn:hover { background: rgba(255, 255, 255, 0.16); }
             .sf-mw-top-btn:active { transform: scale(0.97); }
-            .sf-mw-top-btn.exp { color: rgba(255, 255, 255, 0.75); }
-            .sf-mw-top-btn.exp.on {
-                color: #fff;
-                border-color: transparent;
-                background: linear-gradient(135deg, var(--mw-c1), var(--mw-c3));
-                box-shadow: 0 6px 22px -8px var(--mw-c1);
-            }
             .sf-mw-exp-line {
                 max-width: 360px;
                 margin-top: 6px;
@@ -3078,17 +2991,7 @@
         closeBtn.type = "button";
         closeBtn.title = "Закрыть пульт и поставить волну на паузу";
         closeBtn.addEventListener("click", () => closeOverlay(true));
-        const expBtn = el("button", "sf-mw-top-btn exp");
-        expBtn.type = "button";
-        expBtn.innerHTML = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 1.5h4M6.6 1.5v4.2L2.4 13a1.2 1.2 0 0 0 1 1.8h9.2a1.2 1.2 0 0 0 1-1.8L9.4 5.7V1.5"/><path d="M4.3 10h7.4"/></svg>`;
-        expBtn.appendChild(el("span", null, "Experimental"));
-        expBtn.title = "Экспериментальный подбор: точные данные о темпе и энергии, жанровые плейлисты под настроение, строгие фильтры";
-        expBtn.addEventListener("click", () => {
-            waveState.settings.experimental = !waveState.settings.experimental;
-            waveState.expStats = null;
-            onSettingChanged();
-        });
-        topActions.append(expBtn, minimizeBtn, closeBtn);
+        topActions.append(minimizeBtn, closeBtn);
         top.append(brand, topActions);
         shell.appendChild(top);
 
@@ -3248,7 +3151,7 @@
         dislikeBtn.addEventListener("click", () => recordWaveFeedback(false));
         actions.append(addPlBtn, likeBtn, dislikeBtn);
 
-        // ---- Перемотка и громкость (Experimental) ----
+        // ---- Перемотка и громкость ----
         const fmtTime = (ms) => {
             const t = Math.max(0, Math.floor((ms || 0) / 1000));
             return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
@@ -3431,7 +3334,7 @@
             tile.addEventListener("click", () => {
                 const st = waveState.settings;
                 if (st.experimental) {
-                    // В Experimental плитка — пресет: ставит темп, звучание, вайб и вокал
+                    // Плитка — пресет: ставит темп, звучание, вайб и вокал
                     if (st.mood === m.id && presetMatches(st)) return;
                     st.mood = m.id;
                     Object.assign(st, MOOD_PRESETS[m.id]);
@@ -3551,9 +3454,9 @@
             buildOptionCard("Вокал", VOCALS, "vocal"),
             buildOptionCard("База твоего вкуса", SOURCES, "source")
         );
-        // «Похоже на…» (только в Experimental)
+        // «Похоже на…»
         const refCard = el("div", "sf-mw-card sf-mw-ref");
-        refCard.appendChild(el("div", "sf-mw-card-title", "Похоже на… (Experimental)"));
+        refCard.appendChild(el("div", "sf-mw-card-title", "Похоже на…"));
         const refRow = el("div", "sf-mw-ref-row");
         const refInput = el("input", "sf-mw-ref-input");
         refInput.placeholder = "Трек или артист, например: Ultrakill, Waterflame…";
@@ -3726,7 +3629,6 @@
             );
 
             applyBar.classList.toggle("show", Boolean(waveState.dirty && !waveState.loading));
-            expBtn.classList.toggle("on", Boolean(s.experimental));
             transport.style.display = s.experimental ? "" : "none";
             volRow.style.display = s.experimental ? "" : "none";
             if (s.experimental) updateTransport();
