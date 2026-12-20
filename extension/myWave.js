@@ -2617,6 +2617,28 @@
             });
         }
 
+        // Полноэкранный режим: hd > 1 — масштаб рисунка. Мягкие свечения, нормальные для 300px,
+        // при увеличении расплываются в «мыло», поэтому в hd рисуем чётче: твёрдые ядра, тонкие линии.
+        let hd = 1;
+        let hdParticles = null;
+        function getHdParticles() {
+            if (hdParticles) return hdParticles;
+            hdParticles = [];
+            for (let i = 0; i < 280; i++) {
+                const far = Math.random();
+                hdParticles.push({
+                    ang: Math.random() * Math.PI * 2,
+                    dist: 34 + Math.pow(far, 0.8) * 118,
+                    speed: 0.0015 + Math.random() * 0.005,
+                    size: 0.55 + Math.random() * Math.random() * 2.1,
+                    color: i % 3,
+                    tw: Math.random() * Math.PI * 2, // мерцание
+                    kick: 0,
+                });
+            }
+            return hdParticles;
+        }
+
         function currentBpm(uri) {
             const bpm = waveState.bpmByUri.get(uri) || 0;
             return bpm >= 50 && bpm <= 220 ? bpm : 110;
@@ -2674,27 +2696,35 @@
                 const oy = cy + Math.sin(angle * 1.15) * (18 + b * 5);
                 const r = (82 + Math.sin(t * 1.4 + b) * 10) * (1 + pulse * 0.14);
                 const grad = ctx.createRadialGradient(ox, oy, 8, ox, oy, r);
-                grad.addColorStop(0, rgba(mood.colors[b], 0.8));
-                grad.addColorStop(0.55, rgba(mood.colors[b], 0.33));
-                grad.addColorStop(1, rgba(mood.colors[b], 0));
+                if (hd > 1) {
+                    grad.addColorStop(0, rgba(mood.colors[b], 0.85));
+                    grad.addColorStop(0.42, rgba(mood.colors[b], 0.42));
+                    grad.addColorStop(0.72, rgba(mood.colors[b], 0.08));
+                    grad.addColorStop(1, rgba(mood.colors[b], 0));
+                } else {
+                    grad.addColorStop(0, rgba(mood.colors[b], 0.8));
+                    grad.addColorStop(0.55, rgba(mood.colors[b], 0.33));
+                    grad.addColorStop(1, rgba(mood.colors[b], 0));
+                }
                 ctx.fillStyle = grad;
                 ctx.beginPath();
                 ctx.arc(ox, oy, r, 0, Math.PI * 2);
                 ctx.fill();
             }
             ctx.globalCompositeOperation = "source-over";
-            for (let k = 0; k < 2; k++) {
+            const ringCount = hd > 1 ? 4 : 2;
+            for (let k = 0; k < ringCount; k++) {
                 ctx.beginPath();
-                for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 60) {
+                for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / (hd > 1 ? 180 : 60)) {
                     const wobble = Math.sin(a * 6 + t * (2 + k)) * (isPlaying ? 3 + pulse * 4 : 2);
-                    const rr = 118 + k * 14 + wobble + pulse * 6;
+                    const rr = 118 + k * (hd > 1 ? 9 : 14) + wobble + pulse * 6;
                     const x = cx + Math.cos(a) * rr;
                     const y = cy + Math.sin(a) * rr;
                     if (a === 0) ctx.moveTo(x, y);
                     else ctx.lineTo(x, y);
                 }
-                ctx.strokeStyle = rgba(mood.colors[k], k === 0 ? 0.34 + pulse * 0.25 : 0.2);
-                ctx.lineWidth = 1.4;
+                ctx.strokeStyle = rgba(mood.colors[k % 3], k === 0 ? 0.34 + pulse * 0.25 : hd > 1 ? 0.28 - k * 0.04 : 0.2);
+                ctx.lineWidth = hd > 1 ? 1.6 / hd : 1.4; // ~1.6px на экране при любом масштабе
                 ctx.stroke();
             }
         }
@@ -2713,16 +2743,16 @@
                 ctx.beginPath();
                 ctx.arc(cx, cy, ring.r, 0, Math.PI * 2);
                 ctx.strokeStyle = rgba(mood.colors[i % 3], ring.a);
-                ctx.lineWidth = (2.5 * ring.a + 0.6) * (ring.w || 1);
+                ctx.lineWidth = ((2.5 * ring.a + 0.6) * (ring.w || 1)) / (hd > 1 ? Math.sqrt(hd) : 1);
                 ctx.stroke();
             }
             const R = 58 * (1 + pulse * 0.18);
-            const glow = ctx.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * 2.1);
+            const glow = ctx.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * (hd > 1 ? 1.5 : 2.1));
             glow.addColorStop(0, rgba(mood.colors[0], 0.5));
             glow.addColorStop(1, rgba(mood.colors[1], 0));
             ctx.fillStyle = glow;
             ctx.beginPath();
-            ctx.arc(cx, cy, R * 2.1, 0, Math.PI * 2);
+            ctx.arc(cx, cy, R * (hd > 1 ? 1.5 : 2.1), 0, Math.PI * 2);
             ctx.fill();
             const core = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R);
             core.addColorStop(0, "rgba(255,255,255,0.95)");
@@ -2736,12 +2766,13 @@
 
         function drawBlob(mood, pulse) {
             const R = 84 * (1 + pulse * 0.12);
-            const glow = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.9);
+            const glowR = R * (hd > 1 ? 1.45 : 1.9);
+            const glow = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, glowR);
             glow.addColorStop(0, rgba(mood.colors[1], 0.35 + pulse * 0.2));
             glow.addColorStop(1, rgba(mood.colors[1], 0));
             ctx.fillStyle = glow;
             ctx.beginPath();
-            ctx.arc(cx, cy, R * 1.9, 0, Math.PI * 2);
+            ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
             ctx.fill();
 
             for (let layer = 0; layer < 2; layer++) {
@@ -2775,7 +2806,45 @@
             ctx.fill();
         }
 
+        function drawParticlesHd(mood, pulse, beat, isPlaying) {
+            ctx.globalCompositeOperation = "lighter";
+            const coreR = 50 * (1 + pulse * 0.25);
+            const core = ctx.createRadialGradient(cx, cy, 2, cx, cy, coreR);
+            core.addColorStop(0, rgba(mood.colors[0], 0.9));
+            core.addColorStop(0.35, rgba(mood.colors[1], 0.35));
+            core.addColorStop(1, rgba(mood.colors[1], 0));
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+            ctx.fill();
+            const px = 1 / hd; // один экранный пиксель в координатах рисунка
+            for (const p of getHdParticles()) {
+                if (beat && isPlaying) p.kick = (6 + Math.random() * 14) * (p.dist / 100);
+                p.kick *= 0.9;
+                p.ang += p.speed * (isPlaying ? 1.6 : 0.6);
+                const d = p.dist + p.kick + Math.sin(t * 2 + p.ang * 3) * 3;
+                const x = cx + Math.cos(p.ang) * d;
+                const y = cy + Math.sin(p.ang) * d;
+                const s = Math.max(px * 1.2, p.size * (1 + pulse * 0.5));
+                const tw = 0.75 + 0.25 * Math.sin(t * 3 + p.tw);
+                // небольшой ореол + твёрдое ядро — чёткая точка, а не размытое пятно
+                const g = ctx.createRadialGradient(x, y, s * 0.6, x, y, s * 2.2);
+                g.addColorStop(0, rgba(mood.colors[p.color], 0.35 * tw));
+                g.addColorStop(1, rgba(mood.colors[p.color], 0));
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(x, y, s * 2.2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = rgba(mood.colors[p.color], 0.95 * tw);
+                ctx.beginPath();
+                ctx.arc(x, y, s, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalCompositeOperation = "source-over";
+        }
+
         function drawParticles(mood, pulse, beat, isPlaying) {
+            if (hd > 1) return drawParticlesHd(mood, pulse, beat, isPlaying);
             ctx.globalCompositeOperation = "lighter";
             const core = ctx.createRadialGradient(cx, cy, 4, cx, cy, 56 * (1 + pulse * 0.2));
             core.addColorStop(0, rgba(mood.colors[0], 0.85));
@@ -2821,7 +2890,7 @@
 
             const fs = waveState.fsCanvas && waveState.fsCanvas.isConnected ? waveState.fsCanvas : null;
             if (fs) {
-                // Полный экран: тот же рисунок 300×300, увеличенный и по центру (векторно, без мыла)
+                // Полный экран: тот же рисунок 300×300, увеличенный и по центру, в чётком режиме (hd)
                 const W = fs.clientWidth || window.innerWidth;
                 const H = fs.clientHeight || window.innerHeight;
                 if (fs.width !== Math.round(W * dpr) || fs.height !== Math.round(H * dpr)) {
@@ -2834,6 +2903,7 @@
                 const k = (Math.min(W, H * 0.74) / SIZE) * 0.95; // место сверху под название трека
                 fctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - (SIZE / 2) * k), dpr * (H * 0.57 - (SIZE / 2) * k));
                 ctx = fctx;
+                hd = k;
             } else {
                 ctx = baseCtx;
                 ctx.clearRect(0, 0, SIZE, SIZE);
@@ -2844,6 +2914,7 @@
             else if (style === "particles") drawParticles(mood, smoothPulse, beat, isPlaying);
             else drawOrb(mood, smoothPulse, isPlaying);
             ctx = baseCtx;
+            hd = 1;
 
             orbAnimId = requestAnimationFrame(frame);
         }
