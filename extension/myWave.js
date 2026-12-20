@@ -34,7 +34,9 @@
         { id: "chill", label: "🌙 Чилл", colors: ["#38bdf8", "#2dd4bf", "#6366f1"], desc: "Спокойный атмосферный поток" },
         { id: "gaming", label: "🔥 Кач / Игры", colors: ["#f43f5e", "#c026d3", "#fb7185"], desc: "Драйв, бас и плотный ритм для каток" },
         { id: "focus", label: "🧠 Фокус", colors: ["#34d399", "#06b6d4", "#60a5fa"], desc: "Ровный темп, минимум отвлекающего вокала" },
-        { id: "melancholy", label: "🌧 Меланхолия", colors: ["#818cf8", "#6366f1", "#c084fc"], desc: "Глубокий, грустный и ночной вайб" },
+        { id: "melancholy", label: "🌧 Меланхолия", colors: ["#818cf8", "#6366f1", "#c084fc"], desc: "Глубокий, грустный и лиричный вайб" },
+        { id: "night", label: "🌌 Ночной вайб", colors: ["#6366f1", "#3b82f6", "#ec4899"], desc: "Ночной синт, дрим-поп и атмосферная электроника" },
+        { id: "rave", label: "🔊 Рейв / Разнос", colors: ["#ec4899", "#f97316", "#a855f7"], desc: "Максимальная энергия, жёсткий бас и скорость" },
     ];
 
     const FAMILIARITY = [
@@ -55,12 +57,29 @@
         { id: "target", label: "📋 От целевого плейлиста" },
     ];
 
+    const TEMPOS = [
+        { id: "any", label: "🎛 Любой" },
+        { id: "slow", label: "🐢 Медленный (< 100)" },
+        { id: "mid", label: "🚶 Средний (100–130)" },
+        { id: "fast", label: "🏃 Быстрый (130+)" },
+    ];
+
+    const TEXTURES = [
+        { id: "any", label: "✨ Любой" },
+        { id: "short", label: "⚡ Короткие (< 3 мин)" },
+        { id: "long", label: "🎧 Длинные (4+ мин)" },
+        { id: "bass", label: "🔊 Плотный бас" },
+        { id: "soft", label: "🎸 Мягкий звук" },
+    ];
+
     function loadSettings() {
         const defaults = {
             mood: "mix",
             familiarity: "balanced",
             vocal: "any",
             source: "taste",
+            tempo: "any",
+            texture: "any",
         };
         try {
             const raw = Spicetify.LocalStorage.get(SETTINGS_KEY);
@@ -81,6 +100,7 @@
     const waveState = {
         active: false,
         loading: false,
+        dirty: false,
         settings: loadSettings(),
         playedUris: new Set(),
         queuedUris: [],
@@ -169,11 +189,16 @@
                 bassRatio = low / tot;
             }
         }
+        let durationMs = 0;
+        if (typeof t.duration === "number") durationMs = t.duration;
+        else if (typeof t.duration?.milliseconds === "number") durationMs = t.duration.milliseconds;
+
         return {
             uri: t.uri,
             name: String(t.name || "Без названия"),
             artists,
             artistLabel: artists.join(", "),
+            durationMs,
             bpm: typeof row?.bpm === "number" && row.bpm > 0 ? Math.round(row.bpm) : 0,
             energy,
             bassRatio,
@@ -363,6 +388,14 @@
         } else if (settings.mood === "melancholy") {
             if (val !== null) score += (0.48 - val) * 50;
             if (e !== null) score += e <= 0.62 ? 14 : -10;
+        } else if (settings.mood === "night") {
+            if (e !== null) score += e >= 0.3 && e <= 0.72 ? 18 : -10;
+            if (val !== null) score += (0.55 - val) * 30;
+            if (bpm > 0) score += bpm >= 90 && bpm <= 128 ? 14 : -6;
+        } else if (settings.mood === "rave") {
+            if (e !== null) score += (e - 0.52) * 58;
+            if (bpm > 0) score += bpm >= 132 ? 24 : -14;
+            if (bass !== null && bass > 0.34) score += 18;
         }
 
         // 3. Вокал
@@ -374,7 +407,25 @@
             else if (tr.isInstrumental === true) score -= 35;
         }
 
-        // 4. Живая адаптация по артистам (лайки / скипы в текущей сессии)
+        // 4. Темп (BPM)
+        if (bpm > 0) {
+            if (settings.tempo === "slow") score += bpm < 100 ? 28 : -18;
+            else if (settings.tempo === "mid") score += bpm >= 100 && bpm <= 130 ? 24 : -14;
+            else if (settings.tempo === "fast") score += bpm > 130 ? 28 : -18;
+        }
+
+        // 5. Длительность и фактура
+        if (settings.texture === "short" && tr.durationMs > 0) {
+            score += tr.durationMs <= 185000 ? 26 : -18;
+        } else if (settings.texture === "long" && tr.durationMs > 0) {
+            score += tr.durationMs >= 240000 ? 26 : -16;
+        } else if (settings.texture === "bass" && bass !== null) {
+            score += (bass - 0.3) * 70;
+        } else if (settings.texture === "soft" && e !== null) {
+            score += (0.58 - e) * 42;
+        }
+
+        // 6. Живая адаптация по артистам (лайки / скипы в текущей сессии)
         for (const a of tr.artists) {
             const delta = waveState.artistScores.get(a.toLowerCase()) || 0;
             score += delta;
@@ -474,6 +525,7 @@
         try {
             const batch = await buildWaveBatch(waveState.settings, 32);
             waveState.active = true;
+            waveState.dirty = false;
             waveState.queuedUris = batch.map((t) => t.uri);
             waveState.lastTrackUri = batch[0].uri;
             waveState.lastTrackStartMs = Date.now();
@@ -536,7 +588,59 @@
         if (overlayRefreshFn) overlayRefreshFn();
     }
 
+    async function addCurrentTrackToTargetPlaylist() {
+        const item = Spicetify.Player.data?.item;
+        if (!item?.uri || !item.uri.startsWith("spotify:track:")) {
+            Spicetify.showNotification?.("Сейчас нет трека для добавления", true);
+            return;
+        }
+        const targetUri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
+        const targetName = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "Любимые треки";
+
+        try {
+            if (targetUri && targetUri.includes(":playlist:")) {
+                const playlistApi = Spicetify.Platform.PlaylistAPI;
+                try {
+                    const contents = await playlistApi.getContents(targetUri);
+                    const exists = (contents?.items || []).some(
+                        (r) => r?.uri === item.uri || r?.track?.uri === item.uri
+                    );
+                    if (exists) {
+                        Spicetify.showNotification?.(`⚡ Уже есть в «${targetName}»`);
+                        return;
+                    }
+                } catch (_) {}
+
+                if (typeof playlistApi.add === "function") {
+                    try {
+                        await playlistApi.add(targetUri, [item.uri], { after: "end" });
+                    } catch (_) {
+                        await playlistApi.add(targetUri, [item.uri], {});
+                    }
+                }
+                Spicetify.showNotification?.(`✅ Добавлено в «${targetName}»: ${item.name || ""}`);
+            } else {
+                if (Spicetify.Platform.LibraryAPI?.add) {
+                    await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri] });
+                } else {
+                    Spicetify.Player.toggleHeart();
+                }
+                Spicetify.showNotification?.(`❤️ Добавлено в Любимые треки`);
+            }
+            waveState.knownLibraryUris.add(item.uri);
+            if (!waveState.boostedSeeds.includes(item.uri)) {
+                waveState.boostedSeeds.push(item.uri);
+            }
+        } catch (err) {
+            console.warn("[MyWave] Add to playlist failed:", err);
+            Spicetify.showNotification?.("❌ Не удалось добавить трек в плейлист", true);
+        }
+    }
+
     // Автоматическая адаптация при ранних скипах и бесконечная подгрузка очереди
+    Spicetify.Player.addEventListener("onplaypause", () => {
+        if (overlayRefreshFn) overlayRefreshFn();
+    });
     Spicetify.Player.addEventListener("songchange", () => {
         const now = Date.now();
         const prevUri = waveState.lastTrackUri;
@@ -600,7 +704,7 @@
                 display: flex;
                 align-items: center;
                 gap: 12px;
-                font-size: 28px;
+                font-size: 30px;
                 font-weight: 800;
                 letter-spacing: -0.02em;
             }
@@ -609,8 +713,8 @@
                 color: #fff;
                 border: 0;
                 border-radius: 999px;
-                padding: 10px 20px;
-                font-size: 15px;
+                padding: 10px 22px;
+                font-size: 16px;
                 font-weight: 700;
                 cursor: pointer;
             }
@@ -620,7 +724,7 @@
                 flex-direction: column;
                 align-items: center;
                 gap: 16px;
-                margin: 8px auto 24px;
+                margin: 6px auto 22px;
             }
             .sf-mw-orb-wrap {
                 position: relative;
@@ -646,34 +750,40 @@
                 border: 0;
                 border-radius: 999px;
                 padding: 16px 32px;
-                background: rgba(10, 11, 16, 0.66);
-                border: 1px solid rgba(255, 255, 255, 0.26);
+                background: rgba(10, 11, 16, 0.68);
+                border: 1.5px solid rgba(255, 255, 255, 0.28);
                 color: #fff;
-                font-size: 19px;
+                font-size: 20.5px;
                 font-weight: 800;
                 cursor: pointer;
                 box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+                transition: border-color 0.2s, box-shadow 0.2s;
+            }
+            .sf-mw-orb-btn.dirty {
+                border-color: #1ed760;
+                box-shadow: 0 0 24px rgba(30, 215, 96, 0.45);
             }
             .sf-mw-status {
-                font-size: 16px;
-                color: rgba(255, 255, 255, 0.84);
+                font-size: 17.5px;
+                color: rgba(255, 255, 255, 0.86);
                 text-align: center;
             }
             .sf-mw-now {
                 display: flex;
                 align-items: center;
                 gap: 16px;
+                flex-wrap: wrap;
                 background: rgba(255, 255, 255, 0.07);
                 border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 16px;
-                padding: 12px 18px;
-                max-width: 720px;
+                padding: 14px 18px;
+                max-width: 980px;
                 width: 100%;
-                margin: 0 auto 24px;
+                margin: 0 auto 22px;
             }
             .sf-mw-now img {
-                width: 60px;
-                height: 60px;
+                width: 64px;
+                height: 64px;
                 border-radius: 10px;
                 object-fit: cover;
                 background: #222;
@@ -681,21 +791,48 @@
             }
             .sf-mw-now-meta {
                 flex: 1;
-                min-width: 0;
+                min-width: 160px;
             }
             .sf-mw-now-title {
                 font-weight: 700;
-                font-size: 17px;
+                font-size: 18.5px;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
             .sf-mw-now-artist {
-                font-size: 14.5px;
-                color: rgba(255, 255, 255, 0.7);
+                font-size: 16px;
+                color: rgba(255, 255, 255, 0.72);
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
+            }
+            .sf-mw-controls {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+            }
+            .sf-mw-ctl-btn {
+                width: 40px;
+                height: 40px;
+                border-radius: 50%;
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                background: rgba(255, 255, 255, 0.09);
+                color: #fff;
+                font-size: 17px;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                transition: background 0.15s, transform 0.1s;
+            }
+            .sf-mw-ctl-btn:hover { background: rgba(255, 255, 255, 0.2); transform: scale(1.06); }
+            .sf-mw-ctl-btn.play {
+                background: #fff;
+                color: #090a0d;
+                border-color: #fff;
+                font-size: 18px;
             }
             .sf-mw-grid {
                 display: grid;
@@ -718,11 +855,11 @@
                 gap: 12px;
             }
             .sf-mw-card-title {
-                font-size: 13.5px;
+                font-size: 15px;
                 font-weight: 700;
                 text-transform: uppercase;
                 letter-spacing: 0.07em;
-                color: rgba(255, 255, 255, 0.64);
+                color: rgba(255, 255, 255, 0.66);
             }
             .sf-mw-pills {
                 display: flex;
@@ -730,12 +867,12 @@
                 gap: 10px;
             }
             .sf-mw-pill {
-                padding: 9px 16px;
+                padding: 10px 17px;
                 border-radius: 999px;
                 border: 1px solid rgba(255, 255, 255, 0.16);
                 background: rgba(255, 255, 255, 0.07);
                 color: rgba(255, 255, 255, 0.94);
-                font-size: 14.5px;
+                font-size: 16px;
                 font-weight: 600;
                 cursor: pointer;
                 transition: background 0.15s, border-color 0.15s, transform 0.1s;
@@ -755,11 +892,12 @@
                 border: 1px solid rgba(255, 255, 255, 0.18);
                 background: rgba(255, 255, 255, 0.09);
                 color: #fff;
-                font-size: 14.5px;
+                font-size: 15.5px;
                 font-weight: 700;
                 cursor: pointer;
                 white-space: nowrap;
             }
+            .sf-mw-fb-btn.add:hover { background: rgba(56, 189, 248, 0.28); border-color: #38bdf8; }
             .sf-mw-fb-btn:hover { background: rgba(255, 255, 255, 0.18); }
             .sf-mw-fb-btn.like:hover { background: rgba(30, 215, 96, 0.28); border-color: #1ed760; }
             .sf-mw-fb-btn.dislike:hover { background: rgba(244, 63, 94, 0.28); border-color: #f43f5e; }
@@ -855,13 +993,39 @@
         hero.append(orbWrap, statusEl);
         root.appendChild(hero);
 
-        // Текущий трек + кнопки адаптации (👍 / 👎)
+        // Текущий трек + управление плеером + добавить в плейлист + адаптация (👍 / 👎)
         const nowBox = el("div", "sf-mw-now");
         const nowImg = el("img");
         const nowMeta = el("div", "sf-mw-now-meta");
         const nowTitle = el("div", "sf-mw-now-title", "Ничего не играет");
         const nowArtist = el("div", "sf-mw-now-artist", "");
         nowMeta.append(nowTitle, nowArtist);
+
+        const controls = el("div", "sf-mw-controls");
+
+        const prevBtn = el("button", "sf-mw-ctl-btn", "⏮");
+        prevBtn.type = "button";
+        prevBtn.title = "Предыдущий трек";
+        prevBtn.addEventListener("click", () => Spicetify.Player.back());
+
+        const playPauseBtn = el("button", "sf-mw-ctl-btn play", "▶");
+        playPauseBtn.type = "button";
+        playPauseBtn.title = "Пауза / Воспроизведение";
+        playPauseBtn.addEventListener("click", () => {
+            Spicetify.Player.togglePlay();
+            setTimeout(() => overlayRefreshFn && overlayRefreshFn(), 120);
+        });
+
+        const nextBtn = el("button", "sf-mw-ctl-btn", "⏭");
+        nextBtn.type = "button";
+        nextBtn.title = "Следующий трек";
+        nextBtn.addEventListener("click", () => Spicetify.Player.next());
+
+        const targetPlaylistLabel = Spicetify.LocalStorage.get("sqa:targetPlaylistName") || "плейлист";
+        const addPlBtn = el("button", "sf-mw-fb-btn add", `⚡ В «${targetPlaylistLabel}»`);
+        addPlBtn.type = "button";
+        addPlBtn.title = "Добавить текущий трек в целевой плейлист";
+        addPlBtn.addEventListener("click", () => addCurrentTrackToTargetPlaylist());
 
         const likeBtn = el("button", "sf-mw-fb-btn like", "👍 Больше такого");
         likeBtn.type = "button";
@@ -871,10 +1035,11 @@
         dislikeBtn.type = "button";
         dislikeBtn.addEventListener("click", () => recordWaveFeedback(false));
 
-        nowBox.append(nowImg, nowMeta, likeBtn, dislikeBtn);
+        controls.append(prevBtn, playPauseBtn, nextBtn, addPlBtn, likeBtn, dislikeBtn);
+        nowBox.append(nowImg, nowMeta, controls);
         root.appendChild(nowBox);
 
-        // 4 блока настройки волны
+        // 6 блоков настройки волны (настройки применяются по кнопке на сфере — не сбрасывают трек сразу!)
         const grid = el("div", "sf-mw-grid");
 
         function buildOptionCard(title, items, settingKey) {
@@ -888,14 +1053,12 @@
                 b.dataset.val = item.id;
                 if (waveState.settings[settingKey] === item.id) b.classList.add("active");
                 b.addEventListener("click", () => {
+                    if (waveState.settings[settingKey] === item.id) return;
                     waveState.settings[settingKey] = item.id;
                     saveSettings(waveState.settings);
+                    if (waveState.active) waveState.dirty = true;
                     btns.forEach((x) => x.classList.toggle("active", x.dataset.val === item.id));
-                    if (waveState.active) {
-                        startOrRefreshWave();
-                    } else if (overlayRefreshFn) {
-                        overlayRefreshFn();
-                    }
+                    if (overlayRefreshFn) overlayRefreshFn();
                 });
                 btns.push(b);
                 pills.appendChild(b);
@@ -907,6 +1070,8 @@
         grid.append(
             buildOptionCard("Настроение и занятие", MOODS, "mood"),
             buildOptionCard("Характер потока", FAMILIARITY, "familiarity"),
+            buildOptionCard("Темп (BPM)", TEMPOS, "tempo"),
+            buildOptionCard("Длительность и звучание", TEXTURES, "texture"),
             buildOptionCard("Вокал", VOCALS, "vocal"),
             buildOptionCard("База твоего вкуса", SOURCES, "source")
         );
@@ -914,12 +1079,21 @@
 
         function refreshUi() {
             const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
+            orbBtn.classList.toggle("dirty", Boolean(waveState.dirty && !waveState.loading));
             orbBtn.textContent = waveState.loading
                 ? "⏳ Настраиваю…"
+                : waveState.dirty
+                ? "🌊 Применить настройки"
                 : waveState.active
                 ? "🌊 Обновить волну"
                 : "▶ Моя волна";
-            statusEl.textContent = waveState.active ? waveState.statusText : mood.desc;
+            statusEl.textContent = waveState.dirty
+                ? "Настройки изменены — нажми на сферу, чтобы обновить волну"
+                : waveState.active
+                ? waveState.statusText
+                : mood.desc;
+
+            playPauseBtn.textContent = Spicetify.Player.isPlaying?.() ? "⏸" : "▶";
 
             const item = Spicetify.Player.data?.item;
             if (item) {
