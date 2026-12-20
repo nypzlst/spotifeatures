@@ -306,7 +306,7 @@
     // Жёсткие фильтры из «Тонкой настройки» (до ранжирования)
     function passesHardFilters(tr, settings) {
         if (!tr.isPlayable) return false;
-        if (settings.familiarity === "strict" && waveState.knownLibraryUris.has(tr.uri)) return false;
+        if (settings.familiarity === "strict" && isKnownTrack(tr.uri)) return false;
         if (settings.explicit === "clean" && tr.isExplicit) return false;
         if (settings.versions === "noSpeed" && SPEED_VERSION_RE.test(tr.name)) return false;
         if (settings.versions === "original" && (SPEED_VERSION_RE.test(tr.name) || NON_ORIGINAL_RE.test(tr.name))) return false;
@@ -340,6 +340,11 @@
             chain.push(withBpm.splice(bestIdx, 1)[0]);
         }
         return chain.concat(noBpm);
+    }
+
+    // «Знакомый» трек: в лайках или уже лежит в целевом плейлисте
+    function isKnownTrack(uri) {
+        return waveState.knownLibraryUris.has(uri) || waveState.inTargetUris.has(uri);
     }
 
     async function fetchLibraryTracks(limit = 120) {
@@ -505,7 +510,7 @@
 
     function scoreTrackForWave(tr, settings) {
         let score = 50 + Math.random() * 14;
-        const isKnown = waveState.knownLibraryUris.has(tr.uri);
+        const isKnown = isKnownTrack(tr.uri);
 
         // 1. Знакомое ↔ Незнакомое
         if (settings.familiarity === "discovery" || settings.familiarity === "strict") {
@@ -907,7 +912,7 @@
                     const bpm = Number(attr?.bpm ?? attr?.tempo);
                     if (bpm > 0 && !tr.bpm) tr.bpm = Math.round(bpm);
                     if (extra && typeof extra === "object") {
-                        if (typeof extra.energy === "number") tr.energy = extra.energy;
+                        if (typeof extra.energy === "number") { tr.energy = extra.energy; tr.energySrc = "attr"; }
                         if (typeof extra.valence === "number") tr.valence = extra.valence;
                         if (typeof extra.danceability === "number") tr.danceability = extra.danceability;
                         if (typeof extra.acousticness === "number") tr.acousticness = extra.acousticness;
@@ -918,7 +923,8 @@
                         const tot = low + mid + high;
                         if (tot > 0) {
                             const scale = tot > 3 ? 255 * 3 : 3;
-                            if (tr.energy === null) tr.energy = Math.min(1, tot / scale);
+                            tr.waveEnergy = Math.min(1, tot / scale);
+                            if (tr.energy === null) { tr.energy = tr.waveEnergy; tr.energySrc = "wave"; }
                             tr.bassRatio = low / tot;
                             tr.highRatio = high / tot;
                         }
@@ -969,6 +975,13 @@
         if (settings.sound === "soft") energy = [0, Math.min(energy ? energy[1] : 1, 0.55)];
         if (settings.vibe === "calm") energy = [0, Math.min(energy ? energy[1] : 1, 0.5)];
         return { prof, bpm, energy, valence };
+    }
+
+    function expRejectReason(tr, tg, level) {
+        if (expPasses(tr, tg, level)) return "";
+        if (tg.bpm && !expPasses(tr, { ...tg, energy: null, valence: null }, level)) return "bpm";
+        if (tg.energy && !expPasses(tr, { ...tg, bpm: null, valence: null }, level)) return "energy";
+        return "valence";
     }
 
     // level 0 — строго, 1 — диапазоны шире на 15%, 2 — плюс треки без данных
@@ -1049,12 +1062,15 @@
         } else if (noTaste) {
             // Без привязки к библиотеке: только то, что лайкнул прямо в этой волне
             seeds = waveState.boostedSeeds.slice(-2);
-            // для «Незнакомое» / «Только новое» всё равно нужно знать, что у тебя уже есть
-            if (settings.familiarity === "discovery" || settings.familiarity === "strict") {
-                try { await fetchLibraryTracks(120); } catch (_) {}
-            }
+
         } else {
             seeds = await pickSeedUris(settings);
+        }
+
+        // «Незнакомое» / «Только новое»: нужно знать всё, что у тебя уже есть (лайки + целевой плейлист)
+        const wantsNew = settings.familiarity === "discovery" || settings.familiarity === "strict";
+        if (wantsNew) {
+            try { await Promise.all([fetchLibraryTracks(500), loadTargetPlaylistUris()]); } catch (_) {}
         }
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
@@ -1077,6 +1093,7 @@
                 if (seen.has(tr.uri)) continue;
                 seen.add(tr.uri);
                 if (!passesHardFilters(tr, settings)) continue;
+                if (wantsNew && isKnownTrack(tr.uri)) continue; // в Experimental «Незнакомое» — без твоих треков
                 candidates.push(tr);
             }
         };
@@ -1086,14 +1103,27 @@
 
         await expEnrichTracks(candidates);
 
+        // Энергия из волновой формы — громкость в своей шкале, а не 0..1 как у Spotify.
+        // Переводим её в место трека среди кандидатов: 0.8 = громче 80% пула.
+        const waveE = candidates.filter((t) => t.energySrc === "wave").sort((a, b) => a.waveEnergy - b.waveEnergy);
+        const rawWaveMedian = waveE.length ? waveE[Math.floor(waveE.length / 2)].waveEnergy : null;
+        if (waveE.length >= 15) waveE.forEach((t, i) => { t.energy = (i + 0.5) / waveE.length; });
+
         const tg = expTargets(settings);
+        // Почему треки отсеиваются (для диагностики)
+        const reasons = { bpm: 0, energy: 0, valence: 0 };
+        for (const t of candidates) {
+            const r = expRejectReason(t, tg, 0);
+            if (r) reasons[r]++;
+        }
         let level = 0;
         let pool = candidates.filter((t) => expPasses(t, tg, 0));
         while (pool.length < Math.min(desiredCount, 12) && level < 2) {
             level++;
             pool = candidates.filter((t) => expPasses(t, tg, level));
         }
-        if (pool.length < 5) pool = candidates; // данных совсем нет — хотя бы ранжируем
+        let nearest = false;
+        if (pool.length < 5) { pool = candidates; nearest = true; } // никто не прошёл — берём ближайших по рейтингу
 
         const scored = pool.map((tr) => ({ tr, score: expScore(tr, settings, tg) })).sort((a, b) => b.score - a.score);
         const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
@@ -1121,7 +1151,12 @@
             fromGenre: candidates.filter((t) => t.fromGenre).length,
             bpmKnown: known,
             energyKnown: knownE,
-            passed: pool.length,
+            passed: nearest ? 0 : pool.length,
+            nearest,
+            reasons,
+            medBpm: (() => { const b = candidates.map((t) => effectiveBpm(t, tg.bpm)).filter((x) => x > 0).sort((x, y) => x - y); return b.length ? Math.round(b[Math.floor(b.length / 2)]) : 0; })(),
+            rawWaveMedian,
+            energyFromWave: waveE.length,
             level,
             bpm: tg.bpm,
             energy: tg.energy,
@@ -1142,8 +1177,18 @@
             ...(s.noTaste ? ["без привязки к твоей библиотеке"] : []),
         ];
         if (s.bpm) parts.push(s.bpm[1] >= 200 ? `цель ${Math.round(s.bpm[0])}+ BPM` : `цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
-        if (s.level === 1) parts.push("фильтры ослаблены");
-        if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
+        if (s.nearest) parts.push("под фильтры не прошёл никто — взяты самые близкие");
+        else if (s.level === 1) parts.push("фильтры ослаблены");
+        else if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
+        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence)) {
+            const r = [];
+            if (s.reasons.bpm) r.push(`темп ${s.reasons.bpm}`);
+            if (s.reasons.energy) r.push(`энергия ${s.reasons.energy}`);
+            if (s.reasons.valence) r.push(`настроение ${s.reasons.valence}`);
+            parts.push("отсеяно: " + r.join(", "));
+        }
+        if (s.medBpm) parts.push(`медиана пула ${s.medBpm} BPM`);
+        if (s.energyFromWave) parts.push(`энергия по волновой форме у ${s.energyFromWave}${s.rawWaveMedian !== null ? ` (сырая медиана ${s.rawWaveMedian.toFixed(2)})` : ""}`);
         if (expTuning.liked.length || expTuning.disliked.length) parts.push(`учтено: ${expTuning.liked.length} «больше такого», ${expTuning.disliked.length} «не то»`);
         if (expTuning.bpmShift || expTuning.energyShift || expTuning.valenceShift) {
             const sh = [];
