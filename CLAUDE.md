@@ -45,7 +45,7 @@ Installed to `%APPDATA%\spicetify\Extensions\` and enabled in `%APPDATA%\spiceti
 1. **Performance**: Avoid global CSS `:has(...)`, universal `*` rules, `backdrop-filter` on scrollable panels, or unthrottled `MutationObserver` on `document.body` (causes sidebar resize and profile menu lag).
 2. **Spotify 1.3.14 APIs**: Public Web API `v1/search` and `v1/audio-features` are restricted; use Pathfinder GraphQL, `CosmosAsync` (`inspiredby-mix/v2/seed_to_playlist`), `MetadataExtensionsAPI`, and `Spicetify.Platform.*` APIs.
 3. **Deploying changes locally**:
-   - Copy modified `extension/*.js` to `C:\Users\nypzl\AppData\Roaming\spicetify\Extensions\`
-   - Run `C:\Users\nypzl\AppData\Local\spicetify\spicetify.exe apply` (and `config extensions <file.js>` for new ones)
+   - Copy modified `extension/*.js` to `%APPDATA%\spicetify\Extensions\`
+   - Run `%LOCALAPPDATA%\spicetify\spicetify.exe apply` (and `config extensions <file.js>` for new ones)
    - Relaunch Spotify via `Start-ScheduledTask -TaskName SpotifyClientRelaunch`
    - For C# changes: compile with `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, stop `SpotifyQuickAddTray`, copy `.exe` to `%APPDATA%\spicetify\QuickAddTray\`, and run `Start-ScheduledTask -TaskName SpotifyQuickAddTray`.
