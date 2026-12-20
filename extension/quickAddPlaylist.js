@@ -1202,6 +1202,12 @@
         }, 250);
     });
 
+    // Для отчёта в Центре управления: связь с трей-агентом
+    window.__sfQuickAdd = {
+        bridge: () => ({ websocket: wsConnected, http: httpBridgeConnected, active: isBridgeActive() }),
+        target: () => ({ uri: Spicetify.LocalStorage.get(STORAGE_KEYS.TARGET_URI) || "", name: Spicetify.LocalStorage.get(STORAGE_KEYS.TARGET_NAME) || "" }),
+    };
+
     connectWebSocketBridge();
     console.log("[QuickAdd] Расширение Quick Add to Playlist успешно загружено.");
 })();

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  extensions:
+    name: Расширения (синтаксис + тесты)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Синтаксис, шапка // NAME:, запрет eval
+        run: node tests/check-syntax.js
+      - name: Тесты (jsdom + мок Spicetify)
+        run: npm test
+        env:
+          SF_TEST_PARALLEL: 2  # у раннера 2 ядра: анализ в mywave_exp упирается в таймауты под нагрузкой
+
+  tray:
+    name: Трей-агент (C# 5, .NET Framework 4)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Компиляция csc.exe
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc -nologo -codepage:65001 -target:winexe `
+            -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll `
+            -out:SpotifyQuickAddTray.exe tray-helper\SpotifyQuickAddTray.cs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Защита моста (Origin)
+        shell: bash
+        run: |
+          ! grep -q 'Access-Control-Allow-Origin: \*' tray-helper/SpotifyQuickAddTray.cs
+          grep -q 'IsAllowedOrigin(origin)' tray-helper/SpotifyQuickAddTray.cs

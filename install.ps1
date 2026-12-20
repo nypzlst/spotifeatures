@@ -1,4 +1,9 @@
-﻿$ErrorActionPreference = "Stop"
+﻿# Использование:
+#   install.bat                         — установить текущую версию из этой папки
+#   install.ps1 -Version v1.4.1         — откатиться/перейти на версию по git-тегу (список: git tag)
+param([string]$Version = "")
+
+$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -27,6 +32,49 @@ $allExtensionFiles = @(
     "autoSkip.js",
     "buttonHub.js"
 )
+# --- Установка конкретной версии по git-тегу (откат) ---
+if ($Version) {
+    $tag = if ($Version -like "v*") { $Version } else { "v$Version" }
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { Write-Host "[Ошибка] Для -Version нужен git" -ForegroundColor Red; exit 1 }
+    & git -C $scriptDir rev-parse -q --verify "refs/tags/$tag" *> $null
+    if ($LASTEXITCODE -ne 0) { & git -C $scriptDir fetch --tags --quiet 2>$null; & git -C $scriptDir rev-parse -q --verify "refs/tags/$tag" *> $null }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[Ошибка] Нет версии $tag. Доступные:" -ForegroundColor Red
+        & git -C $scriptDir tag --list "v*" --sort=-v:refname
+        exit 1
+    }
+    $tmpRoot = Join-Path $env:TEMP ("spotifeatures-" + $tag + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    $zip = "$tmpRoot.zip"
+    & git -C $scriptDir archive --format=zip -o $zip $tag
+    if ($LASTEXITCODE -ne 0) { Write-Host "[Ошибка] git archive $tag не удался" -ForegroundColor Red; exit 1 }
+    Expand-Archive -Path $zip -DestinationPath $tmpRoot -Force
+    Remove-Item $zip -Force -ErrorAction SilentlyContinue
+
+    # Расширения, которых в той версии ещё не было, выключаем — иначе они останутся включены поверх старых файлов
+    $oldInstaller = Get-Content (Join-Path $tmpRoot "install.ps1") -Raw -Encoding UTF8
+    $oldList = @()
+    if ($oldInstaller -match '(?s)\$allExtensionFiles\s*=\s*@\((.*?)\)') { $oldList = [regex]::Matches($Matches[1], '"([^"]+\.js)"') | ForEach-Object { $_.Groups[1].Value } }
+    $extra = $allExtensionFiles | Where-Object { $oldList -notcontains $_ }
+    if ($extra) {
+        $sp = (Get-Command spicetify -ErrorAction SilentlyContinue).Source
+        if (-not $sp) { $sp = Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe" }
+        foreach ($f in $extra) {
+            Write-Host "  - выключаю $f (в $tag его нет)" -ForegroundColor Yellow
+            if (Test-Path $sp) { & $sp config extensions "$f-" | Out-Null }
+            Remove-Item (Join-Path $env:APPDATA "spicetify\Extensions\$f") -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Write-Host "Устанавливаю SpotiFeatures $tag из $tmpRoot" -ForegroundColor Cyan
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tmpRoot "install.ps1")
+    exit $LASTEXITCODE
+}
+
+$pkgJson = Join-Path $scriptDir "package.json"
+if (Test-Path $pkgJson) {
+    try { Write-Host ("  Версия: " + (Get-Content $pkgJson -Raw | ConvertFrom-Json).version) -ForegroundColor DarkGray } catch {}
+}
 $extSource = Join-Path $scriptDir "extension\quickAddPlaylist.js"
 $trayExeSource = Join-Path $scriptDir "SpotifyQuickAddTray.exe"
 $trayCsSource = Join-Path $scriptDir "tray-helper\SpotifyQuickAddTray.cs"

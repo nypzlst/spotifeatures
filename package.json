@@ -1,0 +1,14 @@
+{
+  "name": "spotifeatures",
+  "version": "1.5.0",
+  "private": true,
+  "description": "SpotiFeatures — Spicetify extensions + Windows tray agent for Spotify Desktop",
+  "scripts": {
+    "test": "node tests/run.js",
+    "check": "node tests/check-syntax.js"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^24.1.3"
+  }
+}

@@ -1,0 +1,12 @@
+const fs=require("fs"),path=require("path");const {JSDOM}=require("jsdom");
+const dir=process.argv[2];const src=fs.readFileSync(path.join(dir,"smartSplitter.js"),"utf8");
+const a=src.indexOf("    // Общие утилиты — sfCore.js"),b=src.indexOf("    // ---------------------------------------------------------\n    // Умная классификация".replace(/\n/g,src.includes("\r\n")?"\r\n":"\n"));
+if(a<0||b<0)throw new Error("slice not found "+a+" "+b);
+const w=new JSDOM("",{runScripts:"outside-only"}).window;
+w.Spicetify={Platform:{MetadataExtensionsAPI:{fetch:async(...r)=>{const o={};for(const q of r)o[q[0]]={222:{bpm:140.4},237:{lows:[200],mids:[30],highs:[25]},6:{tags:["Phonk","spotify:x"]},218:{hasVocals:false}};return o;}}},LocalStorage:{get:()=>null,set(){}},Player:{data:{}}};
+w.eval(fs.readFileSync(path.join(dir,"sfCore.js"),"utf8"));
+w.eval("var EXT=window.SFCore.meta.EXT;\n"+src.slice(a,b)+"\nwindow.__enrich=enrichTracksWithExtensions;");
+(async()=>{const tr=[{uri:"spotify:track:1",bpm:0,energy:null,isInstrumental:null,tags:[]},{uri:"spotify:track:1",bpm:0,energy:null,isInstrumental:null,tags:[]}];const prog=[];
+await w.__enrich(tr,(m)=>prog.push(m));
+const ok=tr.every(t=>t.bpm===140&&t.energy>0.3&&t.bassRatio>0.7&&t.isInstrumental===true&&t.tags.includes("phonk")&&!t.tags.includes("spotify:x"))&&prog[0]==="Анализ BPM, спектра и вайба: 1 из 1...";
+console.log(ok?"ALL PASSED":"FAIL "+JSON.stringify(tr)+prog);process.exit(ok?0:1);})();

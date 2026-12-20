@@ -380,6 +380,63 @@
     // --- Самопроверка совместимости (sfCore.js) ---
     const HEALTH_TEXT = { ok: "работает", warn: "предупреждение", fail: "не работает", skip: "не проверено" };
 
+    // --- Отчёт для разбора проблем: версии, самопроверка, связь с треем, настройки, последние ошибки ---
+    async function buildReport() {
+        const core = window.SFCore;
+        const lines = [];
+        const add = (s = "") => lines.push(s);
+        const cfg = Spicetify.Config || {};
+        add("SpotiFeatures — отчёт");
+        add(`Создан: ${new Date().toISOString()}`);
+        add(`SpotiFeatures: ${core?.release || "?"} (ядро API v${core?.version || "?"})`);
+        add(`Spotify: ${core?.health?.spotifyVersion?.() || Spicetify.Platform?.version || "?"}`);
+        add(`Spicetify: ${cfg.version || "?"} · тема: ${cfg.current_theme || "—"}`);
+        add(`Окно: ${window.innerWidth}×${window.innerHeight} @${window.devicePixelRatio || 1}x · ${navigator.userAgent}`);
+        add(`Расширения в config: ${(cfg.extensions || []).join(", ") || "?"}`);
+        const globals = ["SFCore", "__sfQuickAdd", "__sfMyWave", "__sfAutoSkip", "__sfStats", "__sfButtonHub", "__sfWindowControls", "__sfVolumeSaver"];
+        add(`Загружены: ${globals.map((g) => `${g}${window[g] ? "✓" : "✗"}`).join(" ")}`);
+        try {
+            const b = window.__sfQuickAdd?.bridge?.();
+            add(`Трей-агент: ${b ? (b.active ? `подключён (${b.websocket ? "WebSocket" : "HTTP"})` : "не подключён") : "нет данных"}`);
+        } catch (_) {}
+        add();
+        add("── Самопроверка ──");
+        try {
+            const items = core?.health ? await core.health.run() : [];
+            for (const r of items) add(`[${r.status}] ${r.label}${r.detail ? " — " + r.detail : ""}`);
+            if (!items.length) add("нет данных");
+        } catch (e) {
+            add("не удалось: " + (e?.message || e));
+        }
+        add();
+        add("── Настройки ──");
+        for (const key of ALLOWED_KEYS) {
+            const v = Spicetify.LocalStorage.get(key);
+            if (v === null || v === undefined || v === "") continue;
+            add(`${key} = ${String(v).length > 600 ? String(v).slice(0, 600) + "… (" + String(v).length + " симв.)" : v}`);
+        }
+        add();
+        add("── Последние ошибки и предупреждения ──");
+        const log = core?.log?.recent?.() || [];
+        if (!log.length) add("нет");
+        for (const e of log) add(`${e.t} ${e.level === "error" ? "E" : "W"} ${e.msg}`);
+        return lines.join("\n");
+    }
+
+    async function downloadReport() {
+        const text = await buildReport();
+        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `spotifeatures-report-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-")}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return text;
+    }
+
     function buildHealthCard() {
         const card = el("div", "sf-sc-card");
         card.appendChild(el("div", "sf-sc-card-title", "Совместимость со Spotify"));
@@ -392,7 +449,26 @@
         const info = el("span", null, "");
         const recheck = el("button", "sf-sc-btn", "Проверить снова");
         recheck.type = "button";
-        head.append(info, recheck);
+        const reportBtn = el("button", "sf-sc-btn", "🧾 Собрать отчёт");
+        reportBtn.type = "button";
+        reportBtn.title = "Версии, самопроверка, настройки и последние ошибки — одним файлом, чтобы прислать при проблеме";
+        reportBtn.addEventListener("click", async () => {
+            reportBtn.disabled = true;
+            reportBtn.textContent = "Собираю…";
+            try {
+                await downloadReport();
+                Spicetify.showNotification?.("Отчёт SpotiFeatures сохранён в «Загрузки»");
+            } catch (_) {
+                Spicetify.showNotification?.("Не удалось собрать отчёт", true);
+            } finally {
+                reportBtn.disabled = false;
+                reportBtn.textContent = "🧾 Собрать отчёт";
+            }
+        });
+        const btns = el("span", null, "");
+        btns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+        btns.append(recheck, reportBtn);
+        head.append(info, btns);
         const listEl = el("div", "sf-sc-card");
         listEl.style.cssText = "background:none;border:none;padding:0;gap:8px";
         card.append(head, listEl);
@@ -664,5 +740,5 @@
     } catch (_) {}
     (window.__sfHub = window.__sfHub || []).push({ id: "settings", title: "Центр управления", desc: "Настройки, совместимость, бэкап", group: "settings", order: 9, icon: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zm6.2 3.6-.9-.5a5.3 5.3 0 0 0 0-1.2l.9-.5a.6.6 0 0 0 .2-.8l-1.1-1.9a.6.6 0 0 0-.8-.2l-.9.5a5 5 0 0 0-1-.6V2.9a.6.6 0 0 0-.6-.6H7.8a.6.6 0 0 0-.6.6v1a5 5 0 0 0-1 .6l-.9-.5a.6.6 0 0 0-.8.2L3.4 6.1a.6.6 0 0 0 .2.8l.9.5a5.3 5.3 0 0 0 0 1.2l-.9.5a.6.6 0 0 0-.2.8l1.1 1.9c.2.3.5.4.8.2l.9-.5c.3.2.6.4 1 .6v1c0 .3.3.6.6.6h2.2c.3 0 .6-.3.6-.6v-1c.4-.2.7-.4 1-.6l.9.5c.3.2.6.1.8-.2l1.1-1.9a.6.6 0 0 0-.2-.8z"/></svg>', open: openSettingsModal });
 
-    window.__sfSettingsCenter = { open: openSettingsModal, exportBackup, applyBackup };
+    window.__sfSettingsCenter = { open: openSettingsModal, exportBackup, applyBackup, buildReport, downloadReport };
 })();

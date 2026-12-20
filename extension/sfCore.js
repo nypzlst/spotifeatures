@@ -357,6 +357,75 @@
         },
     ];
 
+    // Все CSS-классы Spotify. Стили страниц грузятся лениво (стили плейлиста — только когда открыт плейлист),
+    // поэтому читаем не document.styleSheets, а все CSS-файлы из карты webpack в /xpui-snapshot.js (miniCssF).
+    // Обфусцированные имена (venMPE3Qit…) меняются при обновлениях — так расширения узнают, что их правила
+    // больше ни к чему не цепляются. Результат кэшируется до перезапуска.
+    let cssClassesPromise = null;
+    const classesIn = (cssText, set) => {
+        const re = /\.(-?[A-Za-z_][\w-]*)/g;
+        let m;
+        while ((m = re.exec(cssText))) set.add(m[1]);
+        return set;
+    };
+    async function loadSpotifyCssClasses() {
+        const snap = await fetch("/xpui-snapshot.js").then((r) => (r.ok ? r.text() : ""));
+        // n.f.miniCss: какие чанки имеют CSS ({1328:1,1942:1,…}); n.miniCssF: имя файла чанка ({1328:"xpui-pip-…"}),
+        // чанк без имени лежит как <номер>.css
+        const withCss = snap.match(/f\.miniCss=[\s\S]{0,200}?\(\{([\d:,]+)\}\)\[/);
+        const named = snap.match(/miniCssF=\w+=>""\+\(\(\{([^}]*)\}\)/);
+        const nameOf = new Map();
+        if (named) (named[1].match(/\d+:"[\w-]+"/g) || []).forEach((x) => { const [id, n] = x.split(":"); nameOf.set(id, n.slice(1, -1)); });
+        const names = new Set(["xpui-snapshot"]);
+        if (withCss) withCss[1].split(",").forEach((x) => { const id = x.split(":")[0]; if (id) names.add(nameOf.get(id) || id); });
+        else nameOf.forEach((n) => names.add(n));
+        const set = new Set();
+        const files = Array.from(names);
+        let read = 0;
+        for (let i = 0; i < files.length; i += 12) {
+            const chunk = await Promise.all(
+                files.slice(i, i + 12).map((f) => fetch(`/${f}.css`).then((r) => (r.ok ? r.text() : "")).catch(() => ""))
+            );
+            chunk.forEach((t) => { if (t) { read++; classesIn(t, set); } });
+        }
+        if (read < 3 || set.size < 200) throw new Error(`прочитано CSS-файлов: ${read}`);
+        return set;
+    }
+    function spotifyCssClasses() {
+        if (!cssClassesPromise) {
+            cssClassesPromise = loadSpotifyCssClasses().catch((e) => {
+                cssClassesPromise = null; // в следующий раз попробуем снова
+                throw e;
+            });
+        }
+        return cssClassesPromise;
+    }
+    // Какие классы из селекторов нашего CSS-текста отсутствуют в стилях Spotify.
+    // scope — учитывать только селекторы, содержащие эту строку; свои sf-* классы игнорируются.
+    async function missingCssClasses(cssText, opts) {
+        const scope = opts?.scope || "";
+        const ignore = opts?.ignore || /^sf-/;
+        const wanted = new Set();
+        const re = /([^{}]+)\{/g;
+        const text = String(cssText || "").replace(/\/\*[\s\S]*?\*\//g, " "); // комментарии — не селекторы
+        let m;
+        while ((m = re.exec(text))) {
+            const sel = m[1];
+            if (scope && !sel.includes(scope)) continue;
+            (sel.match(/\.[A-Za-z_][\w-]*/g) || []).forEach((c) => { if (!ignore.test(c.slice(1))) wanted.add(c.slice(1)); });
+        }
+        let have;
+        try { have = await spotifyCssClasses(); } catch (_) { return null; } // не смогли прочитать стили — без выводов
+        return { total: wanted.size, missing: Array.from(wanted).filter((c) => !have.has(c)) };
+    }
+
+    // Расширения могут добавить свою проверку: SFCore.health.register({ id, label, features, run })
+    function registerCheck(check) {
+        if (!check || !check.id || typeof check.run !== "function") return;
+        const i = CHECKS.findIndex((c) => c.id === check.id);
+        if (i >= 0) CHECKS[i] = check; else CHECKS.push(check);
+    }
+
     async function runChecks() {
         if (running) return running;
         running = (async () => {
@@ -418,16 +487,51 @@
         setTimeout(() => runChecks().then(notifyIfNeeded).catch(() => {}), 8000);
     })(0);
 
+    // Журнал последних ошибок и предупреждений — для «Собрать отчёт» в Центре управления.
+    // Только в памяти, до перезапуска; длинные сообщения обрезаются.
+    const LOG_MAX = 80;
+    const logBuf = [];
+    function logPush(level, parts) {
+        let msg = "";
+        try {
+            msg = parts.map((p) => (p instanceof Error ? `${p.name}: ${p.message}` : typeof p === "string" ? p : JSON.stringify(p))).join(" ");
+        } catch (_) {
+            msg = String(parts[0]);
+        }
+        logBuf.push({ t: new Date().toISOString().slice(11, 19), level, msg: msg.slice(0, 400) });
+        if (logBuf.length > LOG_MAX) logBuf.shift();
+    }
+    if (!window.__sfLogHooked) {
+        window.__sfLogHooked = true;
+        for (const level of ["error", "warn"]) {
+            const orig = console[level];
+            if (typeof orig !== "function") continue;
+            console[level] = function (...args) {
+                try { logPush(level, args); } catch (_) {}
+                return orig.apply(this, args);
+            };
+        }
+        window.addEventListener("error", (e) => {
+            const where = e.filename ? ` (${String(e.filename).split("/").pop()}:${e.lineno})` : "";
+            logPush("error", [String(e.message || e.error || "error") + where]);
+        });
+        window.addEventListener("unhandledrejection", (e) => logPush("error", ["unhandled promise: ", e.reason instanceof Error ? e.reason : String(e.reason)]));
+    }
+
     window.SFCore = {
-        version: 1,
+        version: 1, // версия API ядра для расширений
+        release: "1.5.0", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
         utils: { shuffle, mean, collectStrings },
         gql: { hashes, def, defFrom, search, searchPlaylists, entity, FALLBACK_HASHES },
+        css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
+        log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },
         meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics },
         audio: { analysis },
         health: {
             run: runChecks,
             list,
             report,
+            register: registerCheck,
             spotifyVersion,
             onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
             last: () => { try { return JSON.parse(Spicetify.LocalStorage.get(HEALTH_KEY) || "null"); } catch (_) { return null; } },
