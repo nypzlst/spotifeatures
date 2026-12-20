@@ -1,0 +1,42 @@
+# SpotiFeatures (`spotify-quick-add`)
+
+Suite of Spicetify extensions + native Windows tray global-hotkey agent for Spotify Desktop (`1.3.14.3042`, Spicetify `v2.46.7`).
+GitHub repo: `https://github.com/nypzlst/spotifeatures` (branch `main`).
+
+## Architecture & Files
+
+### Spicetify Extensions (`extension/`)
+Installed to `%APPDATA%\spicetify\Extensions\` and enabled in `%APPDATA%\spicetify\config-xpui.ini`:
+- `quickAddPlaylist.js` — Quick Add current track to target playlist (`sqa:targetPlaylistUri`, default «Солянка») via playbar button or Tray Agent WebSocket/HTTP bridge (`127.0.0.1:29741`). Handles global `quick_add`, `next_track`, `prev_track`, `toggle_play`, and prefetches next 4 queue cover thumbnails (64×64) for instant HUD display.
+- `myWave.js` — «Моя волна» (Yandex Music style endless adaptive wave): Canvas animated orb, 6 filter axes (mood, familiarity, BPM, texture/duration, vocal, taste source), manual apply button, player controls + quick add to target playlist. Uses Spotify internal `https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/<uri>?response-format=json` + `MetadataExtensionsAPI` + ephemeral `PlayerAPI.play({ uri: "spotify:internal:spotifeatures-wave:...", pages: [{ items }] })`.
+- `lyricsVisual.js` — Modern Cinema Mode & `/lyrics` visual: floating album artwork card on the left, shifted lyrics column (`padding-left` + `overflow: clip`), active/passed/upcoming line depth & glow (`.J4_kkGYm5hjbZlztykxr`, `.SOT5gG00YqnGQ4uR7PwQ`, `.y45YX8smwP4lW13IQulz`, `.l_p6nU70V4sJ7XaycCp3`), native Spotify `--lyrics-color-background` mirrored onto `.Root__cinema-view` (zero seam), fullscreen `100vw × 100vh` fill, and unlocked `[data-testid="lyrics-button"]` for tracks without lyrics (opens native Cinema Cover View).
+- `themeStudio.js` — Custom wallpaper & theme studio (IndexedDB gallery, `Ctrl+V`, Drag & Drop, GIF/MP4, auto accent, Turbo FPS mode without `backdrop-filter`, semi-transparent left/right sidebars, transparent Home filter chips).
+- `searchDropdown.js` — MS Store style instant search dropdown using Pathfinder GraphQL with dynamic hash extraction from `/xpui-routes-search.js`.
+- `smartSplitter.js` — Vibe & BPM playlist splitter using `MetadataExtensionsAPI` (`AUDIO_ATTRIBUTES_V2=222`, `THREEBAND_WAVEFORMS=237`, `VOCAL_ACTIVITY=218`, etc.) + instant ephemeral pool playback.
+- `smartDeduplicator.js` — Exact + hidden single/album/remaster duplicate cleaner via `PlaylistAPI.remove` by `uid`.
+- `focusDj.js` — Pomodoro Focus DJ with smooth volume crossfade (`window.__sfVolumeCrossfading` lock) and phase resume memory.
+- `genreExplorer.js` — Interactive ~120-genre map opened from dedicated Topbar compass button (Home strip disabled by default via `ge:rowEnabled_v2`).
+- `volumeSaver.js` — Dual-storage (`localStorage` + `IndexedDB`) volume & mute persistence across reloads/updates (respects `window.__sfVolumeCrossfading`).
+- `uiTweaks.js` — Hides onboarding checklist («2 из 5» / «С чего начать») via native flags + enables Listening Activity & `/recents`.
+- `settingsCenter.js` — Unified «⚙️ Центр управления SpotiFeatures» modal in profile menu + JSON backup export/import of all extension settings.
+
+### Native Windows Tray Agent (`tray-helper/SpotifyQuickAddTray.cs`)
+- Compiled with .NET Framework 4.0 `csc.exe` (C# 5 syntax only — no `?.`, no `$""`, no `out var`!) to `SpotifyQuickAddTray.exe`, deployed to `%APPDATA%\spicetify\QuickAddTray\SpotifyQuickAddTray.exe`, autostarted via Task Scheduler (`SpotifyQuickAddTray`) + `HKCU\...\Run`.
+- Local bridge `127.0.0.1:29741` strictly enforces `Origin: https://xpui.app.spotify.com` (HTTP + WebSocket, `403` otherwise, logged to `rejected.log`).
+- Global hotkeys (configurable from tray menu): `F7` (Quick Add), `Ctrl+Alt+→` (Next), `Ctrl+Alt+←` (Prev), `Ctrl+Alt+↓` (Play/Pause).
+- Non-activating click-through in-game HUD toast with 52×52 album art (`CoverArtCache` with TLS 1.2, `req.Proxy = null`, `KeepAlive`, `MemoryStream`, queue prefetch).
+- Spicetify auto-update watchdog + 1-click `spicetify backup apply` repair in tray menu.
+
+### Scripts & Hooks
+- `install.ps1` / `install.bat` / `uninstall.ps1` — keep `$allExtensionFiles` in sync when adding/removing extensions.
+- `.githooks/pre-commit` (active via `core.hooksPath`) — checks forbidden files, conflict markers, secrets, `CORS *` regression, `IsAllowedOrigin`, C# compile (`csc.exe`), JS syntax (`node --check`), `// NAME:` header, and bans `eval`/`new Function`.
+- `IDEAS.md` — saved roadmap of future feature ideas.
+
+## Important Constraints & Gotchas
+1. **Performance**: Avoid global CSS `:has(...)`, universal `*` rules, `backdrop-filter` on scrollable panels, or unthrottled `MutationObserver` on `document.body` (causes sidebar resize and profile menu lag).
+2. **Spotify 1.3.14 APIs**: Public Web API `v1/search` and `v1/audio-features` are restricted; use Pathfinder GraphQL, `CosmosAsync` (`inspiredby-mix/v2/seed_to_playlist`), `MetadataExtensionsAPI`, and `Spicetify.Platform.*` APIs.
+3. **Deploying changes locally**:
+   - Copy modified `extension/*.js` to `C:\Users\nypzl\AppData\Roaming\spicetify\Extensions\`
+   - Run `C:\Users\nypzl\AppData\Local\spicetify\spicetify.exe apply` (and `config extensions <file.js>` for new ones)
+   - Relaunch Spotify via `Start-ScheduledTask -TaskName SpotifyClientRelaunch`
+   - For C# changes: compile with `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, stop `SpotifyQuickAddTray`, copy `.exe` to `%APPDATA%\spicetify\QuickAddTray\`, and run `Start-ScheduledTask -TaskName SpotifyQuickAddTray`.
