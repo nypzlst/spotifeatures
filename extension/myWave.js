@@ -1781,19 +1781,19 @@
                 overflow-x: hidden;
                 box-sizing: border-box;
                 font-family: var(--encore-body-font-stack, sans-serif);
-                /* Верхняя полоса окна Spotify — зона перетаскивания (app-region: drag):
-                   без no-drag Windows «съедает» клики по кнопкам в шапке оверлея */
-                -webkit-app-region: no-drag;
+                /* Без -webkit-app-region на самом оверлее: Spotify вычитает зоны no-drag из всех зон drag
+                   независимо от вложенности, и no-drag на весь экран убивал перетаскивание окна за верх */
                 animation: sfMwFadeIn 0.22s ease-out;
             }
             #${OVERLAY_ID} { scrollbar-width: none; }
             #${OVERLAY_ID}::-webkit-scrollbar { width: 0; height: 0; display: none; }
             @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
-            #${OVERLAY_ID} button { -webkit-app-region: no-drag; font-family: inherit; }
-            /* Полоса перетаскивания окна на всю ширину над шапкой: оверлей целиком no-drag
-               (иначе Windows съедает клики), и без неё окно Spotify нельзя было утащить за верх.
-               Кнопки (no-drag, идут в DOM позже) вырезаются из неё; прокручивается вместе с шапкой,
-               чтобы не перекрывать ползунки и фильтры ниже. */
+            #${OVERLAY_ID} button { font-family: inherit; }
+            /* Верх окна Spotify — зона перетаскивания (.body-drag-top, 60px). Всё, что нажимается,
+               вырезаем из неё (no-drag), иначе Windows «съедает» клики; остальное тянет окно. */
+            #${OVERLAY_ID} :is(button, input, select, textarea, a, .sf-mw-orb-wrap, .sf-mw-vol) { -webkit-app-region: no-drag; }
+            /* Своя полоса перетаскивания на всю ширину над шапкой (шапка ниже 60px Spotify);
+               прокручивается вместе с шапкой, чтобы не перекрывать ползунки и фильтры ниже. */
             .sf-mw-drag {
                 position: absolute;
                 top: 0;
