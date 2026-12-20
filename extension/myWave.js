@@ -1290,6 +1290,8 @@
         const curUri = Spicetify.Player.data?.item?.uri || "";
         if (!curUri) return false; // плеер ещё не готов — попробуем позже
         if (!sess.contextUris.includes(curUri)) return true; // уже слушаешь что-то другое
+        // Тот же трек, но в твоём плейлисте/альбоме (волна берёт треки и из библиотеки) — это не волна
+        if (isUserContext()) { clearWaveSession(); return true; }
         waveState.active = true;
         waveState.dirty = false;
         waveState.contextUris = sess.contextUris.slice();
@@ -1349,6 +1351,28 @@
             console.warn("[MyWave] ContextPlayer play failed:", err);
             return false;
         }
+    }
+
+    // Пользователь сам включил плейлист/альбом/артиста/«Любимые» — это уже не волна
+    const USER_CONTEXT_RE = /^spotify:(playlist|album|artist|collection|show|station|genre|user|local-files|search|internal:(?!spotifeatures-wave))/;
+    function currentContextUri() {
+        const data = Spicetify.Player.data;
+        return String(data?.context?.uri || data?.context_uri || "");
+    }
+    function isUserContext(ctxUri = currentContextUri()) {
+        return USER_CONTEXT_RE.test(ctxUri) && !ctxUri.startsWith("spotify:internal:lost");
+    }
+
+    // Волна больше не играет: не трогаем ни очередь, ни кнопки, ни сессию
+    function detachWave(reason) {
+        if (!waveState.active) return;
+        waveState.active = false;
+        waveState.needsReattach = false;
+        waveState.pendingUris = [];
+        waveState.dirty = false;
+        clearWaveSession();
+        waveState.statusText = reason || "Волна на паузе — ты включил другую музыку. Жми на сферу, чтобы вернуться";
+        if (overlayRefreshFn) overlayRefreshFn();
     }
 
     function isWaveContextActive() {
@@ -1449,7 +1473,8 @@
                 if (idx >= 0 && waveState.contextUris.length - 1 - idx <= 1) {
                     await applyPendingWaveTracks(Number(Spicetify.Player.getProgress?.()) || 0);
                 }
-            } else if (batch.length && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
+            } else if (batch.length && waveState.active && !isUserContext() && waveState.queuedUris.includes(Spicetify.Player.data?.item?.uri || "") && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
+                // Запасной режим (волна запущена через playUri + очередь): докидываем в очередь, только если играет волна
                 await Spicetify.Platform.PlayerAPI.addToQueue(batch.map((t) => ({ uri: t.uri })));
                 waveState.queuedUris.push(...batch.map((t) => t.uri));
                 for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
@@ -1596,6 +1621,14 @@
         const curItem = Spicetify.Player.data?.item;
         const curUri = curItem?.uri || "";
 
+        // Включил свой плейлист/альбом — волна отходит в сторону и больше ничего не перехватывает
+        // (пока волна запускается, Spotify ещё может прислать событие от старого плейлиста — его не считаем)
+        if (waveState.active && !waveState.contextRebuilding && !waveState.loading && isUserContext()) {
+            detachWave();
+            waveState.lastTrackUri = curUri;
+            waveState.lastTrackStartMs = now;
+            return;
+        }
         if (waveState.active && waveState.needsReattach && prevUri && prevUri !== curUri && !waveState.contextUris.includes(curUri)) {
             // Восстановленная волна: Spotify переключил на трек не из волны — возвращаем следующий трек волны
             reattachWave(1, 0);
@@ -1632,6 +1665,7 @@
 
     Spicetify.Player.addEventListener("onplaypause", () => {
         if (!waveState.active || !waveState.needsReattach) return;
+        if (isUserContext()) return detachWave();
         if (Spicetify.Player.isPlaying?.() === false) return;
         reattachWave(0, Number(Spicetify.Player.getProgress?.()) || 0);
     });
@@ -1643,10 +1677,12 @@
         const origBack = Spicetify.Player.back;
         if (typeof origNext === "function" && typeof origBack === "function" && !origNext.__sfWave) {
             const wrappedNext = function (...args) {
+                if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(1, 0);
                 return origNext.apply(this, args);
             };
             const wrappedBack = function (...args) {
+                if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(-1, 0);
                 return origBack.apply(this, args);
             };
