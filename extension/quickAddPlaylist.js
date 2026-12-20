@@ -1195,6 +1195,7 @@
         setTimeout(() => {
             const cur = getCurrentTrackInfo();
             if (!cur || cur.uri !== info.uri) return;
+            if (window.__sfAutoSkip?.willSkip?.(cur.uri)) return; // авто-скип сейчас его пропустит
             sendResultToHelper({ status: "nowplaying", kind: "music", header: "Сейчас играет", ...hudTrackPayload(cur, true) });
         }, 250);
     });

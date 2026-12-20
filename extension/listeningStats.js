@@ -388,6 +388,87 @@
         return stats;
     }
 
+    // «Забытые любимые»: треки, которые ты часто слушал, но давно не включал
+    const FORGOT_DAYS = 30;
+    const FORGOT_MIN_PLAYS = 3;
+    function computeForgotten(records, now = Date.now()) {
+        const byUri = new Map();
+        let firstTs = Infinity;
+        for (const r of records) {
+            if (r.ts < firstTs) firstTs = r.ts;
+            if (!r.uri || !r.uri.startsWith("spotify:track:")) continue;
+            let t = byUri.get(r.uri);
+            if (!t) {
+                t = { uri: r.uri, name: r.name, artists: r.artists || [], image: r.image || "", plays: 0, skips: 0, lastTs: 0, ms: 0 };
+                byUri.set(r.uri, t);
+            }
+            if (r.counted) t.plays++;
+            if (r.skipped) t.skips++;
+            t.ms += r.listenedMs || 0;
+            if (r.ts > t.lastTs) {
+                t.lastTs = r.ts;
+                if (r.image) t.image = r.image;
+                if (r.name) t.name = r.name;
+            }
+        }
+        const historyDays = Number.isFinite(firstTs) ? Math.floor((now - firstTs) / DAY) : 0;
+        const items = [];
+        for (const t of byUri.values()) {
+            const daysAgo = Math.floor((now - t.lastTs) / DAY);
+            if (t.plays < FORGOT_MIN_PLAYS || daysAgo < FORGOT_DAYS) continue;
+            if (t.skips > t.plays) continue; // чаще пропускал, чем слушал — не любимое
+            items.push({ ...t, daysAgo, score: t.plays * Math.log(1 + daysAgo / FORGOT_DAYS) });
+        }
+        items.sort((a, b) => b.score - a.score);
+        return { items: items.slice(0, 50), historyDays, readyInDays: Math.max(0, FORGOT_DAYS - historyDays) };
+    }
+
+    // Запасной вариант, пока истории мало: давно лайкнутые треки, которые ты ни разу не слушал за время статистики
+    function parseAddedAt(v) {
+        if (!v) return 0;
+        if (typeof v === "number") return v < 1e11 ? v * 1000 : v;
+        if (v instanceof Date) return v.getTime();
+        if (typeof v === "object" && v.seconds) return Number(v.seconds) * 1000;
+        const t = Date.parse(String(v));
+        return Number.isFinite(t) ? t : 0;
+    }
+    async function oldLikedNotPlayed(records, now = Date.now(), limit = 30) {
+        const api = Spicetify.Platform?.LibraryAPI;
+        if (!api?.getTracks) return [];
+        const heard = new Set(records.map((r) => r.uri));
+        const out = [];
+        for (let offset = 0; offset < 2000; offset += 500) {
+            let res;
+            try { res = await api.getTracks({ offset, limit: 500 }); } catch (_) { break; }
+            const items = Array.isArray(res?.items) ? res.items : [];
+            for (const it of items) {
+                const uri = it?.uri || "";
+                if (!uri.startsWith("spotify:track:") || heard.has(uri)) continue;
+                const added = parseAddedAt(it.addedAt);
+                if (!added || now - added < 180 * DAY) continue;
+                const images = it.album?.images || [];
+                const img = images.find((x) => (x.width || 300) <= 300) || images[0];
+                out.push({
+                    uri,
+                    name: it.name || "",
+                    artists: (it.artists || []).map((a) => a?.name).filter(Boolean),
+                    image: img?.url || "",
+                    addedAt: added,
+                    daysAgo: Math.floor((now - added) / DAY),
+                    plays: 0,
+                    liked: true,
+                });
+            }
+            if (items.length < 500) break;
+        }
+        // случайная выборка — каждый раз немного другие «находки»
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [out[i], out[j]] = [out[j], out[i]];
+        }
+        return out.slice(0, limit);
+    }
+
     // ------------------------------------------------------------------
     // Форматирование
     // ------------------------------------------------------------------
@@ -629,7 +710,13 @@
     }
 
     async function saveTopAsPlaylist(stats, periodLabel, btn, note) {
+        const d = new Date();
+        const name = `Мой топ · ${periodLabel} · ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
         const uris = stats.topTracks.slice(0, 50).map((t) => t.uri);
+        return createPlaylistFrom(uris, name, `Топ-${uris.length} по статистике SpotiFeatures (${periodLabel.toLowerCase()})`, btn, note);
+    }
+
+    async function createPlaylistFrom(uris, name, description, btn, note) {
         if (!uris.length) return;
         const rootApi = Spicetify.Platform?.RootlistAPI;
         const playlistApi = Spicetify.Platform?.PlaylistAPI;
@@ -640,15 +727,13 @@
         btn.disabled = true;
         note.textContent = "Создаю плейлист…";
         try {
-            const d = new Date();
-            const name = `Мой топ · ${periodLabel} · ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
             let uri = await rootApi.createPlaylist(name, { before: "start" });
             if (uri && typeof uri === "object") uri = uri.uri;
             if (!uri) throw new Error("no uri");
             await playlistApi.add(uri, uris, { after: "end" }).catch(() => playlistApi.add(uri, uris, { before: "start" }));
             if (typeof playlistApi.updateDetails === "function") {
                 Promise.resolve()
-                    .then(() => playlistApi.updateDetails(uri, { description: `Топ-${uris.length} по статистике SpotiFeatures (${periodLabel.toLowerCase()})` }))
+                    .then(() => playlistApi.updateDetails(uri, { description }))
                     .catch(() => {});
             }
             note.textContent = `Готово: «${name}» в библиотеке`;
@@ -658,6 +743,100 @@
         } finally {
             btn.disabled = false;
         }
+    }
+
+    // Включить список треков одним временным контекстом (как «Моя волна»), запасной путь — playUri + очередь
+    async function playList(uris) {
+        if (!uris.length) return;
+        const api = Spicetify.Platform?.PlayerAPI;
+        try {
+            if (typeof api?.play !== "function") throw new Error("no PlayerAPI");
+            await api.play(
+                { uri: `spotify:internal:spotifeatures-forgotten:${Date.now()}`, pages: [{ items: uris.map((uri) => ({ uri })) }] },
+                { featureIdentifier: "spotifeatures-stats" },
+                { skipTo: { index: 0 } }
+            );
+        } catch (_) {
+            try {
+                await Spicetify.Player.playUri(uris[0]);
+                if (typeof api?.addToQueue === "function") await api.addToQueue(uris.slice(1).map((uri) => ({ uri })));
+            } catch (_) {}
+        }
+    }
+
+    function daysText(n) {
+        if (n >= 365) {
+            const y = Math.floor(n / 365);
+            return `${y} ${plural(y, "год", "года", "лет")}`;
+        }
+        if (n >= 60) {
+            const m = Math.floor(n / 30);
+            return `${m} ${plural(m, "месяц", "месяца", "месяцев")}`;
+        }
+        return `${n} ${plural(n, "день", "дня", "дней")}`;
+    }
+
+    function forgottenCard(records) {
+        const card = el("div", "sf-st-card");
+        const head = el("div", "sf-st-card-title");
+        head.appendChild(el("span", null, "Забытые любимые"));
+        card.appendChild(head);
+        const hint = el("div", "sf-st-note", "");
+        const list = el("div", "sf-st-list");
+        const foot = el("div", "sf-st-foot");
+        const playBtn = el("button", "sf-st-btn active", "▶ Слушать");
+        const saveBtn = el("button", "sf-st-btn", "Сохранить в плейлист");
+        const note = el("span", "sf-st-note", "");
+        playBtn.type = saveBtn.type = "button";
+        playBtn.disabled = saveBtn.disabled = true;
+        foot.append(playBtn, saveBtn, note);
+        card.append(hint, list, foot);
+
+        const f = computeForgotten(records);
+        let items = f.items.slice();
+        const fill = (fromLikes) => {
+            list.textContent = "";
+            items.slice(0, 12).forEach((it, i) => {
+                const row = el("div", "sf-st-row");
+                row.appendChild(el("div", "n", String(i + 1)));
+                row.appendChild(coverEl(it.image));
+                const t = el("div", "t");
+                t.appendChild(el("b", null, it.name));
+                t.appendChild(el("span", null, (it.artists || []).join(", ")));
+                row.appendChild(t);
+                row.appendChild(el("div", "c", it.liked ? `в лайках ${daysText(it.daysAgo)}` : `${it.plays} ${plural(it.plays, "раз", "раза", "раз")} · ${daysText(it.daysAgo)} назад`));
+                row.title = "Включить";
+                row.addEventListener("click", () => {
+                    Promise.resolve().then(() => Spicetify.Player.playUri(it.uri)).catch(() => {});
+                });
+                list.appendChild(row);
+            });
+            playBtn.disabled = saveBtn.disabled = !items.length;
+            if (f.items.length) {
+                hint.textContent = `Слушал не меньше ${FORGOT_MIN_PLAYS} раз, но не включал больше ${FORGOT_DAYS} дней` + (fromLikes ? " · ниже — давние лайки, которые ты не слушал" : "");
+            } else if (fromLikes && items.length) {
+                hint.textContent = `Истории пока мало (${f.historyDays} ${plural(f.historyDays, "день", "дня", "дней")}) — настоящие «забытые» появятся через ${daysText(f.readyInDays || 1)}. А пока: треки, лайкнутые полгода назад и раньше, которые ты не включал за всё время статистики`;
+            } else {
+                hint.textContent = f.readyInDays > 0
+                    ? `Подборка появится через ${daysText(f.readyInDays)}: сюда попадут треки, которые ты часто слушал, а потом забыл`
+                    : "Забытых любимых нет — ты всё слушаешь";
+            }
+        };
+        fill(false);
+        if (items.length < 10) {
+            hint.textContent = "Ищу давние лайки…";
+            oldLikedNotPlayed(records).then((liked) => {
+                const have = new Set(items.map((x) => x.uri));
+                items = items.concat(liked.filter((x) => !have.has(x.uri))).slice(0, 50);
+                fill(liked.length > 0);
+            }).catch(() => fill(false));
+        }
+        playBtn.addEventListener("click", () => playList(items.map((x) => x.uri)));
+        saveBtn.addEventListener("click", () => {
+            const d = new Date();
+            createPlaylistFrom(items.map((x) => x.uri), `Забытые любимые · ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`, "Треки, которые ты любил, но давно не слушал — по статистике SpotiFeatures", saveBtn, note);
+        });
+        return card;
     }
 
     let overlay = null;
@@ -693,6 +872,7 @@
 
         if (!st.events) {
             body.appendChild(el("div", "sf-st-empty", `За период «${period.label.toLowerCase()}» прослушиваний ещё нет.`));
+            body.appendChild(forgottenCard(records));
             return;
         }
 
@@ -740,6 +920,7 @@
         lists.append(listCard("Топ треков", st.topTracks, "track", 10), listCard("Топ артистов", st.topArtists, "artist", 10));
         body.appendChild(lists);
         body.appendChild(listCard("Топ альбомов", st.topAlbums, "album", 5));
+        body.appendChild(forgottenCard(records));
 
         const foot = el("div", "sf-st-foot");
         const saveBtn = el("button", "sf-st-btn active", `Сохранить топ-${Math.min(50, st.topTracks.length)} в плейлист`);
@@ -824,6 +1005,7 @@
         exportAll,
         importAll,
         computeStats,
+        computeForgotten,
         _debug: { allRecords, finishTrack, startTrack, tick, current: () => current },
     };
 })();
