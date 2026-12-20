@@ -186,6 +186,7 @@
         const playlistApi = Spicetify.Platform.PlaylistAPI;
         let offset = 0;
         const limit = 400;
+        const seenUids = new Set();
         while (true) {
             let page;
             try {
@@ -194,14 +195,24 @@
                 page = await playlistApi.getContents(sourceUri);
             }
             const items = Array.isArray(page?.items) ? page.items : [];
+            let freshItems = 0;
             for (const raw of items) {
+                // Одна и та же строка плейлиста (uid) не должна попасть дважды — иначе трек
+                // станет «дубликатом самого себя» и удалится целиком
+                const rawUid = raw?.uid || "";
+                if (rawUid) {
+                    if (seenUids.has(rawUid)) continue;
+                    seenUids.add(rawUid);
+                }
+                freshItems++;
                 const norm = normalizeRow(raw, rows.length + 1);
                 if (norm) rows.push(norm);
             }
             const total = page?.totalLength ?? items.length;
             if (onProgress) onProgress(`Сканирование: ${rows.length} из ${total}...`);
             offset += items.length;
-            if (items.length === 0 || offset >= total || page?.limit === undefined) break;
+            // freshItems === 0: API вернул уже виденную страницу (игнорирует offset) — дальше не крутимся
+            if (items.length === 0 || freshItems === 0 || offset >= total || page?.limit === undefined) break;
         }
         return rows;
     }
@@ -338,6 +349,10 @@
                     // В Любимых треках один URI не может встречаться дважды, но на всякий случай не удаляем keeper
                     continue;
                 }
+                if (d.row.uid && d.row.uid === g.keeper.uid) {
+                    // Это та же самая строка плейлиста, что и оставляемая — не трогаем
+                    continue;
+                }
                 if (sourceUri !== LIKED_SONGS_URI && d.isExactUri && !d.row.uid) {
                     // Страховка для старых клиентов без uid: если удаление пойдёт по URI, вернём 1 копию обратно
                     needReinsertUris.add(g.keeper.uri);
@@ -359,19 +374,22 @@
         }
 
         const playlistApi = Spicetify.Platform.PlaylistAPI;
-        for (let i = 0; i < toRemove.length; i += 100) {
-            const chunk = toRemove.slice(i, i + 100).map((r) => ({
-                uri: r.uri,
-                uid: r.uid || "",
-            }));
-            if (onProgress) {
-                onProgress(`Очистка плейлиста: ${Math.min(i + chunk.length, toRemove.length)} из ${toRemove.length}...`);
+        try {
+            for (let i = 0; i < toRemove.length; i += 100) {
+                const chunk = toRemove.slice(i, i + 100).map((r) => ({
+                    uri: r.uri,
+                    uid: r.uid || "",
+                }));
+                if (onProgress) {
+                    onProgress(`Очистка плейлиста: ${Math.min(i + chunk.length, toRemove.length)} из ${toRemove.length}...`);
+                }
+                await playlistApi.remove(sourceUri, chunk);
             }
-            await playlistApi.remove(sourceUri, chunk);
-        }
-
-        if (needReinsertUris.size > 0) {
-            await playlistApi.add(sourceUri, Array.from(needReinsertUris), { after: "end" });
+        } finally {
+            // Возвращаем страховочную копию даже если удаление оборвалось на середине
+            if (needReinsertUris.size > 0) {
+                await playlistApi.add(sourceUri, Array.from(needReinsertUris), { after: "end" });
+            }
         }
 
         return toRemove.length;
@@ -624,6 +642,11 @@
 
         let loadedRows = [];
         let activeGroups = [];
+        // Плейлист, к которому относятся loadedRows/activeGroups (а не тот, что сейчас выбран в списке)
+        let scannedUri = "";
+        // Номер последнего запущенного сканирования: результаты устаревших сканирований отбрасываются
+        let scanToken = 0;
+        let isCleaning = false;
 
         function updateCleanButtonState() {
             let checkedCount = 0;
@@ -740,22 +763,34 @@
         }
 
         async function runScan() {
+            if (isCleaning) return;
             const uri = plSelect.value;
+            const myToken = ++scanToken;
+            const isCurrent = () => myToken === scanToken;
+
+            // Сразу забываем прошлый результат, чтобы кнопка очистки не сработала по чужим данным
+            loadedRows = [];
+            activeGroups = [];
+            scannedUri = "";
             scanBtn.disabled = true;
             cleanBtn.disabled = true;
             summaryBox.style.display = "none";
             bodyArea.innerHTML = `<div class="sf-dd-empty">Загрузка треков плейлиста...</div>`;
 
             try {
-                loadedRows = await loadPlaylistRows(uri, (msg) => {
-                    bodyArea.innerHTML = `<div class="sf-dd-empty">${escapeHtml(msg)}</div>`;
+                const rows = await loadPlaylistRows(uri, (msg) => {
+                    if (isCurrent()) bodyArea.innerHTML = `<div class="sf-dd-empty">${escapeHtml(msg)}</div>`;
                 });
+                if (!isCurrent()) return; // пользователь уже выбрал другой плейлист
+                loadedRows = rows;
+                scannedUri = uri;
                 recomputeGroupsAndRender();
             } catch (err) {
+                if (!isCurrent()) return;
                 console.error("[SmartDeduplicator] Ошибка сканирования:", err);
                 bodyArea.innerHTML = `<div class="sf-dd-empty">Ошибка чтения плейлиста: ${escapeHtml(err?.message || err)}</div>`;
             } finally {
-                scanBtn.disabled = false;
+                if (isCurrent()) scanBtn.disabled = false;
             }
         }
 
@@ -769,7 +804,15 @@
         };
 
         cleanBtn.onclick = async () => {
-            const uri = plSelect.value;
+            const uri = scannedUri;
+            if (!uri || uri !== plSelect.value || isCleaning) {
+                // Результат сканирования не соответствует выбранному плейлисту — пересканируем, ничего не удаляя
+                runScan();
+                return;
+            }
+            let rescanAfterClean = false;
+            isCleaning = true;
+            plSelect.disabled = true;
             cleanBtn.disabled = true;
             scanBtn.disabled = true;
             try {
@@ -777,14 +820,17 @@
                     cleanBtn.textContent = msg;
                 });
                 Spicetify.showNotification(`🧹 Очищено дубликатов: ${removedCount} шт.`);
-                await runScan();
+                rescanAfterClean = true;
             } catch (err) {
                 console.error("[SmartDeduplicator] Ошибка удаления:", err);
                 Spicetify.showNotification("❌ Не удалось удалить дубликаты (проверь права на плейлист)", true);
                 updateCleanButtonState();
             } finally {
+                isCleaning = false;
+                plSelect.disabled = false;
                 scanBtn.disabled = false;
             }
+            if (rescanAfterClean) await runScan();
         };
 
         runScan();

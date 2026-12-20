@@ -811,7 +811,10 @@ namespace SpotifyQuickAdd
         private readonly object _wsLock = new object();
 
         private readonly object _pollLock = new object();
-        private int _commandSeq = 0;
+        // Номер команды стартует с «секунд с 2024-01-01», а не с 0: после перезапуска агента
+        // он гарантированно больше последнего номера, который запомнил Spotify (HTTP-fallback),
+        // и новые хоткеи не игнорируются.
+        private int _commandSeq = (int)Math.Max(0, (DateTime.UtcNow - new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
         private string _lastCommandAction = "none";
         private DateTime _lastHttpSeenUtc = DateTime.MinValue;
 
@@ -1744,12 +1747,39 @@ namespace SpotifyQuickAdd
                         RedirectStandardOutput = true,
                         RedirectStandardError = true
                     };
-                    using (var proc = Process.Start(psi))
+                    using (var proc = new Process())
                     {
-                        if (proc != null)
+                        proc.StartInfo = psi;
+                        // Вывод обязательно вычитываем асинхронно: иначе при заполнении буфера
+                        // канала (~4 КБ) spicetify заблокируется на записи и «зависнет».
+                        var output = new StringBuilder();
+                        DataReceivedEventHandler collect = (s, e) =>
                         {
-                            proc.WaitForExit(45000);
+                            if (e.Data == null) return;
+                            lock (output)
+                            {
+                                if (output.Length < 8192) output.AppendLine(e.Data);
+                            }
+                        };
+                        proc.OutputDataReceived += collect;
+                        proc.ErrorDataReceived += collect;
+                        proc.Start();
+                        proc.BeginOutputReadLine();
+                        proc.BeginErrorReadLine();
+
+                        if (proc.WaitForExit(45000))
+                        {
+                            proc.WaitForExit(); // дождаться дочитывания вывода
                             ok = proc.ExitCode == 0 && IsSpicetifyPatched();
+                            if (!ok)
+                            {
+                                lock (output) { WriteLog("RepairSpicetify exit=" + proc.ExitCode + " output: " + output); }
+                            }
+                        }
+                        else
+                        {
+                            WriteLog("RepairSpicetify timeout (45s) — процесс spicetify завершён принудительно.");
+                            try { proc.Kill(); } catch { }
                         }
                     }
                 }

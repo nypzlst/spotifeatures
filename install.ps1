@@ -32,21 +32,29 @@ if (-not (Test-Path $extSource)) {
     exit 1
 }
 
-# Если .exe вдруг отсутствует, компилируем его на месте встроенным компилятором Windows
-if (-not (Test-Path $trayExeSource)) {
-    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-    if (-not (Test-Path $csc)) {
-        $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
-    }
-    if ((Test-Path $csc) -and (Test-Path $trayCsSource)) {
-        Write-Host "[1/4] Компиляция фонового агента SpotifyQuickAddTray.exe..." -ForegroundColor Cyan
-        & $csc /nologo /codepage:65001 /optimize+ /target:winexe `
-            /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-            "/out:$trayExeSource" "$trayCsSource"
+# Всегда пересобираем агент из исходника, чтобы не поставить устаревший .exe после изменений в .cs
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) {
+    $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+}
+if ((Test-Path $csc) -and (Test-Path $trayCsSource)) {
+    Write-Host "[1/4] Компиляция фонового агента SpotifyQuickAddTray.exe..." -ForegroundColor Cyan
+    $tmpExe = Join-Path $env:TEMP ("SpotifyQuickAddTray-build-" + [guid]::NewGuid().ToString("N") + ".exe")
+    & $csc /nologo /codepage:65001 /optimize+ /target:winexe `
+        /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+        "/out:$tmpExe" "$trayCsSource"
+    if (($LASTEXITCODE -eq 0) -and (Test-Path $tmpExe)) {
+        Move-Item -Path $tmpExe -Destination $trayExeSource -Force
     } else {
-        Write-Host "[Ошибка] Не найден SpotifyQuickAddTray.exe" -ForegroundColor Red
+        Remove-Item -Path $tmpExe -Force -ErrorAction SilentlyContinue
+        Write-Host "[Ошибка] Не удалось скомпилировать SpotifyQuickAddTray.cs" -ForegroundColor Red
         exit 1
     }
+} elseif (-not (Test-Path $trayExeSource)) {
+    Write-Host "[Ошибка] Не найден SpotifyQuickAddTray.exe и нет компилятора .NET для сборки" -ForegroundColor Red
+    exit 1
+} else {
+    Write-Host "[!] Компилятор .NET не найден — используется уже собранный SpotifyQuickAddTray.exe" -ForegroundColor Yellow
 }
 
 function Find-SpicetifyExe {

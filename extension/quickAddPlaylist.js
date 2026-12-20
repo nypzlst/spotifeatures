@@ -1050,6 +1050,18 @@
                 );
                 if (!resp.ok) throw new Error("HTTP " + resp.status);
                 const cmd = await resp.json();
+                if (cmd && typeof cmd.seq === "number" && lastHandledSeq === 0) {
+                    // Первый ответ после загрузки Spotify: только запоминаем текущий номер,
+                    // не выполняя старую команду (иначе повторился бы последний хоткей)
+                    lastHandledSeq = cmd.seq;
+                    continue;
+                }
+                if (cmd && typeof cmd.seq === "number" && cmd.seq < lastHandledSeq) {
+                    // Агент перезапустился и начал нумерацию заново — синхронизируемся с ним,
+                    // иначе все новые команды будут игнорироваться
+                    lastHandledSeq = cmd.seq;
+                    continue;
+                }
                 if (cmd && typeof cmd.seq === "number" && cmd.seq > lastHandledSeq) {
                     lastHandledSeq = cmd.seq;
                     await handleIncomingCommand(cmd);

@@ -242,10 +242,14 @@
         window.__sfVolumeCrossfading = true;
 
         try {
+            // Всегда запоминаем реальную громкость пользователя (даже тихую, например 5%),
+            // иначе после затухания громкость «подпрыгнет» до старого/дефолтного значения.
+            // Захват посреди нашего же затухания исключён флагом isCrossfading выше.
             const currentVol = Spicetify.Player.getVolume?.();
-            if (typeof currentVol === "number" && currentVol > 0.08) {
+            if (typeof currentVol === "number" && currentVol >= 0 && currentVol <= 1) {
                 baselineVolume = currentVol;
             }
+            const fadeFloor = Math.min(0.04, baselineVolume);
 
             if (previousPhase) {
                 saveCurrentPlaybackToPhaseMemory(previousPhase);
@@ -256,7 +260,7 @@
 
             if (rawSource === PAUSE_ON_BREAK) {
                 if (settings.smoothFade && Spicetify.Player.isPlaying?.()) {
-                    await fadeVolumeTo(0.03, 1800);
+                    await fadeVolumeTo(Math.min(0.03, fadeFloor), 1800);
                 }
                 Spicetify.Player.pause?.();
                 if (settings.smoothFade) {
@@ -269,7 +273,7 @@
             if (!targetUri) return;
 
             if (settings.smoothFade && Spicetify.Player.isPlaying?.()) {
-                await fadeVolumeTo(0.04, 2000);
+                await fadeVolumeTo(fadeFloor, 2000);
             }
 
             if (settings.enableShuffle && Spicetify.Player.setShuffle) {
