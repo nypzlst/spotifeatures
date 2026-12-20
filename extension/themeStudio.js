@@ -580,6 +580,13 @@
             html[data-sf-theme-active="true"] [data-testid="overscroll-background"] {
                 display: none !important;
             }
+            /* Шапка-фото (радио, миксы, артисты): блок 40vh с фото и затемнением #0000→#0009 (1942.js MlWLm9…/FNyVAJ…).
+               Без цветной заливки его низ обрывался прямоугольником поверх списка треков — растворяем низ в обоях. */
+            html[data-sf-theme-active="true"] .MlWLm9_5qALi6Ay0_OCr,
+            html[data-sf-theme-active="true"] .FNyVAJwiyJvKSs7fgcmI {
+                -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%) !important;
+                mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%) !important;
+            }
             /* Липкие элементы без своего фона стали бы прозрачными — даём им тёмное стекло, чтобы текст не наезжал */
             html[data-sf-theme-active="true"] .main-topBar-background {
                 background-color: rgba(14, 15, 20, 0.82) !important;
@@ -589,11 +596,11 @@
                 background: rgba(14, 15, 20, 0.88) !important;
             }
 
-            /* Верхняя полоса при прокрутке страницы: вместо цвета обложки — нейтральное тёмное стекло */
+            /* Слой внутри шапки-фото, проявляется при прокрутке (min-height 340px) — без заливки,
+               иначе поверх треков появляется тёмный прямоугольник */
             html[data-sf-theme-active="true"] .venMPE3QitySGonlITLf::after,
             html[data-sf-theme-active="true"] .AE3dcjFNJ9068_vrnLB6::after {
-                background-image: none !important;
-                background-color: rgba(14, 15, 20, 0.78) !important;
+                background: none !important;
             }
             html[data-sf-theme-active="true"] .main-home-homeHeader,
             html[data-sf-theme-active="true"] .under-main-view div {
