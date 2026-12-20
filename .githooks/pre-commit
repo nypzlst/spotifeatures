@@ -50,7 +50,12 @@ if echo "$staged" | grep -q 'tray-helper/.*\.cs$'; then
 fi
 
 # 5. JS: синтаксис (если установлен Node) и шапка расширения
-for f in $(echo "$staged" | grep '^extension/.*\.js$'); do
+staged_js=$(echo "$staged" | grep '^extension/.*\.js$')
+if [ -n "$staged_js" ] && ! command -v node >/dev/null 2>&1; then
+  echo "  ⚠ Node.js не найден — проверка синтаксиса JS (node --check) ПРОПУЩЕНА."
+  echo "    Установить: winget install OpenJS.NodeJS.LTS"
+fi
+for f in $staged_js; do
   head -1 "$f" | grep -q '^// NAME:' || err "$f: нет шапки '// NAME:'"
   if grep -nE '\beval\(|new Function\(' "$f" >/dev/null; then err "$f: eval/new Function запрещены"; fi
   if command -v node >/dev/null 2>&1; then node --check "$f" 2>/dev/null || err "$f: синтаксическая ошибка"; fi
