@@ -30,7 +30,8 @@ $allExtensionFiles = @(
     "settingsCenter.js",
     "myWave.js",
     "listeningStats.js",
-    "autoSkip.js"
+    "autoSkip.js",
+    "buttonHub.js"
 )
 
 if ($spicetifyExe) {

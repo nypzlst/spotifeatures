@@ -993,7 +993,10 @@
     }
 
     try {
-        if (Spicetify.Topbar?.Button) new Spicetify.Topbar.Button("📊 Моя статистика", ICON_STATS_SVG, () => open(), false);
+        if (Spicetify.Topbar?.Button) {
+            const btn = new Spicetify.Topbar.Button("📊 Моя статистика", ICON_STATS_SVG, () => open(), false);
+            (window.__sfHub = window.__sfHub || []).push({ id: "stats", title: "Моя статистика", desc: "Время, топы, забытые любимые", group: "look", order: 2, icon: ICON_STATS_SVG, open: () => open(), button: btn });
+        }
     } catch (_) {}
     try {
         new Spicetify.Menu.Item("📊 Моя статистика", false, () => open()).register();

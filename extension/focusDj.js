@@ -875,11 +875,12 @@
 
     // Кнопка в верхней панели Spotify (Topbar)
     if (Spicetify.Topbar?.Button) {
-        new Spicetify.Topbar.Button(
+        const btn = new Spicetify.Topbar.Button(
             "⏳ Фокус-диджей (Pomodoro для работы и учёбы)",
             ICON_TIMER_SVG,
             () => openFocusDjModal()
         );
+        (window.__sfHub = window.__sfHub || []).push({ id: "focus", title: "Фокус-диджей", desc: "Pomodoro с плавной сменой музыки", group: "music", order: 3, icon: ICON_TIMER_SVG, open: () => openFocusDjModal(), button: btn });
     } else if (Spicetify.Playbar?.Button) {
         new Spicetify.Playbar.Button(
             "⏳ Фокус-диджей (Pomodoro)",

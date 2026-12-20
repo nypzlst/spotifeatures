@@ -1316,12 +1316,13 @@
     // Отдельная кнопка в верхней панели Spotify — открывает обзор облаков
     try {
         if (Spicetify.Topbar?.Button) {
-            new Spicetify.Topbar.Button(
+            const btn = new Spicetify.Topbar.Button(
                 "🗺 Карта жанров",
                 ICON_MAP_SVG,
                 () => openMap(),
                 false
             );
+            (window.__sfHub = window.__sfHub || []).push({ id: "genres", title: "Карта жанров", desc: "~120 жанров, плейлисты в клик", group: "music", order: 2, icon: ICON_MAP_SVG, open: () => openMap(), button: btn });
         }
     } catch (_) {}
 

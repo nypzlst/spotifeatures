@@ -521,6 +521,8 @@
         ICON_BOLT_PLUS
     );
     contextMenuItem.register();
+    // В группе кнопок SpotiFeatures: выбор целевого плейлиста (своей кнопки в верхней панели нет)
+    (window.__sfHub = window.__sfHub || []).push({ id: "quickadd", title: "Quick Add", desc: "Целевой плейлист для F7", group: "settings", order: 3, icon: ICON_BOLT_PLUS, open: () => openSettingsModal() });
 
     // Горячая клавиша внутри самого окна Spotify (Ctrl+Shift+Q — настройки)
     if (Spicetify.Keyboard?.registerShortcut) {

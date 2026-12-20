@@ -35,6 +35,7 @@
         "sf:myWavePresets_v1",
         "spotifeatures:searchDropdownHistory",
         "sf:autoSkip_v1",
+        "sf:buttonHub_v1",
     ];
 
     function injectStyles() {
@@ -555,6 +556,29 @@
         volRow.append(volLabel, saveVolBtn);
         cardPlayer.appendChild(volRow);
 
+        // Группа кнопок (эксперимент)
+        const hubRow = el("div", "sf-sc-row");
+        const hubLabel = el("div", "sf-sc-label");
+        const hubApi = window.__sfButtonHub;
+        hubLabel.append(
+            el("b", null, "Группа кнопок (эксперимент)"),
+            el("span", null, hubApi
+                ? "Все кнопки SpotiFeatures в одном меню в верхней панели; нужные можно закрепить 📌"
+                : "Расширение buttonHub.js не загружено")
+        );
+        const hubOn = hubApi ? hubApi.isEnabled() : false;
+        const hubBtn = el("button", "sf-sc-btn" + (hubOn ? " active" : ""), hubOn ? "Группа: ВКЛ" : "Группа: ВЫКЛ");
+        hubBtn.type = "button";
+        hubBtn.disabled = !hubApi;
+        hubBtn.addEventListener("click", () => {
+            const next = !window.__sfButtonHub.isEnabled();
+            window.__sfButtonHub.setEnabled(next);
+            hubBtn.classList.toggle("active", next);
+            hubBtn.textContent = next ? "Группа: ВКЛ" : "Группа: ВЫКЛ";
+        });
+        hubRow.append(hubLabel, hubBtn);
+        cardPlayer.appendChild(hubRow);
+
         // Авто-скип мусора
         const asRow = el("div", "sf-sc-row");
         const asLabel = el("div", "sf-sc-label");
@@ -661,6 +685,7 @@
     try {
         new Spicetify.Menu.Item("⚙️ Центр управления SpotiFeatures", false, openSettingsModal).register();
     } catch (_) {}
+    (window.__sfHub = window.__sfHub || []).push({ id: "settings", title: "Центр управления", desc: "Настройки, совместимость, бэкап", group: "settings", order: 9, icon: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zm6.2 3.6-.9-.5a5.3 5.3 0 0 0 0-1.2l.9-.5a.6.6 0 0 0 .2-.8l-1.1-1.9a.6.6 0 0 0-.8-.2l-.9.5a5 5 0 0 0-1-.6V2.9a.6.6 0 0 0-.6-.6H7.8a.6.6 0 0 0-.6.6v1a5 5 0 0 0-1 .6l-.9-.5a.6.6 0 0 0-.8.2L3.4 6.1a.6.6 0 0 0 .2.8l.9.5a5.3 5.3 0 0 0 0 1.2l-.9.5a.6.6 0 0 0-.2.8l1.1 1.9c.2.3.5.4.8.2l.9-.5c.3.2.6.4 1 .6v1c0 .3.3.6.6.6h2.2c.3 0 .6-.3.6-.6v-1c.4-.2.7-.4 1-.6l.9.5c.3.2.6.1.8-.2l1.1-1.9a.6.6 0 0 0-.2-.8z"/></svg>', open: openSettingsModal });
 
     window.__sfSettingsCenter = { open: openSettingsModal, exportBackup, applyBackup };
 })();
