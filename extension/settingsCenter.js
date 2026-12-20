@@ -282,6 +282,12 @@
                 payload.wallpapers = [];
             }
         }
+        // История прослушиваний «Моей статистики» (listeningStats.js)
+        if (window.__sfStats?.exportAll) {
+            try {
+                payload.listeningStats = await window.__sfStats.exportAll();
+            } catch (_) {}
+        }
 
         const blob = new Blob([JSON.stringify(payload, null, 2)], {
             type: "application/json",
@@ -298,6 +304,7 @@
         Spicetify.showNotification?.("Бэкап настроек SpotiFeatures сохранён");
         return {
             keys: Object.keys(data).length,
+            plays: payload.listeningStats ? payload.listeningStats.length : 0,
             wallpapers: payload.wallpapers ? payload.wallpapers.length : 0,
             sizeMb: blob.size / 1048576,
         };
@@ -331,7 +338,13 @@
                 wallpapers = await writeWallpapers(parsed.wallpapers);
             } catch (_) {}
         }
-        return { keys: restoredCount, wallpapers };
+        let plays = 0;
+        if (Array.isArray(parsed.listeningStats) && window.__sfStats?.importAll) {
+            try {
+                plays = await window.__sfStats.importAll(parsed.listeningStats);
+            } catch (_) {}
+        }
+        return { keys: restoredCount, wallpapers, plays };
     }
 
     function importBackup(onDone) {
@@ -561,6 +574,13 @@
             window.__genreExplorer?.openMap?.();
         });
 
+        const statsBtn = el("button", "sf-sc-btn", "📊 Моя статистика");
+        statsBtn.type = "button";
+        statsBtn.addEventListener("click", () => {
+            Spicetify.PopupModal.hide();
+            window.__sfStats?.open?.();
+        });
+
         const recentsBtn = el("button", "sf-sc-btn", "📜 История (/recents)");
         recentsBtn.type = "button";
         recentsBtn.addEventListener("click", () => {
@@ -582,6 +602,7 @@
                 const r = await exportBackup(wpInput.checked);
                 statusEl.textContent =
                     `Файл бэкапа скачан: настроек ${r.keys}` +
+                    (r.plays ? `, прослушиваний ${r.plays}` : "") +
                     (wpInput.checked ? `, обоев ${r.wallpapers}` : "") +
                     ` · ${r.sizeMb < 0.1 ? "<0.1" : r.sizeMb.toFixed(1)} МБ`;
             } catch (_) {
@@ -594,15 +615,15 @@
         const importBtn = el("button", "sf-sc-btn", "⬆ Импорт JSON");
         importBtn.type = "button";
         importBtn.addEventListener("click", () => {
-            importBackup(({ keys, wallpapers }) => {
-                const what = `настроек ${keys}` + (wallpapers ? `, обоев ${wallpapers}` : "");
+            importBackup(({ keys, wallpapers, plays }) => {
+                const what = `настроек ${keys}` + (wallpapers ? `, обоев ${wallpapers}` : "") + (plays ? `, прослушиваний ${plays}` : "");
                 statusEl.textContent = `Восстановлено: ${what}. Перезагрузка…`;
                 Spicetify.showNotification?.(`Импортировано: ${what}`);
                 setTimeout(() => location.reload(), 900);
             });
         });
 
-        quickBtns.append(waveBtn, mapBtn, recentsBtn, exportBtn, importBtn);
+        quickBtns.append(waveBtn, mapBtn, statsBtn, recentsBtn, exportBtn, importBtn);
         cardTools.appendChild(quickBtns);
         cardTools.appendChild(wpCheck);
         wrap.appendChild(cardTools);

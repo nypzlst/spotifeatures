@@ -28,7 +28,8 @@ $allExtensionFiles = @(
     "volumeSaver.js",
     "uiTweaks.js",
     "settingsCenter.js",
-    "myWave.js"
+    "myWave.js",
+    "listeningStats.js"
 )
 
 if ($spicetifyExe) {
