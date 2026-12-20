@@ -37,6 +37,11 @@ jobs:
             -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll `
             -out:SpotifyQuickAddTray.exe tray-helper\SpotifyQuickAddTray.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Тесты обновлятора трей-агента
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tray\run-update-tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Защита моста (Origin)
         shell: bash
         run: |

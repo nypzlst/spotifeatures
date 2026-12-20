@@ -122,7 +122,11 @@ npm run check        # синтаксис, шапка // NAME:, версия, с
 - Pre-commit хук сам запускает тесты, которые читают изменённые файлы. Тот же набор гоняет GitHub Actions на каждый push.
 - После обновления Spotify запусти `npm test -- theme`: тест сверит все классы из правил Theme Studio с CSS установленного Spotify.
 - **Установщик для друзей:** `powershell -ExecutionPolicy Bypass -File tools\build-package.ps1` → `dist\SpotiFeatures-<версия>.zip`. Внутри расширения, свежесобранный трей-агент с исходником, `install.bat` / `uninstall.bat` и `УСТАНОВКА.txt` с пошаговой инструкцией; получателю достаточно распаковать и запустить `install.bat`.
-- **Как выпустить версию:** опиши изменения в разделе `[Unreleased]` файла [CHANGELOG.md](./CHANGELOG.md), затем в `main` выполни `node tools/release.js 1.6.0` (проставит версию в `package.json` и `sfCore.js`, сделает коммит и тег) и `git push origin main --follow-tags`.
+- **Как выпустить версию:** опиши изменения в разделе `[Unreleased]` файла [CHANGELOG.md](./CHANGELOG.md), затем в `main` выполни `node tools/release.js 1.6.0` (проставит версию в `package.json`, `sfCore.js` и трей-агент, сделает коммит и тег) и `git push origin main --follow-tags`. Потом собери архив `tools\build-package.ps1` и выложи релиз: `gh release create v1.6.0 dist\SpotiFeatures-v1.6.0.zip --notes-file …`. Имя архива должно быть ровно `SpotiFeatures-vX.Y.Z.zip` — по нему трей-агенты у всех найдут обновление.
+- **Тесты обновлятора трея:** `powershell -File tests\tray\run-update-tests.ps1 [-Online]` (с `-Online` — ещё и скачивание настоящего релиза).
+
+### Обновления
+Трей-агент раз в день проверяет [последний релиз](https://github.com/nypzlst/spotifeatures/releases/latest). Если есть новее — появится уведомление и пункт **«⬆ Обновить до X.Y.Z»** в меню трея. Обновление ставится только по клику: архив качается с GitHub, сверяется по SHA-256 и устанавливается без вопросов, Spotify перезапускается. Меню **«⬆ Обновления»** — установленная версия, «Проверить сейчас», выключатель автопроверки.
 
 ---
 

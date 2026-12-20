@@ -1,5 +1,5 @@
 // Выпуск версии: node tools/release.js 1.6.0
-// 1) проверяет, что рабочая копия чистая и мы на main; 2) прописывает версию в package.json и sfCore.js;
+// 1) проверяет, что рабочая копия чистая и мы на main; 2) прописывает версию в package.json, sfCore.js и трей-агент;
 // 3) переносит «[Unreleased]» в CHANGELOG.md под новую версию; 4) коммит + тег vX.Y.Z (без push).
 "use strict";
 const fs = require("fs");
@@ -25,6 +25,11 @@ const core = fs.readFileSync(corePath, "utf8");
 if (!/release: "[^"]+"/.test(core)) die("в sfCore.js нет поля release");
 fs.writeFileSync(corePath, core.replace(/release: "[^"]+"/, `release: "${v}"`));
 
+const trayPath = path.join(root, "tray-helper", "SpotifyQuickAddTray.cs");
+const tray = fs.readFileSync(trayPath, "utf8");
+if (!/BuiltVersion = "[^"]+"/.test(tray)) die("в SpotifyQuickAddTray.cs нет BuiltVersion");
+fs.writeFileSync(trayPath, tray.replace(/BuiltVersion = "[^"]+"/, `BuiltVersion = "${v}"`));
+
 const clPath = path.join(root, "CHANGELOG.md");
 const cl = fs.readFileSync(clPath, "utf8");
 const m = cl.match(/## \[Unreleased\]\r?\n([\s\S]*?)(?=\r?\n## \[)/);
@@ -32,7 +37,7 @@ if (!m || !m[1].trim()) die("в CHANGELOG.md пустой раздел [Unreleas
 const today = new Date().toISOString().slice(0, 10);
 fs.writeFileSync(clPath, cl.replace(m[0], `## [Unreleased]\n\n## [${v}] — ${today}\n${m[1].trim()}\n`));
 
-git("add", "package.json", "extension/sfCore.js", "CHANGELOG.md");
+git("add", "package.json", "extension/sfCore.js", "tray-helper/SpotifyQuickAddTray.cs", "CHANGELOG.md");
 git("commit", "-m", `release: v${v}`);
 git("tag", "-a", `v${v}`, "-m", `SpotiFeatures v${v}`);
 console.log(`✓ v${v}: коммит и тег созданы. Отправить: git push origin main --follow-tags`);

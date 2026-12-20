@@ -21,6 +21,9 @@ const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"
 const rel = (fs.readFileSync(path.join(dir, "sfCore.js"), "utf8").match(/release: "([^"]+)"/) || [])[1];
 console.log(`${rel === pkg ? "ok  " : "FAIL"}  версия: package.json ${pkg}, sfCore.js ${rel || "нет"}`);
 if (rel !== pkg) fail++;
+const trayVer = (fs.readFileSync(path.join(__dirname, "..", "tray-helper", "SpotifyQuickAddTray.cs"), "utf8").match(/BuiltVersion = "([^"]+)"/) || [])[1];
+console.log(`${trayVer === pkg ? "ok  " : "FAIL"}  версия трей-агента: ${trayVer || "нет"}`);
+if (trayVer !== pkg) fail++;
 // Каждое расширение есть в списках install.ps1 и uninstall.ps1
 for (const script of ["install.ps1", "uninstall.ps1"]) {
     const txt = fs.readFileSync(path.join(__dirname, "..", script), "utf8");

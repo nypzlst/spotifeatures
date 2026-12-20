@@ -97,6 +97,8 @@ namespace SpotifyQuickAdd
         public bool AutoHudSkipWhenSpotifyFocused = true;   // не показывать, когда Spotify и так перед глазами
         public string HudCorner = "top-right";              // top-right | bottom-right | top-left | bottom-left
         public int Port = 29741;
+        public bool UpdateCheckEnabled = true;              // раз в день смотреть новый релиз на GitHub
+        public string LastRunVersion = "";                  // чтобы после обновления сказать «обновлено до …»
 
         private readonly string _path;
 
@@ -178,6 +180,10 @@ namespace SpotifyQuickAdd
                         HudCorner = val;
                     else if (key.Equals("Port", StringComparison.OrdinalIgnoreCase) && int.TryParse(val, out iVal) && iVal > 1024 && iVal < 65535)
                         Port = iVal;
+                    else if (key.Equals("UpdateCheckEnabled", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out bVal))
+                        UpdateCheckEnabled = bVal;
+                    else if (key.Equals("LastRunVersion", StringComparison.OrdinalIgnoreCase) && UpdateChecker.ParseVersion(val) != null)
+                        LastRunVersion = val;
                 }
             }
             catch { }
@@ -205,6 +211,8 @@ namespace SpotifyQuickAdd
                 sb.AppendLine("AutoHudSkipWhenSpotifyFocused=" + (AutoHudSkipWhenSpotifyFocused ? "true" : "false"));
                 sb.AppendLine("HudCorner=" + HudCorner);
                 sb.AppendLine("Port=" + Port);
+                sb.AppendLine("UpdateCheckEnabled=" + (UpdateCheckEnabled ? "true" : "false"));
+                if (!string.IsNullOrEmpty(LastRunVersion)) sb.AppendLine("LastRunVersion=" + LastRunVersion);
                 File.WriteAllText(_path, sb.ToString(), Encoding.UTF8);
             }
             catch { }
@@ -265,6 +273,11 @@ namespace SpotifyQuickAdd
 
     internal static class NativeMethods
     {
+        public const uint HANDLE_FLAG_INHERIT = 1;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
+
         public const int WM_HOTKEY = 0x0312;
 
         public const uint MOD_ALT = 0x0001;
@@ -508,6 +521,227 @@ namespace SpotifyQuickAdd
     }
 
     // Кэш обложек треков (асинхронная подгрузка только с официального CDN Spotify)
+    // ------------------------------------------------------------------
+    // Обновления SpotiFeatures из GitHub Releases.
+    // Проверка: GET api.github.com/repos/<Repo>/releases/latest (без токена, без личных данных).
+    // Ставим только архив SpotiFeatures-vX.Y.Z.zip этого репозитория, скачанный по HTTPS,
+    // и только если его SHA-256 совпал с digest, который GitHub публикует для файла релиза.
+    // Установка — install.ps1 -Silent из распакованного архива; ставится только по клику пользователя.
+    // ------------------------------------------------------------------
+    internal sealed class ReleaseInfo
+    {
+        public string Version = "";
+        public string Tag = "";
+        public string AssetName = "";
+        public string AssetUrl = "";
+        public string Sha256 = "";   // 64 hex, нижний регистр
+        public long Size;
+        public string PageUrl = "";
+    }
+
+    internal static class UpdateChecker
+    {
+        public const string Repo = "nypzlst/spotifeatures";
+        public const string BuiltVersion = "1.5.1"; // tools/release.js держит равным package.json
+        public const string ApiUrl = "https://api.github.com/repos/" + Repo + "/releases/latest";
+        public const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
+        public const string PagePrefix = "https://github.com/" + Repo + "/";
+        private const long MaxAssetBytes = 30L * 1024 * 1024;
+        private const string UserAgent = "SpotiFeatures-Tray";
+
+        // «1.5.1» / «v1.5.1» -> [1,5,1]; null, если не X.Y.Z
+        public static int[] ParseVersion(string v)
+        {
+            if (string.IsNullOrEmpty(v)) return null;
+            v = v.Trim();
+            if (v.StartsWith("v", StringComparison.OrdinalIgnoreCase)) v = v.Substring(1);
+            string[] parts = v.Split('.');
+            if (parts.Length != 3) return null;
+            var res = new int[3];
+            for (int i = 0; i < 3; i++)
+            {
+                int n;
+                if (!int.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n)) return null;
+                res[i] = n;
+            }
+            return res;
+        }
+
+        // >0, если a новее b. Неизвестная (null) версия считается самой старой.
+        public static int CompareVersions(string a, string b)
+        {
+            int[] x = ParseVersion(a), y = ParseVersion(b);
+            if (x == null && y == null) return 0;
+            if (x == null) return -1;
+            if (y == null) return 1;
+            for (int i = 0; i < 3; i++)
+            {
+                if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1;
+            }
+            return 0;
+        }
+
+        private static string Str(Dictionary<string, object> d, string key)
+        {
+            object o;
+            return d != null && d.TryGetValue(key, out o) && o != null ? Convert.ToString(o, System.Globalization.CultureInfo.InvariantCulture) : "";
+        }
+
+        private static bool IsHex64(string s)
+        {
+            if (s == null || s.Length != 64) return false;
+            foreach (char c in s)
+            {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+
+        // Разбор ответа releases/latest. null — релиз не подходит (черновик, пре-релиз, нет архива, нет хэша, чужой URL).
+        public static ReleaseInfo ParseRelease(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            Dictionary<string, object> root;
+            try { root = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>; }
+            catch { return null; }
+            if (root == null) return null;
+            if (Str(root, "draft") == "True" || Str(root, "prerelease") == "True") return null;
+
+            string tag = Str(root, "tag_name");
+            if (ParseVersion(tag) == null) return null;
+            string version = tag.TrimStart('v', 'V');
+
+            object assetsObj;
+            if (!root.TryGetValue("assets", out assetsObj)) return null;
+            var assets = assetsObj as object[];
+            if (assets == null) return null;
+
+            string expectedName = "SpotiFeatures-v" + version + ".zip";
+            foreach (object ao in assets)
+            {
+                var a = ao as Dictionary<string, object>;
+                if (a == null || Str(a, "name") != expectedName) continue;
+                string url = Str(a, "browser_download_url");
+                if (!url.StartsWith(DownloadPrefix + tag + "/", StringComparison.Ordinal)) return null;
+                string digest = Str(a, "digest").ToLowerInvariant();
+                if (!digest.StartsWith("sha256:")) return null;
+                string sha = digest.Substring(7);
+                if (!IsHex64(sha)) return null;
+                long size;
+                long.TryParse(Str(a, "size"), out size);
+                if (size <= 0 || size > MaxAssetBytes) return null;
+
+                var info = new ReleaseInfo();
+                info.Version = version;
+                info.Tag = tag;
+                info.AssetName = expectedName;
+                info.AssetUrl = url;
+                info.Sha256 = sha;
+                info.Size = size;
+                string page = Str(root, "html_url");
+                info.PageUrl = page.StartsWith(PagePrefix, StringComparison.Ordinal) ? page : PagePrefix + "releases";
+                return info;
+            }
+            return null;
+        }
+
+        public static ReleaseInfo FetchLatest()
+        {
+            var req = (HttpWebRequest)WebRequest.Create(ApiUrl);
+            req.UserAgent = UserAgent;
+            req.Accept = "application/vnd.github+json";
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                return ParseRelease(reader.ReadToEnd());
+            }
+        }
+
+        public static string Sha256Hex(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(path))
+            {
+                byte[] h = sha.ComputeHash(fs);
+                var sb = new StringBuilder(64);
+                foreach (byte b in h) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        // Скачивает архив и сверяет SHA-256. При несовпадении файл удаляется и бросается исключение.
+        public static void DownloadVerified(ReleaseInfo info, string destPath)
+        {
+            if (!info.AssetUrl.StartsWith(DownloadPrefix, StringComparison.Ordinal))
+                throw new InvalidOperationException("чужой адрес архива");
+            var req = (HttpWebRequest)WebRequest.Create(info.AssetUrl);
+            req.UserAgent = UserAgent;
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 30000;
+            req.AllowAutoRedirect = true; // github.com -> release-assets.githubusercontent.com
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                if (resp.ResponseUri == null || resp.ResponseUri.Scheme != "https")
+                    throw new InvalidOperationException("архив отдан не по HTTPS");
+                using (Stream src = resp.GetResponseStream())
+                using (var dst = File.Create(destPath))
+                {
+                    var buf = new byte[81920];
+                    long total = 0;
+                    int n;
+                    while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > MaxAssetBytes) throw new InvalidOperationException("архив слишком большой");
+                        dst.Write(buf, 0, n);
+                    }
+                }
+            }
+            string actual = Sha256Hex(destPath);
+            if (actual != info.Sha256)
+            {
+                try { File.Delete(destPath); } catch { }
+                throw new InvalidOperationException("контрольная сумма не совпала — архив повреждён или подменён");
+            }
+        }
+
+        // Распаковка и тихая установка — отдельным процессом PowerShell (установщик сам перезапустит агента).
+        public static Process StartInstall(string zipPath, string workDir, string log)
+        {
+            string script = Path.Combine(workDir, "run-update.ps1");
+            string ps1 =
+                "$ErrorActionPreference = 'Stop'\r\n" +
+                "$zip = '" + zipPath.Replace("'", "''") + "'\r\n" +
+                "$dir = '" + Path.Combine(workDir, "pkg").Replace("'", "''") + "'\r\n" +
+                "$log = '" + log.Replace("'", "''") + "'\r\n" +
+                "try {\r\n" +
+                "    if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }\r\n" +
+                "    Expand-Archive -Path $zip -DestinationPath $dir -Force\r\n" +
+                "    $inst = Get-ChildItem -Path $dir -Filter install.ps1 -Recurse | Select-Object -First 1\r\n" +
+                "    if (-not $inst) { throw 'в архиве нет install.ps1' }\r\n" +
+                "    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inst.FullName -Silent -LogPath $log\r\n" +
+                "    exit $LASTEXITCODE\r\n" +
+                "} catch {\r\n" +
+                "    Add-Content -Path $log -Value ('UPDATE FAILED: ' + $_) -Encoding UTF8\r\n" +
+                "    exit 1\r\n" +
+                "}\r\n";
+            File.WriteAllText(script, ps1, new UTF8Encoding(true));
+            // UseShellExecute = true: установщик не наследует дескрипторы агента (в т.ч. сокет моста).
+            // -NonInteractive: если установщик всё же спросит что-то — ошибка, а не вечное ожидание в скрытом окне.
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"",
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = workDir
+            };
+            return Process.Start(psi);
+        }
+    }
+
     internal static class CoverArtCache
     {
         private static readonly object LockObj = new object();
@@ -1257,8 +1491,24 @@ namespace SpotifyQuickAdd
         public void Start()
         {
             _running = true;
-            _listener = new TcpListener(IPAddress.Loopback, _port);
-            _listener.Start();
+            // Порт мог ещё не освободиться (агент только что перезапущен) — ждём до ~10 с
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    _listener = new TcpListener(IPAddress.Loopback, _port);
+                    _listener.Start();
+                    break;
+                }
+                catch (SocketException ex)
+                {
+                    if (ex.SocketErrorCode != SocketError.AddressAlreadyInUse || attempt >= 14) throw;
+                    Thread.Sleep(700);
+                }
+            }
+            // Сокет не наследуется дочерними процессами (spicetify, установщик обновления):
+            // иначе после остановки агента они держат порт и новый агент не может стартовать.
+            try { NativeMethods.SetHandleInformation(_listener.Server.Handle, NativeMethods.HANDLE_FLAG_INHERIT, 0); } catch { }
             var acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "SQA_BridgeAccept" };
             acceptThread.Start();
         }
@@ -1759,6 +2009,16 @@ namespace SpotifyQuickAdd
         private bool _isRepairingSpicetify = false;
         private bool _notifiedSpicetifyReset = false;
 
+        private readonly ToolStripMenuItem _updateNowMenuItem;     // «⬆ Обновить до X» — виден, только когда есть новая версия
+        private readonly ToolStripMenuItem _updateCheckMenuItem;
+        private readonly ToolStripMenuItem _updateAutoMenuItem;
+        private readonly ToolStripMenuItem _updateVersionMenuItem;
+        private readonly System.Windows.Forms.Timer _updateTimer;
+        private ReleaseInfo _availableUpdate;
+        private string _notifiedUpdateVersion = "";
+        private bool _isCheckingUpdate = false;
+        private bool _isUpdating = false;
+
         private readonly string _exeDir;
         private string _targetPlaylistName = "";
 
@@ -1880,8 +2140,27 @@ namespace SpotifyQuickAdd
 
             _repairSpicetifyMenuItem = new ToolStripMenuItem("🔄 Проверить / починить Spicetify", null, (_, __) => RepairSpicetifyAsync(true));
 
+            _updateNowMenuItem = new ToolStripMenuItem("⬆ Обновить SpotiFeatures", null, (_, __) => InstallUpdate()) { Visible = false };
+            _updateNowMenuItem.Font = new Font(menu.Font, FontStyle.Bold);
+            var updatesRootMenu = new ToolStripMenuItem("⬆ Обновления");
+            _updateVersionMenuItem = new ToolStripMenuItem("Установлена версия " + InstalledVersion()) { Enabled = false };
+            _updateCheckMenuItem = new ToolStripMenuItem("🔎 Проверить сейчас", null, (_, __) => CheckForUpdateAsync(true));
+            _updateAutoMenuItem = new ToolStripMenuItem("Проверять автоматически (раз в день)", null, (_, __) =>
+            {
+                _config.UpdateCheckEnabled = !_config.UpdateCheckEnabled;
+                _updateAutoMenuItem.Checked = _config.UpdateCheckEnabled;
+                _config.Save();
+                if (_config.UpdateCheckEnabled) CheckForUpdateAsync(false);
+            }) { Checked = _config.UpdateCheckEnabled };
+            var releasesPageMenuItem = new ToolStripMenuItem("Что нового (страница релизов)", null, (_, __) => OpenReleasesPage());
+            updatesRootMenu.DropDownItems.Add(_updateVersionMenuItem);
+            updatesRootMenu.DropDownItems.Add(_updateCheckMenuItem);
+            updatesRootMenu.DropDownItems.Add(_updateAutoMenuItem);
+            updatesRootMenu.DropDownItems.Add(releasesPageMenuItem);
+
             var exitMenuItem = new ToolStripMenuItem("Выход", null, (_, __) => ExitApplication());
 
+            menu.Items.Add(_updateNowMenuItem);
             menu.Items.Add(_statusMenuItem);
             menu.Items.Add(_playlistMenuItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -1899,6 +2178,7 @@ namespace SpotifyQuickAdd
             menu.Items.Add(_soundMenuItem);
             menu.Items.Add(hudRootMenu);
             menu.Items.Add(_autorunMenuItem);
+            menu.Items.Add(updatesRootMenu);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitMenuItem);
 
@@ -1951,8 +2231,31 @@ namespace SpotifyQuickAdd
             };
             _spicetifyWatchdogTimer.Start();
 
+            // Проверка обновлений: через 90 с после старта, потом раз в сутки
+            _updateTimer = new System.Windows.Forms.Timer();
+            _updateTimer.Interval = 90 * 1000;
+            _updateTimer.Tick += (_, __) =>
+            {
+                _updateTimer.Interval = 24 * 60 * 60 * 1000;
+                if (_config.UpdateCheckEnabled) CheckForUpdateAsync(false);
+            };
+            _updateTimer.Start();
+
+            string installed = InstalledVersion();
+            bool justUpdated = !string.IsNullOrEmpty(_config.LastRunVersion) && UpdateChecker.CompareVersions(installed, _config.LastRunVersion) > 0;
+            if (_config.LastRunVersion != installed)
+            {
+                _config.LastRunVersion = installed;
+                _config.Save();
+            }
+            if (justUpdated)
+            {
+                WriteLog("Updated to " + installed);
+                ShowFeedback("✓ SpotiFeatures обновлён до " + installed, "Что нового — в трее: Обновления → Что нового", Color.FromArgb(30, 215, 96), false);
+            }
+
             bool silentStart = Array.Exists(args, a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
-            if (!silentStart)
+            if (!silentStart && !justUpdated)
             {
                 ShowFeedback(
                     "⚡ Spotify Quick Add активен (" + _config.FormatHotkey() + ")",
@@ -2367,6 +2670,148 @@ namespace SpotifyQuickAdd
             });
         }
 
+        // Версия, которую поставил установщик (version.txt рядом с exe), иначе — версия сборки exe
+        private string InstalledVersion()
+        {
+            try
+            {
+                string p = Path.Combine(_exeDir, "version.txt");
+                if (File.Exists(p))
+                {
+                    string v = File.ReadAllText(p, Encoding.UTF8).Trim();
+                    if (UpdateChecker.ParseVersion(v) != null) return v;
+                }
+            }
+            catch { }
+            return UpdateChecker.BuiltVersion;
+        }
+
+        private void OpenReleasesPage()
+        {
+            string url = _availableUpdate != null ? _availableUpdate.PageUrl : UpdateChecker.PagePrefix + "releases";
+            try { Process.Start(url); } catch { }
+        }
+
+        private void CheckForUpdateAsync(bool userInitiated)
+        {
+            if (_isCheckingUpdate || _isUpdating) return;
+            _isCheckingUpdate = true;
+            _updateCheckMenuItem.Enabled = false;
+            _updateCheckMenuItem.Text = "⏳ Проверяю...";
+            string installed = InstalledVersion();
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                ReleaseInfo info = null;
+                string error = null;
+                try { info = UpdateChecker.FetchLatest(); }
+                catch (Exception ex) { error = ex.Message; }
+
+                _uiContext.Post(__ =>
+                {
+                    _isCheckingUpdate = false;
+                    _updateCheckMenuItem.Enabled = true;
+                    _updateCheckMenuItem.Text = "🔎 Проверить сейчас";
+                    _updateVersionMenuItem.Text = "Установлена версия " + installed;
+
+                    if (error != null)
+                    {
+                        WriteLog("Update check failed: " + error);
+                        if (userInitiated)
+                            ShowFeedback("⚠ Не удалось проверить обновления", "Нет связи с GitHub — попробуй позже", Color.FromArgb(255, 164, 43), false);
+                        return;
+                    }
+
+                    if (info != null && UpdateChecker.CompareVersions(info.Version, installed) > 0)
+                    {
+                        _availableUpdate = info;
+                        _updateNowMenuItem.Text = "⬆ Обновить до " + info.Version;
+                        _updateNowMenuItem.Visible = true;
+                        if (userInitiated || _notifiedUpdateVersion != info.Version)
+                        {
+                            _notifiedUpdateVersion = info.Version;
+                            WriteLog("Update available: " + info.Version + " (installed " + installed + ")");
+                            ShowFeedback("⬆ Доступна SpotiFeatures " + info.Version, "ПКМ по иконке в трее → «Обновить до " + info.Version + "»", Color.FromArgb(56, 189, 248), false);
+                        }
+                    }
+                    else
+                    {
+                        _availableUpdate = null;
+                        _updateNowMenuItem.Visible = false;
+                        if (userInitiated)
+                            ShowFeedback("✓ Установлена последняя версия", "SpotiFeatures " + installed, Color.FromArgb(30, 215, 96), false);
+                    }
+                }, null);
+            });
+        }
+
+        private void InstallUpdate()
+        {
+            ReleaseInfo info = _availableUpdate;
+            if (info == null || _isUpdating) return;
+
+            DialogResult answer = MessageBox.Show(
+                "Установить SpotiFeatures " + info.Version + " (сейчас " + InstalledVersion() + ")?\n\n" +
+                "Архив скачается с GitHub и будет проверен по контрольной сумме. " +
+                "Spotify и этот агент перезапустятся, настройки сохранятся.",
+                "Обновление SpotiFeatures",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+
+            _isUpdating = true;
+            _updateNowMenuItem.Enabled = false;
+            _updateNowMenuItem.Text = "⏳ Скачиваю " + info.Version + "...";
+            ShowFeedback("⬆ Обновление до " + info.Version, "Скачиваю и проверяю архив...", Color.FromArgb(56, 189, 248), false);
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string error = null;
+                string log = "";
+                try
+                {
+                    string workDir = Path.Combine(Path.GetTempPath(), "SpotiFeatures-update-" + info.Version);
+                    if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+                    Directory.CreateDirectory(workDir);
+                    string zip = Path.Combine(workDir, info.AssetName);
+                    UpdateChecker.DownloadVerified(info, zip);
+                    WriteLog("Update " + info.Version + " downloaded, sha256 ok. Starting installer.");
+                    _uiContext.Post(__ =>
+                    {
+                        _updateNowMenuItem.Text = "⏳ Устанавливаю " + info.Version + "...";
+                        ShowFeedback("⬆ Устанавливаю " + info.Version, "Spotify перезапустится через несколько секунд", Color.FromArgb(56, 189, 248), false);
+                    }, null);
+
+                    log = Path.Combine(workDir, "install.log");
+                    // Установщик остановит этот агент и запустит новый. Если мы дожили до конца —
+                    // установка сорвалась раньше (например, нет Spicetify).
+                    using (Process proc = UpdateChecker.StartInstall(zip, workDir, log))
+                    {
+                        if (!proc.WaitForExit(10 * 60 * 1000))
+                            error = "установщик не завершился за 10 минут";
+                        else if (proc.ExitCode != 0)
+                            error = "установщик завершился с кодом " + proc.ExitCode;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+
+                _uiContext.Post(__ =>
+                {
+                    _isUpdating = false;
+                    _updateNowMenuItem.Enabled = true;
+                    _updateNowMenuItem.Text = "⬆ Обновить до " + info.Version;
+                    if (error != null)
+                    {
+                        WriteLog("Update failed: " + error + (log != "" ? " (log: " + log + ")" : ""));
+                        ShowFeedback("⚠ Обновление не удалось", error, Color.FromArgb(233, 20, 41), false);
+                    }
+                }, null);
+            });
+        }
+
         private void UpdateConnectionUi(bool connected)
         {
             _trayIcon.Icon = connected ? _onlineIcon : _offlineIcon;
@@ -2541,6 +2986,8 @@ namespace SpotifyQuickAdd
         {
             _spicetifyWatchdogTimer.Stop();
             _spicetifyWatchdogTimer.Dispose();
+            _updateTimer.Stop();
+            _updateTimer.Dispose();
             _trayIcon.Visible = false;
             _hotkeyWindow.Dispose();
             _server.Dispose();
