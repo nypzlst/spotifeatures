@@ -53,6 +53,8 @@ namespace SpotifyQuickAdd
             {
                 // .NET 4.0 по умолчанию использует TLS 1.0, а CDN Spotify (i.scdn.co) требует TLS 1.2+
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288;
+                ServicePointManager.DefaultConnectionLimit = 12;
+                ServicePointManager.Expect100Continue = false;
             }
             catch
             {
@@ -397,7 +399,7 @@ namespace SpotifyQuickAdd
         private static readonly Dictionary<string, Bitmap> Cache = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
         private static readonly Queue<string> Order = new Queue<string>();
         private static readonly HashSet<string> InFlight = new HashSet<string>(StringComparer.Ordinal);
-        private const int MaxEntries = 24;
+        private const int MaxEntries = 48;
 
         public static bool IsAllowedCoverUrl(string url)
         {
@@ -439,6 +441,8 @@ namespace SpotifyQuickAdd
                     var req = (HttpWebRequest)WebRequest.Create(url);
                     req.Timeout = 2500;
                     req.ReadWriteTimeout = 2500;
+                    req.KeepAlive = true;
+                    req.Proxy = null; // Прямое подключение без задержки автопоиска прокси Windows (WPAD)
                     req.UserAgent = "SpotifyQuickAddTray/1.0";
                     using (var resp = (HttpWebResponse)req.GetResponse())
                     using (var stream = resp.GetResponseStream())
@@ -1552,6 +1556,18 @@ namespace SpotifyQuickAdd
                 if (CoverArtCache.IsAllowedCoverUrl(stateCover))
                 {
                     CoverArtCache.FetchAsync(stateCover, null);
+                }
+                object prefetchObj;
+                if (msg != null && msg.TryGetValue("prefetchCovers", out prefetchObj) && prefetchObj is System.Collections.IEnumerable)
+                {
+                    foreach (object item in (System.Collections.IEnumerable)prefetchObj)
+                    {
+                        string u = item != null ? item.ToString() : "";
+                        if (CoverArtCache.IsAllowedCoverUrl(u))
+                        {
+                            CoverArtCache.FetchAsync(u, null);
+                        }
+                    }
                 }
                 UpdateConnectionUi(_server.IsSpotifyConnected);
                 return;

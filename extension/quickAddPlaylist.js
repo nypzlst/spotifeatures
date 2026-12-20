@@ -107,6 +107,49 @@
         return "";
     }
 
+    function extractCoverUrlFromItem(item) {
+        if (!item) return "";
+        let cover = "";
+        if (Array.isArray(item.images) && item.images.length > 0) {
+            // Берём самую лёгкую миниатюру (обычно 64x64, ~2 КБ) — для HUD 52x52 грузится мгновенно!
+            const sorted = item.images
+                .filter((img) => img && img.url)
+                .slice()
+                .sort((a, b) => (a.width || 9999) - (b.width || 9999));
+            cover = sorted[0]?.url || "";
+        }
+        if (!cover) {
+            cover =
+                item.metadata?.image_small_url ||
+                item.metadata?.image_url ||
+                item.album?.images?.[item.album.images.length - 1]?.url ||
+                "";
+        }
+        if (cover.startsWith("spotify:image:")) {
+            cover = "https://i.scdn.co/image/" + cover.slice("spotify:image:".length);
+        }
+        return cover;
+    }
+
+    function getUpcomingCoverUrls(limit = 3) {
+        const urls = [];
+        const seen = new Set();
+        const nextItems =
+            Spicetify.Player.data?.nextItems ||
+            Spicetify.Queue?.nextTracks?.map((t) => t?.contextTrack) ||
+            [];
+        if (!Array.isArray(nextItems)) return urls;
+        for (const it of nextItems) {
+            if (urls.length >= limit) break;
+            const u = extractCoverUrlFromItem(it);
+            if (u && !seen.has(u)) {
+                seen.add(u);
+                urls.push(u);
+            }
+        }
+        return urls;
+    }
+
     function getCurrentTrackInfo() {
         const data = Spicetify.Player.data;
         const item = data?.item || data?.track;
@@ -139,21 +182,7 @@
             artist = item.metadata.artist_name;
         }
 
-        let cover = "";
-        if (Array.isArray(item.images) && item.images.length > 0) {
-            const best = item.images.find((img) => img && img.url && (img.width || 0) <= 300) || item.images[0];
-            cover = best?.url || "";
-        }
-        if (!cover) {
-            cover =
-                item.metadata?.image_small_url ||
-                item.metadata?.image_url ||
-                item.album?.images?.[0]?.url ||
-                "";
-        }
-        if (cover.startsWith("spotify:image:")) {
-            cover = "https://i.scdn.co/image/" + cover.slice("spotify:image:".length);
-        }
+        const cover = extractCoverUrlFromItem(item);
 
         return {
             uri,
@@ -832,6 +861,7 @@
             playlistUri: getTargetUri() || "",
             currentTrack: track && !track.isUnsupported ? track.label : "",
             cover: track && !track.isUnsupported ? track.cover : "",
+            prefetchCovers: getUpcomingCoverUrls(4),
         };
     }
 
