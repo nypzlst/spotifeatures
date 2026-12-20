@@ -2911,18 +2911,35 @@
         return Boolean(cur) && waveState.queuedUris.includes(cur);
     }
 
-    // stopWave = true («Закрыть»): ставим на паузу трек волны и выключаем волну.
-    // stopWave = false («Свернуть» / Esc): просто прячем пульт, музыка продолжает играть.
+    // Поставить на паузу то, что играет: Spicetify.Player, при сбое — PlayerAPI напрямую
+    function pausePlayback() {
+        try {
+            if (typeof Spicetify.Player.pause === "function") {
+                Spicetify.Player.pause();
+                return;
+            }
+        } catch (_) {}
+        try { Spicetify.Platform?.PlayerAPI?.pause?.(); } catch (_) {}
+    }
+
+    // stopWave = true («⏹ Выключить волну»): выключаем волну; если сейчас играет её трек — ставим на паузу,
+    //   чужую музыку не трогаем. Раньше при чужой музыке волна оставалась включённой, и кнопка
+    //   работала ровно как «Свернуть».
+    // stopWave = false («— Свернуть» / Esc): просто прячем пульт, волна играет дальше.
     function closeOverlay(stopWave = false) {
-        if (stopWave && isWaveTrackPlaying()) {
-            try {
-                if (Spicetify.Player.isPlaying?.()) Spicetify.Player.pause();
-            } catch (_) {}
-            waveState.active = false;
-            waveState.dirty = false;
-            waveState.needsReattach = false;
-            clearWaveSession();
-            waveState.statusText = "Волна на паузе — жми на сферу, чтобы продолжить";
+        if (stopWave) {
+            const wasPlayingWave = isWaveTrackPlaying();
+            const wasActive = waveState.active;
+            if (wasPlayingWave) pausePlayback();
+            if (wasActive || wasPlayingWave) {
+                waveState.active = false;
+                waveState.dirty = false;
+                waveState.needsReattach = false;
+                waveState.pendingUris = [];
+                clearWaveSession();
+                waveState.statusText = "Волна выключена — жми на сферу, чтобы включить снова";
+                Spicetify.showNotification?.(wasPlayingWave ? "Моя волна выключена, музыка на паузе" : "Моя волна выключена");
+            }
         }
         waveState.fsCanvas = null;
         try { if (document.fullscreenElement) document.exitFullscreen(); } catch (_) {}
@@ -2969,11 +2986,11 @@
         const topActions = el("div", "sf-mw-top-actions");
         const minimizeBtn = el("button", "sf-mw-top-btn", "— Свернуть");
         minimizeBtn.type = "button";
-        minimizeBtn.title = "Спрятать пульт, волна продолжит играть (Esc)";
+        minimizeBtn.title = "Спрятать пульт — музыка играет дальше, волна подкачивает треки (Esc)";
         minimizeBtn.addEventListener("click", () => closeOverlay(false));
-        const closeBtn = el("button", "sf-mw-top-btn close", "Закрыть");
+        const closeBtn = el("button", "sf-mw-top-btn close", "⏹ Выключить волну");
         closeBtn.type = "button";
-        closeBtn.title = "Закрыть пульт и поставить волну на паузу";
+        closeBtn.title = "Остановить волну: трек волны встанет на паузу, подкачка прекратится";
         closeBtn.addEventListener("click", () => closeOverlay(true));
         topActions.append(minimizeBtn, closeBtn);
         top.append(brand, topActions);
@@ -3558,7 +3575,7 @@
         advanced.appendChild(advGrid);
         shell.appendChild(advanced);
 
-        shell.appendChild(el("div", "sf-mw-footer", "Esc — свернуть пульт • «Закрыть» ставит волну на паузу"));
+        shell.appendChild(el("div", "sf-mw-footer", "Esc или «Свернуть» — спрятать пульт, музыка играет дальше • «Выключить волну» — остановить её"));
 
         // ---- Плавающая панель применения ----
         const applyBar = el("div", "sf-mw-applybar");

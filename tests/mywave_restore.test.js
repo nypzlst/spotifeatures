@@ -82,12 +82,12 @@ const last = (u) => (u || "").split(":").pop();
     const dl = D.w.__sfMyWave.state.contextUris;
     check("native next to a foreign track → back into the wave (next wave track)", D.w.Spicetify.Player.data.item.uri === dl[dl.lastIndexOf(dCur) + 1], last(D.w.Spicetify.Player.data.item.uri));
 
-    // «Закрыть» clears the session; a restart then does not restore
+    // «Выключить волну» clears the session; a restart then does not restore
     D.w.__sfMyWave.open(); await sleep(20);
-    [...D.w.document.querySelectorAll("button")].find((b) => b.textContent === "Закрыть").click();
+    [...D.w.document.querySelectorAll("button")].find((b) => b.textContent.includes("Выключить волну")).click();
     const E = boot({ ctx: [D.w.Spicetify.Player.data.item.uri], idx: 0, ctxUri: "" });
     await sleep(200);
-    check("after «Закрыть» a restart does not resurrect the wave", !E.w.__sfMyWave.state.active);
+    check("after «Выключить волну» a restart does not resurrect the wave", !E.w.__sfMyWave.state.active);
     // A restart while listening to something else does not hijack playback
     store["sf:myWaveSession_v1"] = JSON.stringify({ v: 1, savedAt: Date.now(), contextUris: ["spotify:track:a", "spotify:track:b"] });
     const F = boot({ ctx: ["spotify:track:other"], idx: 0, ctxUri: "spotify:playlist:p" });

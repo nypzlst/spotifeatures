@@ -10,3 +10,6 @@ backup-*/
 
 # Node (tests)
 node_modules/
+
+# Собранные установщики (tools/build-package.ps1)
+dist/
