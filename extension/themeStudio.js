@@ -594,6 +594,9 @@
             html[data-sf-theme-active="true"] .iPo4a2lbrsxW9Iedav3h.main-trackList-trackListHeader,
             html[data-sf-theme-active="true"] .WLAk85ZDVJOveF8S8x2S {
                 background: rgba(14, 15, 20, 0.88) !important;
+                /* на страницах радио/миксов полоса не доходит до краёв окна на несколько пикселей —
+                   дотягиваем фон в стороны тенью того же цвета (main view сам обрезает лишнее) */
+                box-shadow: -32px 0 0 rgba(14, 15, 20, 0.88), 32px 0 0 rgba(14, 15, 20, 0.88) !important;
             }
 
             /* Слой внутри шапки-фото, проявляется при прокрутке (min-height 340px) — без заливки,
