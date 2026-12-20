@@ -183,6 +183,9 @@
         playedUris: new Set(),
         queuedUris: [],
         knownLibraryUris: new Set(),
+        contextUris: [],         // треки текущего контекста волны (для «назад»)
+        pendingUris: [],         // подкачанные треки, которые допишем в контекст при смене трека
+        contextRebuilding: false,
         addedUris: new Set(),      // треки, добавленные в целевой плейлист (кнопка показывает «Добавлено»)
         inTargetUris: new Set(),   // треки, которые уже лежали в целевом плейлисте
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
@@ -1207,33 +1210,69 @@
         }
     }
 
+    // Волна — один контекст воспроизведения. Новые треки не кладём в очередь Spotify
+    // (из очереди «назад» возвращает к началу волны), а пересобираем контекст:
+    // [история…, текущий, впереди…, новые], стартуя с текущего трека.
+    async function playWaveContext(uris, index, seekMs) {
+        const playerApi = Spicetify.Platform.PlayerAPI;
+        if (!playerApi || typeof playerApi.play !== "function") return false;
+        const opts = { skipTo: { index }, shuffle: false };
+        if (seekMs > 1500) opts.seekTo = Math.round(seekMs);
+        try {
+            await playerApi.play(
+                {
+                    uri: `spotify:internal:spotifeatures-wave:${Date.now()}`,
+                    pages: [{ items: uris.map((uri) => ({ uri })) }],
+                },
+                { featureIdentifier: "spotifeatures-my-wave" },
+                opts
+            );
+            waveState.contextUris = uris.slice();
+            return true;
+        } catch (err) {
+            console.warn("[MyWave] ContextPlayer play failed:", err);
+            return false;
+        }
+    }
+
+    function isWaveContextActive() {
+        const data = Spicetify.Player.data;
+        const ctxUri = data?.context?.uri || data?.context_uri || "";
+        if (ctxUri) return ctxUri.startsWith("spotify:internal:spotifeatures-wave");
+        return waveState.contextUris.includes(data?.item?.uri || "");
+    }
+
+    // Применить подкачанные треки: дописываем их в конец контекста волны
+    async function applyPendingWaveTracks(seekMs) {
+        if (!waveState.pendingUris.length || waveState.contextRebuilding) return false;
+        const curUri = Spicetify.Player.data?.item?.uri || "";
+        const idx = waveState.contextUris.lastIndexOf(curUri);
+        if (idx < 0 || !isWaveContextActive()) return false;
+        const start = Math.max(0, idx - 40); // храним до 40 треков истории для «назад»
+        const ahead = new Set(waveState.contextUris.slice(start));
+        const fresh = waveState.pendingUris.filter((u) => !ahead.has(u));
+        const list = waveState.contextUris.slice(start).concat(fresh);
+        waveState.contextRebuilding = true;
+        try {
+            const ok = await playWaveContext(list, idx - start, seekMs);
+            if (ok) waveState.pendingUris = [];
+            return ok;
+        } finally {
+            setTimeout(() => { waveState.contextRebuilding = false; }, 800);
+        }
+    }
+
     async function playEphemeralTracks(tracks) {
         const uris = tracks.map((t) => t.uri);
         const playerApi = Spicetify.Platform.PlayerAPI;
-        let started = false;
+        waveState.pendingUris = [];
+        const started = await playWaveContext(uris, 0, 0);
 
-        if (playerApi && typeof playerApi.play === "function") {
-            try {
-                await playerApi.play(
-                    {
-                        uri: `spotify:internal:spotifeatures-wave:${Date.now()}`,
-                        pages: [{ items: uris.map((uri) => ({ uri })) }],
-                    },
-                    { featureIdentifier: "spotifeatures-my-wave" },
-                    { skipTo: { index: 0 }, shuffle: false }
-                );
-                started = true;
-            } catch (err) {
-                console.warn("[MyWave] ContextPlayer play failed, using fallback:", err);
-            }
-        }
-
-        // Проверяем через 350 мс, реально ли пошло воспроизведение; если нет — запускаем напрямую через playUri + addToQueue
+        // Проверяем, реально ли пошло воспроизведение (до ~1.5 с); если нет — запускаем напрямую через playUri + addToQueue
         if (started) {
-            await new Promise((r) => setTimeout(r, 350));
-            const curUri = Spicetify.Player.data?.item?.uri || "";
-            if (curUri === uris[0] && Spicetify.Player.isPlaying?.()) {
-                return;
+            for (let i = 0; i < 6; i++) {
+                await new Promise((r) => setTimeout(r, 250));
+                if ((Spicetify.Player.data?.item?.uri || "") === uris[0]) return;
             }
         }
 
@@ -1283,7 +1322,18 @@
         try {
             const refillSize = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
             const batch = await buildWaveBatch(waveState.settings, refillSize);
-            if (batch.length && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
+            if (batch.length && isWaveContextActive()) {
+                // Дописываем в контекст волны на следующей смене трека (без паузы посреди песни)
+                waveState.pendingUris.push(...batch.map((t) => t.uri));
+                waveState.queuedUris.push(...batch.map((t) => t.uri));
+                for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
+                // Если впереди почти ничего не осталось — применяем сразу, чтобы волна не оборвалась
+                const curUri = Spicetify.Player.data?.item?.uri || "";
+                const idx = waveState.contextUris.lastIndexOf(curUri);
+                if (idx >= 0 && waveState.contextUris.length - 1 - idx <= 1) {
+                    await applyPendingWaveTracks(Number(Spicetify.Player.getProgress?.()) || 0);
+                }
+            } else if (batch.length && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
                 await Spicetify.Platform.PlayerAPI.addToQueue(batch.map((t) => ({ uri: t.uri })));
                 waveState.queuedUris.push(...batch.map((t) => t.uri));
                 for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
@@ -1450,6 +1500,9 @@
             waveState.lastTrackUri = curUri;
             waveState.lastTrackStartMs = now;
             waveState.playedUris.add(curUri);
+        }
+        if (waveState.active && waveState.pendingUris.length && prevUri !== curUri) {
+            applyPendingWaveTracks(0);
         }
         if (overlayRefreshFn) overlayRefreshFn();
     });
