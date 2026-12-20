@@ -1455,6 +1455,10 @@ namespace SpotifyQuickAdd
         private readonly int _port;
         private TcpListener _listener;
         private volatile bool _running;
+        // Защита от зависших/лишних соединений: Spotify держит 1 WebSocket + редкие HTTP-запросы
+        public const int MaxClients = 32;
+        public const int IoTimeoutMs = 10000;
+        private int _activeClients;
         private readonly List<Stream> _wsClients = new List<Stream>();
         private readonly object _wsLock = new object();
 
@@ -1571,7 +1575,17 @@ namespace SpotifyQuickAdd
                 try
                 {
                     TcpClient client = _listener.AcceptTcpClient();
-                    ThreadPool.QueueUserWorkItem(_ => HandleClient(client));
+                    if (Interlocked.Increment(ref _activeClients) > MaxClients)
+                    {
+                        Interlocked.Decrement(ref _activeClients);
+                        try { client.Close(); } catch { }
+                        continue;
+                    }
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try { HandleClient(client); }
+                        finally { Interlocked.Decrement(ref _activeClients); }
+                    });
                 }
                 catch
                 {
@@ -1586,6 +1600,9 @@ namespace SpotifyQuickAdd
             {
                 try
                 {
+                    // Заголовки и тело должны прийти за 10 с, иначе соединение закрывается (не висит вечно)
+                    client.ReceiveTimeout = IoTimeoutMs;
+                    client.SendTimeout = IoTimeoutMs;
                     NetworkStream stream = client.GetStream();
                     string headerBlock = ReadHttpHeaders(stream);
                     if (string.IsNullOrEmpty(headerBlock)) return;
@@ -1626,6 +1643,7 @@ namespace SpotifyQuickAdd
                         upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase) &&
                         headers.TryGetValue("Sec-WebSocket-Key", out wsKey))
                     {
+                        client.ReceiveTimeout = 0; // WebSocket Spotify может молчать сколько угодно
                         HandleWebSocketSession(stream, wsKey);
                         return;
                     }

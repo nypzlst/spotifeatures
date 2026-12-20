@@ -6,13 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Только чтение кода: CI ничего не пишет в репозиторий
+permissions:
+  contents: read
+
 jobs:
   extensions:
     name: Расширения (синтаксис + тесты)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -28,7 +32,7 @@ jobs:
     name: Трей-агент (C# 5, .NET Framework 4)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Компиляция csc.exe
         shell: pwsh
         run: |

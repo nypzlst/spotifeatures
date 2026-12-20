@@ -72,6 +72,9 @@ namespace SpotifyQuickAdd
             Console.WriteLine("Запуск установщика:");
             CheckInstallerLaunch();
 
+            Console.WriteLine("Мост (зависшие соединения):");
+            CheckBridgeTimeouts();
+
             if (online)
             {
                 Console.WriteLine("Настоящий релиз на GitHub:");
@@ -148,6 +151,83 @@ namespace SpotifyQuickAdd
                 if (p != null && !p.HasExited) { try { p.Kill(); } catch { } }
                 Thread.Sleep(300);
                 try { Directory.Delete(work, true); } catch { }
+            }
+        }
+
+        private static string Ping(int port, string origin)
+        {
+            using (var c = new TcpClient())
+            {
+                c.ReceiveTimeout = 5000;
+                c.Connect(IPAddress.Loopback, port);
+                NetworkStream s = c.GetStream();
+                byte[] req = System.Text.Encoding.ASCII.GetBytes("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: " + origin + "\r\n\r\n");
+                s.Write(req, 0, req.Length);
+                var buf = new byte[512];
+                int n = s.Read(buf, 0, buf.Length);
+                string resp = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                return resp.Substring(0, resp.IndexOf("\r\n", StringComparison.Ordinal));
+            }
+        }
+
+        // Локальная программа не должна подвесить мост «молчащими» соединениями:
+        // их закрывают через IoTimeoutMs, сверх MaxClients — сразу; WebSocket Spotify при этом живёт.
+        private static void CheckBridgeTimeouts()
+        {
+            int port = 29780 + new Random().Next(9);
+            var srv = new LocalBridgeServer(port);
+            srv.Start();
+            var idle = new List<TcpClient>();
+            TcpClient ws = null;
+            try
+            {
+                Check(Ping(port, "https://xpui.app.spotify.com").Contains("200"), "/ping от Spotify — 200");
+                Check(Ping(port, "https://evil.example.com").Contains("403"), "/ping с чужого сайта — 403");
+
+                ws = new TcpClient();
+                ws.Connect(IPAddress.Loopback, port);
+                NetworkStream wss = ws.GetStream();
+                byte[] up = System.Text.Encoding.ASCII.GetBytes("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://xpui.app.spotify.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+                wss.Write(up, 0, up.Length);
+                ws.ReceiveTimeout = 5000;
+                var hb = new byte[256];
+                int hn = wss.Read(hb, 0, hb.Length);
+                Check(System.Text.Encoding.ASCII.GetString(hb, 0, hn).Contains("101"), "WebSocket от Spotify открыт");
+
+                for (int i = 0; i < LocalBridgeServer.MaxClients + 8; i++)
+                {
+                    var c = new TcpClient();
+                    c.Connect(IPAddress.Loopback, port);
+                    idle.Add(c);
+                }
+                Thread.Sleep(500);
+                int closedEarly = 0;
+                foreach (TcpClient c in idle)
+                {
+                    try
+                    {
+                        c.Client.Blocking = false;
+                        var one = new byte[1];
+                        if (c.Client.Poll(0, SelectMode.SelectRead) && c.Client.Receive(one) == 0) closedEarly++;
+                    }
+                    catch (SocketException) { closedEarly++; }
+                    finally { c.Client.Blocking = true; }
+                }
+                Check(closedEarly >= 8, "соединения сверх лимита закрыты сразу (" + closedEarly + ")");
+
+                Thread.Sleep(LocalBridgeServer.IoTimeoutMs + 1500);
+                bool freed = false;
+                try { freed = Ping(port, "https://xpui.app.spotify.com").Contains("200"); } catch { }
+                Check(freed, "через " + (LocalBridgeServer.IoTimeoutMs / 1000) + " с молчащие соединения закрыты, мост снова отвечает");
+
+                bool wsAlive = ws.Connected && !(ws.Client.Poll(0, SelectMode.SelectRead) && ws.Client.Available == 0);
+                Check(wsAlive, "молчащий WebSocket Spotify не закрыт таймаутом");
+            }
+            finally
+            {
+                foreach (TcpClient c in idle) { try { c.Close(); } catch { } }
+                if (ws != null) { try { ws.Close(); } catch { } }
+                srv.Dispose();
             }
         }
 
