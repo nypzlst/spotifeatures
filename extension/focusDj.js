@@ -10,7 +10,8 @@
         !Spicetify.Platform.RootlistAPI ||
         !Spicetify.PopupModal ||
         !Spicetify.LocalStorage ||
-        !Spicetify.GraphQL
+        !Spicetify.GraphQL ||
+        !window.SFCore
     ) {
         setTimeout(FocusDjExtension, 300);
         return;
@@ -50,11 +51,7 @@
 
     const ICON_TIMER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 1a.75.75 0 0 0 0 1.5h1.75v1.06a6.25 6.25 0 1 0 1.5 0V2.5h1.75a.75.75 0 0 0 0-1.5h-5zM8 5a4.75 4.75 0 1 1 0 9.5A4.75 4.75 0 0 1 8 5zm.75 1.75a.75.75 0 0 0-1.5 0v2.8c0 .25.12.48.33.62l1.9 1.27a.75.75 0 1 0 .84-1.24L8.75 9.15V6.75z"/></svg>`;
 
-    const FALLBACK_SEARCH_PLAYLISTS_HASH =
-        "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58";
-
     let resolvedAutoUris = new Map(); // auto:id -> spotify:playlist:...
-    let liveSearchPlaylistsHash = null;
 
     // Состояние таймера
     let timerState = {
@@ -143,28 +140,6 @@
         } catch (_) {}
     }
 
-    async function getSearchPlaylistsDef() {
-        if (Spicetify.GraphQL?.Definitions?.searchPlaylists) {
-            return Spicetify.GraphQL.Definitions.searchPlaylists;
-        }
-        if (!liveSearchPlaylistsHash) {
-            try {
-                const resp = await fetch("/xpui-routes-search.js");
-                if (resp.ok) {
-                    const txt = await resp.text();
-                    const m = txt.match(/"searchPlaylists","query","([a-f0-9]{64})"/);
-                    if (m?.[1]) liveSearchPlaylistsHash = m[1];
-                }
-            } catch (_) {}
-        }
-        return {
-            name: "searchPlaylists",
-            operation: "query",
-            sha256Hash: liveSearchPlaylistsHash || FALLBACK_SEARCH_PLAYLISTS_HASH,
-            value: null,
-        };
-    }
-
     async function resolveSourceToPlaylistUri(sourceId) {
         if (!sourceId || sourceId === PAUSE_ON_BREAK) return sourceId;
         if (!sourceId.startsWith("auto:")) return sourceId;
@@ -172,25 +147,11 @@
 
         const preset = AUTO_PRESETS.find((p) => p.id === sourceId) || AUTO_PRESETS[0];
         try {
-            const def = await getSearchPlaylistsDef();
-            const resp = await Spicetify.GraphQL.Request(def, {
-                searchTerm: preset.query,
-                offset: 0,
-                limit: 8,
-                numberOfTopResults: 5,
-                includeAudiobooks: false,
-                includePreReleases: false,
-                includeAlbumPreReleases: false,
-                includeAuthors: false,
-                includeEpisodeContentRatingsV2: false,
-            });
-            const items = resp?.data?.searchV2?.playlists?.items || [];
-            for (const entry of items) {
-                const d = entry?.data || entry?.item?.data || entry;
-                if (d?.uri && d.uri.includes(":playlist:")) {
-                    resolvedAutoUris.set(sourceId, d.uri);
-                    return d.uri;
-                }
+            // поиск — общий модуль SpotiFeatures (живые хэши GraphQL + запасные)
+            const items = await window.SFCore.gql.searchPlaylists(preset.query, 8);
+            if (items[0]) {
+                resolvedAutoUris.set(sourceId, items[0].uri);
+                return items[0].uri;
             }
         } catch (err) {
             console.warn("[FocusDJ] Не удалось найти авто-плейлист через GraphQL:", err);

@@ -10,7 +10,8 @@
         !Spicetify.Platform.PlaylistAPI ||
         !Spicetify.Platform.PlayerAPI ||
         !Spicetify.CosmosAsync ||
-        !Spicetify.LocalStorage
+        !Spicetify.LocalStorage ||
+        !window.SFCore
     ) {
         setTimeout(MyWaveExtension, 350);
         return;
@@ -218,16 +219,9 @@
         return node;
     }
 
-    function shuffleArray(arr) {
-        const a = arr.slice();
-        for (let i = a.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            const tmp = a[i];
-            a[i] = a[j];
-            a[j] = tmp;
-        }
-        return a;
-    }
+    // Общие утилиты, поиск, аудио-данные и анализ — sfCore.js
+    const Core = window.SFCore;
+    const shuffleArray = (arr) => Core.utils.shuffle(arr);
 
     function extractCover(item) {
         if (!item) return "";
@@ -245,21 +239,6 @@
         return /^https:\/\//.test(url) ? url : "";
     }
 
-    function meanArray(arr) {
-        if (!Array.isArray(arr) || !arr.length) return 0;
-        let sum = 0;
-        let count = 0;
-        const step = Math.max(1, Math.floor(arr.length / 40));
-        for (let i = 0; i < arr.length; i += step) {
-            const v = Number(arr[i]);
-            if (Number.isFinite(v)) {
-                sum += Math.abs(v);
-                count++;
-            }
-        }
-        return count > 0 ? sum / count : 0;
-    }
-
     function normalizeTrackRow(row) {
         const t = row?.track || row;
         if (!t?.uri || !t.uri.startsWith("spotify:track:")) return null;
@@ -267,21 +246,10 @@
             ? t.artists.map((a) => a?.name).filter(Boolean)
             : [];
         const wf = row?.threeBandWaveform || null;
-        let energy = null;
-        let bassRatio = null;
-        let highRatio = null;
-        if (wf && (wf.lows?.length || wf.mids?.length || wf.highs?.length)) {
-            const low = meanArray(wf.lows);
-            const mid = meanArray(wf.mids);
-            const high = meanArray(wf.highs);
-            const tot = low + mid + high;
-            if (tot > 0) {
-                const scale = tot > 3 ? 255 * 3 : 3;
-                energy = Math.min(1, tot / scale);
-                bassRatio = low / tot;
-                highRatio = high / tot;
-            }
-        }
+        const wm = Core.meta.waveformMetrics(wf);
+        const energy = wm ? wm.energy : null;
+        const bassRatio = wm ? wm.bassRatio : null;
+        const highRatio = wm ? wm.highRatio : null;
         let durationMs = 0;
         if (typeof t.duration === "number") durationMs = t.duration;
         else if (typeof t.duration?.milliseconds === "number") durationMs = t.duration.milliseconds;
@@ -612,13 +580,7 @@
     //  4. «Похоже на…» — волна от выбранного трека или артиста.
     //  5. Ранние скипы в сессии сдвигают пороги темпа/энергии.
     // ==================================================================
-    const EXP_EXT = {
-        TRACK_DESCRIPTOR: 6,
-        TRACK_EXTRA_AUDIO_ATTRIBUTES: 95,
-        VOCAL_ACTIVITY: 218,
-        AUDIO_ATTRIBUTES_V2: 222,
-        THREEBAND_WAVEFORMS: 237,
-    };
+    const EXP_EXT = Core.meta.EXT;
 
     // Профили настроений: диапазоны темпа/энергии/позитива и поисковые запросы жанровых плейлистов
     const MOOD_PROFILES = {
@@ -782,49 +744,9 @@
     }
 
     // --- Поиск через Pathfinder GraphQL (плейлисты, треки, артисты)
-    const EXP_FALLBACK_HASHES = {
-        searchPlaylists: "fc3a690182167dbad20ac7a03f842b97be4e9737710600874cb903f30112ad58",
-        searchTracks: "220d098228a4eaf216b39e8c147865244959c4cc6fd82d394d88afda0b710929",
-        searchArtists: "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d",
-    };
-    let expHashesPromise = null;
-    function expGetHashes() {
-        if (expHashesPromise) return expHashesPromise;
-        expHashesPromise = (async () => {
-            const h = { ...EXP_FALLBACK_HASHES };
-            try {
-                const r = await fetch("/xpui-routes-search.js");
-                if (r.ok) {
-                    const code = await r.text();
-                    const re = /"(searchTracks|searchArtists|searchPlaylists)","query","([a-f0-9]{64})"/g;
-                    let m;
-                    while ((m = re.exec(code)) !== null) h[m[1]] = m[2];
-                }
-            } catch (_) {}
-            return h;
-        })();
-        return expHashesPromise;
-    }
     async function expSearch(opName, term, limit) {
         if (!Spicetify.GraphQL?.Request) return null;
-        const hashes = await expGetHashes();
-        const def = Spicetify.GraphQL.Definitions?.[opName] || {
-            name: opName,
-            operation: "query",
-            sha256Hash: hashes[opName],
-            value: null,
-        };
-        return Spicetify.GraphQL.Request(def, {
-            searchTerm: term,
-            offset: 0,
-            limit,
-            numberOfTopResults: 5,
-            includeAudiobooks: false,
-            includePreReleases: false,
-            includeAlbumPreReleases: false,
-            includeAuthors: false,
-            includeEpisodeContentRatingsV2: false,
-        });
+        return Core.gql.search(opName, term, { limit });
     }
     function expEntity(entry) {
         return entry?.item?.data || entry?.data || entry || null;
@@ -900,8 +822,7 @@
 
     // Аудио-данные в рабочем формате (как в Smart Splitter)
     async function expEnrichTracks(tracks) {
-        const metaApi = Spicetify.Platform?.MetadataExtensionsAPI || Spicetify.Platform?.PlaylistAPI?._metadataExtensionsAPI;
-        if (!metaApi || typeof metaApi.fetch !== "function" || !tracks.length) return;
+        if (!Core.meta.api() || !tracks.length) return;
         const byUri = new Map();
         for (const t of tracks) {
             if (!byUri.has(t.uri)) byUri.set(t.uri, []);
@@ -909,18 +830,9 @@
         }
         const uris = Array.from(byUri.keys());
         const exts = [EXP_EXT.AUDIO_ATTRIBUTES_V2, EXP_EXT.THREEBAND_WAVEFORMS, EXP_EXT.TRACK_EXTRA_AUDIO_ATTRIBUTES, EXP_EXT.VOCAL_ACTIVITY, EXP_EXT.TRACK_DESCRIPTOR];
-        for (let i = 0; i < uris.length; i += 75) {
-            const slice = uris.slice(i, i + 75);
-            let resp = null;
-            try {
-                resp = await metaApi.fetch(...slice.map((u) => [u, ...exts]));
-            } catch (_) {
-                try {
-                    resp = await metaApi.fetch(...slice.map((u) => [u, EXP_EXT.AUDIO_ATTRIBUTES_V2, EXP_EXT.THREEBAND_WAVEFORMS]));
-                } catch (_) {}
-            }
-            if (!resp || typeof resp !== "object") continue;
-            for (const uri of slice) {
+        const resp = await Core.meta.fetch(uris, exts);
+        {
+            for (const uri of uris) {
                 const ext = resp[uri];
                 if (!ext) continue;
                 const attr = ext[EXP_EXT.AUDIO_ATTRIBUTES_V2];
@@ -938,31 +850,18 @@
                         if (typeof extra.acousticness === "number") tr.acousticness = extra.acousticness;
                         if (typeof extra.instrumentalness === "number") tr.isInstrumental = extra.instrumentalness >= 0.52;
                     }
-                    if (wf && (wf.lows?.length || wf.mids?.length || wf.highs?.length)) {
-                        const low = meanArray(wf.lows), mid = meanArray(wf.mids), high = meanArray(wf.highs);
-                        const tot = low + mid + high;
-                        if (tot > 0) {
-                            const scale = tot > 3 ? 255 * 3 : 3;
-                            tr.waveEnergy = Math.min(1, tot / scale);
-                            if (tr.energy === null) { tr.energy = tr.waveEnergy; tr.energySrc = "wave"; }
-                            tr.bassRatio = low / tot;
-                            tr.highRatio = high / tot;
-                        }
+                    const wm = Core.meta.waveformMetrics(wf);
+                    if (wm) {
+                        tr.waveEnergy = wm.energy;
+                        if (tr.energy === null) { tr.energy = tr.waveEnergy; tr.energySrc = "wave"; }
+                        tr.bassRatio = wm.bassRatio;
+                        tr.highRatio = wm.highRatio;
                     }
                     if (voc && typeof voc === "object" && tr.isInstrumental === null) {
                         if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
                         else if (Array.isArray(voc.segments)) tr.isInstrumental = voc.segments.length === 0;
                     }
-                    if (desc && typeof desc === "object") {
-                        const tags = [];
-                        (function walk(o, d) {
-                            if (!o || d > 4) return;
-                            if (typeof o === "string") { const s = o.trim().toLowerCase(); if (s.length >= 2 && s.length <= 40 && !s.startsWith("spotify:") && !s.startsWith("http")) tags.push(s); return; }
-                            if (Array.isArray(o)) { o.slice(0, 30).forEach((x) => walk(x, d + 1)); return; }
-                            if (typeof o === "object") Object.values(o).slice(0, 30).forEach((x) => walk(x, d + 1));
-                        })(desc, 0);
-                        tr.tags = tags;
-                    }
+                    if (desc && typeof desc === "object") tr.tags = Core.utils.collectStrings(desc);
                 }
             }
         }
@@ -1077,14 +976,7 @@
     const analysisCache = new Map();
     function fetchAnalysisFeatures(uri) {
         if (analysisCache.has(uri)) return analysisCache.get(uri);
-        const id = uri.split(":").pop();
-        const pr = new Promise((resolve) =>
-            resolve(
-                typeof Spicetify.getAudioData === "function"
-                    ? Spicetify.getAudioData(uri)
-                    : Spicetify.CosmosAsync?.get?.(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`)
-            )
-        )
+        const pr = Core.audio.analysis(uri)
             .then((a) => {
                 const tempo = Number(a?.track?.tempo) || 0;
                 const loud = Number(a?.track?.loudness);
@@ -2530,15 +2422,8 @@
     function requestBeatGrid(uri) {
         if (!uri || !uri.startsWith("spotify:track:") || beatGridCache.has(uri) || beatGridPending.has(uri)) return;
         beatGridPending.add(uri);
-        const id = uri.split(":").pop();
-        // синхронная ошибка не должна ронять цикл анимации — всё через промис
-        new Promise((resolve) =>
-            resolve(
-                typeof Spicetify.getAudioData === "function"
-                    ? Spicetify.getAudioData(uri)
-                    : Spicetify.CosmosAsync.get(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`)
-            )
-        )
+        // общий аудио-анализ (sfCore.js): ошибки уже превращены в null, цикл анимации не падает
+        Core.audio.analysis(uri)
             .then((a) => {
                 const beats = (a?.beats || []).map((b) => Number(b.start)).filter(Number.isFinite);
                 const bars = (a?.bars || []).map((b) => Number(b.start)).filter(Number.isFinite);
@@ -3716,5 +3601,12 @@
         new Spicetify.Menu.Item("Моя волна", false, openOverlay).register();
     } catch (_) {}
 
-    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState };
+    // Сигнал волне из трея (хоткеи «Больше такого» / «Не то»): true — если играет волна и сигнал учтён
+    function feedbackFromOutside(isPositive) {
+        if (!waveState.active || !isWaveContextActive()) return false;
+        recordWaveFeedback(Boolean(isPositive));
+        return true;
+    }
+
+    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState, feedback: feedbackFromOutside };
 })();

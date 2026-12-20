@@ -16,6 +16,7 @@ if (-not $spicetifyExe) {
 }
 
 $allExtensionFiles = @(
+    "sfCore.js",
     "quickAddPlaylist.js",
     "searchDropdown.js",
     "lyricsVisual.js",
@@ -27,7 +28,8 @@ $allExtensionFiles = @(
     "volumeSaver.js",
     "uiTweaks.js",
     "settingsCenter.js",
-    "myWave.js"
+    "myWave.js",
+    "listeningStats.js"
 )
 
 if ($spicetifyExe) {

@@ -10,7 +10,8 @@
         !Spicetify.Platform.RootlistAPI ||
         !Spicetify.PopupModal ||
         !Spicetify.ContextMenu ||
-        !Spicetify.URI
+        !Spicetify.URI ||
+        !window.SFCore
     ) {
         setTimeout(SmartPlaylistSplitterExtension, 300);
         return;
@@ -18,15 +19,8 @@
 
     const LIKED_SONGS_URI = "spotify:collection:tracks";
 
-    // Внутренние ID расширений метаданных Spotify 1.3.x (Protobuf ExtensionKind)
-    const EXT = {
-        TRACK_DESCRIPTOR: 6,
-        TRACK_EXTRA_DESCRIPTORS: 94,
-        TRACK_EXTRA_AUDIO_ATTRIBUTES: 95,
-        VOCAL_ACTIVITY: 218,
-        AUDIO_ATTRIBUTES_V2: 222,
-        THREEBAND_WAVEFORMS: 237,
-    };
+    // Внутренние ID расширений метаданных Spotify 1.3.x — общий модуль SpotiFeatures (sfCore.js)
+    const EXT = window.SFCore.meta.EXT;
 
     const ICON_SPLIT_PATH =
         '<path d="M2 3.25h3.6c1.1 0 2.1.52 2.75 1.4L10.4 7.4c.42.56 1.08.85 1.78.85H13v-1.7l2.75 2.45L13 11.45v-1.7h-.82c-1.18 0-2.29-.55-3-1.5L7.13 5.5c-.37-.5-.96-.75-1.58-.75H2v-1.5zm0 8h3.55c.62 0 1.21-.25 1.58-.75l.62-.83.94 1.26-.36.47c-.65.88-1.65 1.35-2.78 1.35H2v-1.5zm8.7-5.8l.36-.45c.71-.95 1.82-1.5 3-1.5h.94V1.8l2.75 2.45L15 6.7V5h-.94c-.7 0-1.36.29-1.78.85l-.64.85-.94-1.25z"/>';
@@ -186,59 +180,17 @@
         };
     }
 
-    function collectStringsDeep(obj, out, depth = 0) {
-        if (!obj || depth > 4) return;
-        if (typeof obj === "string") {
-            const s = obj.trim().toLowerCase();
-            if (s.length >= 2 && s.length <= 45 && !s.startsWith("spotify:") && !s.startsWith("http")) {
-                out.push(s);
-            }
-            return;
-        }
-        if (Array.isArray(obj)) {
-            for (let i = 0; i < Math.min(obj.length, 30); i++) {
-                collectStringsDeep(obj[i], out, depth + 1);
-            }
-            return;
-        }
-        if (typeof obj === "object") {
-            for (const val of Object.values(obj)) {
-                collectStringsDeep(val, out, depth + 1);
-            }
-        }
-    }
-
-    function meanArray(arr) {
-        if (!Array.isArray(arr) || arr.length === 0) return 0;
-        let sum = 0;
-        let count = 0;
-        const step = Math.max(1, Math.floor(arr.length / 60));
-        for (let i = 0; i < arr.length; i += step) {
-            const v = Number(arr[i]);
-            if (Number.isFinite(v)) {
-                sum += Math.abs(v);
-                count++;
-            }
-        }
-        return count > 0 ? sum / count : 0;
-    }
+    // Общие утилиты — sfCore.js
+    const collectStringsDeep = (obj, out) => window.SFCore.utils.collectStrings(obj, out);
 
     function applyWaveformMetrics(track, wf) {
-        if (!wf || (!wf.lows?.length && !wf.mids?.length && !wf.highs?.length)) return;
-        const low = meanArray(wf.lows);
-        const mid = meanArray(wf.mids);
-        const high = meanArray(wf.highs);
-        const total = low + mid + high;
-        if (total <= 0) return;
-
-        // Нормализуем масштаб (значения в protobuf могут быть 0..1 или 0..255)
-        const scale = total > 3 ? 255 * 3 : 3;
-        const rawEnergy = Math.min(1, total / scale);
+        const m = window.SFCore.meta.waveformMetrics(wf);
+        if (!m) return;
         if (track.energy === null) {
-            track.energy = rawEnergy;
+            track.energy = m.energy;
         }
-        track.bassRatio = low / total;
-        track.highRatio = high / total;
+        track.bassRatio = m.bassRatio;
+        track.highRatio = m.highRatio;
     }
 
     async function enrichTracksWithExtensions(tracks, onProgress) {
@@ -248,11 +200,7 @@
             }
         }
 
-        const metaApi =
-            Spicetify.Platform?.MetadataExtensionsAPI ||
-            Spicetify.Platform?.PlaylistAPI?._metadataExtensionsAPI;
-
-        if (!metaApi || typeof metaApi.fetch !== "function") {
+        if (!window.SFCore.meta.api()) {
             return;
         }
 
@@ -263,7 +211,6 @@
             byUri.get(tr.uri).push(tr);
         }
 
-        const batchSize = 75;
         const requestedExts = [
             EXT.AUDIO_ATTRIBUTES_V2,
             EXT.THREEBAND_WAVEFORMS,
@@ -273,29 +220,13 @@
             EXT.VOCAL_ACTIVITY,
         ];
 
-        for (let i = 0; i < uniqueUris.length; i += batchSize) {
-            const slice = uniqueUris.slice(i, i + batchSize);
-            if (onProgress) {
-                onProgress(
-                    `Анализ BPM, спектра и вайба: ${Math.min(i + slice.length, uniqueUris.length)} из ${uniqueUris.length}...`
-                );
-            }
+        // Запрос пачками по 75 с запасным вариантом — общий модуль sfCore.js
+        const resp = await window.SFCore.meta.fetch(uniqueUris, requestedExts, (done, total) => {
+            if (onProgress) onProgress(`Анализ BPM, спектра и вайба: ${done} из ${total}...`);
+        });
 
-            let resp = null;
-            try {
-                resp = await metaApi.fetch(...slice.map((u) => [u, ...requestedExts]));
-            } catch (_) {
-                // Фолбэк только на гарантированные AUDIO_ATTRIBUTES_V2 + THREEBAND_WAVEFORMS
-                try {
-                    resp = await metaApi.fetch(
-                        ...slice.map((u) => [u, EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS])
-                    );
-                } catch (_) {}
-            }
-
-            if (!resp || typeof resp !== "object") continue;
-
-            for (const uri of slice) {
+        {
+            for (const uri of uniqueUris) {
                 const extData = resp[uri];
                 if (!extData) continue;
                 const targets = byUri.get(uri) || [];
@@ -501,16 +432,7 @@
     const analysisCache = new Map(); // uri -> { ts, tracks, sourceName }
     const CACHE_TTL_MS = 5 * 60 * 1000;
 
-    function shuffleArray(arr) {
-        const copy = arr.slice();
-        for (let i = copy.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            const tmp = copy[i];
-            copy[i] = copy[j];
-            copy[j] = tmp;
-        }
-        return copy;
-    }
+    const shuffleArray = (arr) => window.SFCore.utils.shuffle(arr);
 
     async function playTrackPoolDirectly(tracks, label, doShuffle = true) {
         let uris = Array.from(new Set(tracks.map((t) => t.uri).filter(Boolean)));

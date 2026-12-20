@@ -1018,7 +1018,27 @@
         }
     }
 
+    // Классы строк текста у Spotify хэшированные и меняются при обновлениях.
+    // Если родные строки есть, а нашего класса нет — сообщаем в самопроверку (sfCore.js), а не ломаемся молча.
+    let lastLyricsHealth = "";
+    function reportLyricsLayout(root) {
+        const native = root.querySelector('[data-testid="fullscreen-lyric"]');
+        if (!native) return; // текста нет вообще — проверять нечего
+        const ok = Boolean(root.querySelector(".J4_kkGYm5hjbZlztykxr"));
+        const state = ok ? "ok" : "warn";
+        if (state === lastLyricsHealth) return;
+        lastLyricsHealth = state;
+        window.SFCore?.health?.report(
+            "lyricsLayout",
+            "Оформление текста песен",
+            state,
+            ok ? "" : "Spotify поменял вёрстку строк — подсветка активной строки не работает, текст показывается как обычно",
+            "Cinema Mode и /lyrics"
+        );
+    }
+
     function markCinemaLyricsState(cinemaEl) {
+        reportLyricsLayout(cinemaEl);
         const firstLine = cinemaEl.querySelector(".J4_kkGYm5hjbZlztykxr");
         const hasLyrics = Boolean(firstLine || cinemaEl.querySelector(".lyrics-lyricsContent-text"));
         if (hasLyrics) {
@@ -1049,6 +1069,7 @@
                 if (coverUrl && coverUrl !== lastAnalyzedCoverSrc) {
                     syncTrackArtworkToCss();
                 }
+                reportLyricsLayout(mainView);
                 const firstLine = mainView.querySelector(".J4_kkGYm5hjbZlztykxr");
                 if (firstLine?.parentElement) {
                     firstLine.parentElement.classList.add("sf-lyrics-lines-wrap");

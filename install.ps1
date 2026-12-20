@@ -10,6 +10,7 @@ Write-Host ""
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $allExtensionFiles = @(
+    "sfCore.js",
     "quickAddPlaylist.js",
     "searchDropdown.js",
     "lyricsVisual.js",
@@ -21,7 +22,8 @@ $allExtensionFiles = @(
     "volumeSaver.js",
     "uiTweaks.js",
     "settingsCenter.js",
-    "myWave.js"
+    "myWave.js",
+    "listeningStats.js"
 )
 $extSource = Join-Path $scriptDir "extension\quickAddPlaylist.js"
 $trayExeSource = Join-Path $scriptDir "SpotifyQuickAddTray.exe"
