@@ -1,4 +1,4 @@
-// NAME: Button Hub (SpotiFeatures, эксперимент)
+// NAME: Button Hub (SpotiFeatures)
 // AUTHOR: SpotiFeatures
 // DESCRIPTION: Группа кнопок: все кнопки SpotiFeatures из верхней панели (волна, карта жанров, Фокус-диджей, Splitter, чистка дублей, тема, статистика) и настройки (авто-скип, Quick Add, Центр управления) собраны в одно меню. Нужные можно закрепить 📌 отдельной кнопкой.
 
@@ -102,7 +102,6 @@
             .sf-hub-pop.open { opacity: 1; transform: none; }
             .sf-hub-head { display: flex; align-items: baseline; justify-content: space-between; margin: 2px 4px 10px; }
             .sf-hub-head b { font-size: 15px; }
-            .sf-hub-tag { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #1ed760; border: 1px solid rgba(30, 215, 96, .4); border-radius: 999px; padding: 2px 8px; }
             .sf-hub-group { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: rgba(255, 255, 255, .45); margin: 12px 4px 6px; }
             .sf-hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
             .sf-hub-tile {
@@ -145,7 +144,7 @@
         if (!pop) return;
         pop.textContent = "";
         const head = el("div", "sf-hub-head");
-        head.append(el("b", null, "SpotiFeatures"), el("span", "sf-hub-tag", "эксперимент"));
+        head.append(el("b", null, "SpotiFeatures"));
         pop.appendChild(head);
 
         for (const g of GROUPS) {

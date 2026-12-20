@@ -885,22 +885,56 @@
             }
         }
         // Если открыта правая панель Now Playing — нажимаем кнопку «Кинотеатр» / «Развернуть»
-        const npv = document.querySelector(".Root__right-sidebar");
-        if (npv) {
-            const expandBtn = npv.querySelector(
-                'button[aria-label*="Кинотеатр"], button[aria-label*="Cinema"], button[aria-label*="Развернуть"], button[aria-label*="Expand"]'
-            );
-            if (expandBtn) {
-                expandBtn.click();
-                return true;
-            }
+        const expandBtn = findNpvExpandButton();
+        if (expandBtn) {
+            expandBtn.click();
+            return true;
+        }
+        // Панель «Сейчас играет» закрыта — открываем её и сразу разворачиваем в Кинотеатр (как у треков с текстом)
+        const npvToggle = document.querySelector(
+            'button[data-testid="control-button-npv"], .Root__now-playing-bar button[aria-label*="Сейчас играет"], .Root__now-playing-bar button[aria-label*="Now playing view"]'
+        );
+        if (npvToggle) {
+            npvToggle.click();
+            let tries = 0;
+            const waitExpand = () => {
+                const btn = findNpvExpandButton();
+                if (btn) {
+                    btn.click();
+                    return;
+                }
+                if (++tries < 15) setTimeout(waitExpand, 100);
+                else Spicetify.Platform?.History?.push?.("/lyrics"); // Кинотеатр недоступен — свой экран с обложкой
+            };
+            setTimeout(waitExpand, 120);
+            return true;
         }
         return false;
     }
 
+    function findNpvExpandButton() {
+        const npv = document.querySelector(".Root__right-sidebar");
+        if (!npv) return null;
+        return npv.querySelector(
+            'button[aria-label*="Кинотеатр"], button[aria-label*="Cinema"], button[aria-label*="Развернуть"], button[aria-label*="Expand"]'
+        );
+    }
+
+    // Есть ли текст у текущего трека по метаданным плеера: true / false / null (неизвестно)
+    function currentTrackHasLyrics() {
+        const meta = Spicetify.Player.data?.item?.metadata;
+        const v = meta ? meta.has_lyrics : undefined;
+        if (v === true || v === "true") return true;
+        if (v === false || v === "false") return false;
+        return null;
+    }
+
     // Разблокируем кнопку «Текст» в нижней панели (и в Cinema Mode), даже если у трека нет текста
     function unlockLyricsButtons() {
+        const hasLyrics = currentTrackHasLyrics();
         document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
+            if (hasLyrics === false) btn.dataset.sfWasDisabled = "1"; // два трека без текста подряд — React кнопку заново не гасит
+            if (hasLyrics === true) delete btn.dataset.sfWasDisabled;
             if (btn.disabled || btn.getAttribute("aria-disabled") === "true") {
                 btn.dataset.sfWasDisabled = "1";
                 btn.disabled = false;
@@ -913,16 +947,38 @@
         });
     }
 
+    // Spotify гасит кнопку «Текст» не сразу, а когда узнаёт, что текста нет (через долю секунды после смены трека,
+    // иногда позже). Следим только за атрибутами disabled в нижнем плеере — дёшево и без наблюдения за всем body.
+    function watchPlayerBarLyricsButton(attempt = 0) {
+        const bar = document.querySelector(".Root__now-playing-bar");
+        if (!bar) {
+            if (attempt < 60) setTimeout(() => watchPlayerBarLyricsButton(attempt + 1), 500);
+            return;
+        }
+        let queued = false;
+        const mo = new MutationObserver(() => {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(() => {
+                queued = false;
+                unlockLyricsButtons();
+            });
+        });
+        mo.observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
+        unlockLyricsButtons();
+    }
+
     function bindUnlockedLyricsClick() {
         document.addEventListener(
             "click",
             (e) => {
                 const btn = e.target?.closest?.('button[data-testid="lyrics-button"]');
                 if (!btn) return;
+                const known = currentTrackHasLyrics();
                 const hadNoLyrics =
-                    btn.dataset.sfWasDisabled === "1" ||
-                    btn.disabled ||
-                    btn.getAttribute("aria-disabled") === "true";
+                    known === false ||
+                    (known === null &&
+                        (btn.dataset.sfWasDisabled === "1" || btn.disabled || btn.getAttribute("aria-disabled") === "true"));
                 if (!hadNoLyrics) return;
 
                 e.preventDefault();
@@ -1096,6 +1152,7 @@
     injectLyricsStyles();
     applyRootAttributes();
     bindUnlockedLyricsClick();
+    watchPlayerBarLyricsButton();
     syncTrackArtworkToCss();
     scanLyricsContainers();
 
@@ -1103,6 +1160,7 @@
         document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
             delete btn.dataset.sfWasDisabled;
         });
+        unlockLyricsButtons();
         syncTrackArtworkToCss();
         setTimeout(() => {
             syncTrackArtworkToCss();
