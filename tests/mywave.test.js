@@ -61,9 +61,9 @@ const btnByText = (w, txt) => Array.from(w.document.querySelectorAll("#sf-mywave
         check("wave started from internal context", st.ctx.startsWith("spotify:internal:spotifeatures-wave") && st.playing);
         const css = w.document.getElementById("sf-mywave-css").textContent;
         check("overlay is no-drag (clicks not eaten by window drag region)", /-webkit-app-region:\s*no-drag/.test(css));
-        btnByText(w, "Закрыть").click();
-        check("«Закрыть» closes overlay", !ov(w));
-        check("«Закрыть» pauses the wave track", st.pauses === 1 && !st.playing);
+        btnByText(w, "Выключить волну").click();
+        check("«Выключить волну» closes overlay", !ov(w));
+        check("«Выключить волну» pauses the wave track", st.pauses === 1 && !st.playing);
         check("wave deactivated after close", w.__sfMyWave.state.active === false);
     }
     // 2. Minimize keeps playing
@@ -85,8 +85,12 @@ const btnByText = (w, txt) => Array.from(w.document.querySelectorAll("#sf-mywave
         await w.__sfMyWave.start();
         await sleep(450);
         st.ctx = "spotify:playlist:other"; st.item = { uri: "spotify:track:zzz" };
-        btnByText(w, "Закрыть").click();
-        check("«Закрыть» doesn't pause non-wave music", st.pauses === 0 && st.playing);
+        btnByText(w, "Выключить волну").click();
+        check("«Выключить волну» doesn't pause non-wave music", st.pauses === 0 && st.playing);
+        check("«Выключить волну» turns the wave off even when other music plays", !w.__sfMyWave.state.active);
+        w.__sfMyWave.open();
+        btnByText(w, "Свернуть").click();
+        check("«Свернуть» after it keeps the wave off and music playing", !w.__sfMyWave.state.active && st.playing);
     }
     // 4. Advanced filters
     {
