@@ -1,0 +1,160 @@
+// Проверка обновлятора трей-агента. Собирается вместе с SpotifyQuickAddTray.cs:
+//   powershell -File tests\tray\run-update-tests.ps1           (офлайн-проверки)
+//   powershell -File tests\tray\run-update-tests.ps1 -Online   (+ настоящий релиз с GitHub)
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+
+namespace SpotifyQuickAdd
+{
+    internal static class UpdateCheckerTests
+    {
+        private static int _failed;
+
+        private static void Check(bool ok, string name)
+        {
+            Console.WriteLine((ok ? "  ok   " : "  FAIL ") + name);
+            if (!ok) _failed++;
+        }
+
+        private static string Release(string tag, string assetName, string url, string digest, string extra)
+        {
+            return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"prerelease\":false," +
+                   "\"html_url\":\"https://github.com/nypzlst/spotifeatures/releases/tag/" + tag + "\"," + extra +
+                   "\"assets\":[{\"name\":\"" + assetName + "\",\"size\":272346," +
+                   "\"browser_download_url\":\"" + url + "\",\"digest\":\"" + digest + "\"}]}";
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            bool online = Array.IndexOf(args, "--online") >= 0;
+            string sha = "93631661f25fdde800d765f10a9d98e711df40565cf479fe195679bab1e867c6";
+            string url = "https://github.com/nypzlst/spotifeatures/releases/download/v1.6.0/SpotiFeatures-v1.6.0.zip";
+
+            Console.WriteLine("Версии:");
+            Check(UpdateChecker.CompareVersions("1.6.0", "1.5.1") > 0, "1.6.0 новее 1.5.1");
+            Check(UpdateChecker.CompareVersions("v1.10.0", "1.9.9") > 0, "1.10.0 новее 1.9.9 (числа, не строки)");
+            Check(UpdateChecker.CompareVersions("1.5.1", "v1.5.1") == 0, "v-префикс не мешает");
+            Check(UpdateChecker.CompareVersions("1.5.0", "1.5.1") < 0, "1.5.0 старее 1.5.1");
+            Check(UpdateChecker.CompareVersions("garbage", "1.0.0") < 0, "мусор не считается новой версией");
+            Check(UpdateChecker.ParseVersion("1.5") == null && UpdateChecker.ParseVersion("1.5.1-beta") == null && UpdateChecker.ParseVersion("-1.5.1") == null, "не X.Y.Z отклоняется");
+            Check(UpdateChecker.ParseVersion(UpdateChecker.BuiltVersion) != null, "BuiltVersion = X.Y.Z");
+
+            Console.WriteLine("Разбор релиза:");
+            ReleaseInfo r = UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:" + sha.ToUpperInvariant(), ""));
+            Check(r != null && r.Version == "1.6.0" && r.AssetUrl == url && r.Sha256 == sha && r.Size == 272346, "нормальный релиз разобран, хэш в нижнем регистре");
+            Check(r != null && r.PageUrl.EndsWith("/releases/tag/v1.6.0"), "ссылка на страницу релиза");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "", "")) == null, "без digest — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:1234", "")) == null, "кривой digest — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "md5:" + sha, "")) == null, "не sha256 — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip",
+                "https://evil.example.com/SpotiFeatures-v1.6.0.zip", "sha256:" + sha, "")) == null, "архив с чужого сайта — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip",
+                "https://github.com/someone/else/releases/download/v1.6.0/SpotiFeatures-v1.6.0.zip", "sha256:" + sha, "")) == null, "архив из чужого репозитория — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip",
+                "https://github.com/nypzlst/spotifeatures/releases/download/v1.5.1/SpotiFeatures-v1.6.0.zip", "sha256:" + sha, "")) == null, "архив из другого тега — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "Other.zip", url, "sha256:" + sha, "")) == null, "нет SpotiFeatures-vX.zip — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0-rc1", "SpotiFeatures-v1.6.0-rc1.zip", url, "sha256:" + sha, "")) == null, "тег не X.Y.Z — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:" + sha, "").Replace("\"prerelease\":false", "\"prerelease\":true")) == null, "пре-релиз — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:" + sha, "").Replace("\"draft\":false", "\"draft\":true")) == null, "черновик — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:" + sha, "").Replace("272346", "999999999")) == null, "огромный архив — не ставим");
+            Check(UpdateChecker.ParseRelease(Release("v1.6.0", "SpotiFeatures-v1.6.0.zip", url, "sha256:" + sha, "")
+                .Replace("https://github.com/nypzlst/spotifeatures/releases/tag/v1.6.0", "https://evil.example.com/")).PageUrl
+                == "https://github.com/nypzlst/spotifeatures/releases", "чужая страница релиза заменяется на нашу");
+            Check(UpdateChecker.ParseRelease("not json") == null && UpdateChecker.ParseRelease("") == null && UpdateChecker.ParseRelease("[]") == null, "мусор вместо JSON");
+
+            Console.WriteLine("Запуск установщика:");
+            CheckInstallerLaunch();
+
+            if (online)
+            {
+                Console.WriteLine("Настоящий релиз на GitHub:");
+                ServicePointManagerTls();
+                ReleaseInfo live = null;
+                try { live = UpdateChecker.FetchLatest(); } catch (Exception ex) { Console.WriteLine("    " + ex.Message); }
+                Check(live != null, "releases/latest разобран");
+                if (live != null)
+                {
+                    Console.WriteLine("    последняя версия " + live.Version + ", " + live.AssetName + ", sha256 " + live.Sha256.Substring(0, 12) + "…");
+                    string dir = Path.Combine(Path.GetTempPath(), "sf-update-test-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    try
+                    {
+                        string zip = Path.Combine(dir, live.AssetName);
+                        bool ok = true;
+                        try { UpdateChecker.DownloadVerified(live, zip); } catch (Exception ex) { ok = false; Console.WriteLine("    " + ex.Message); }
+                        Check(ok && File.Exists(zip) && new FileInfo(zip).Length == live.Size, "архив скачан, контрольная сумма совпала");
+
+                        var forged = new ReleaseInfo();
+                        forged.AssetUrl = live.AssetUrl;
+                        forged.AssetName = live.AssetName;
+                        forged.Sha256 = new string('0', 64);
+                        string zip2 = Path.Combine(dir, "forged.zip");
+                        bool rejected = false;
+                        try { UpdateChecker.DownloadVerified(forged, zip2); } catch (InvalidOperationException) { rejected = true; }
+                        Check(rejected && !File.Exists(zip2), "неверная сумма — архив отклонён и удалён");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+            }
+
+            Console.WriteLine(_failed == 0 ? "Все проверки пройдены" : _failed + " проверок не прошли");
+            return _failed == 0 ? 0 : 1;
+        }
+
+        // Регрессия: установщик, запущенный агентом, не должен держать порт моста после остановки агента
+        // (иначе новый агент падает с «Обычно разрешается только одно использование адреса сокета»),
+        // а вопрос Read-Host в скрытом окне должен давать ошибку, а не вечное ожидание.
+        private static void CheckInstallerLaunch()
+        {
+            string work = Path.Combine(Path.GetTempPath(), "sf-installer-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(work);
+            Process p = null;
+            try
+            {
+                string zip = Path.Combine(work, "pkg.zip");
+                using (ZipArchive z = ZipFile.Open(zip, ZipArchiveMode.Create))
+                using (var w = new StreamWriter(z.CreateEntry("pkg/install.ps1").Open()))
+                {
+                    w.Write("param([switch]$Silent,[string]$LogPath='')\r\n$ErrorActionPreference='Stop'\r\nStart-Sleep 3\r\n$a = Read-Host 'question'\r\nStart-Sleep 60\r\n");
+                }
+
+                int port = 29790 + new Random().Next(9);
+                var srv = new LocalBridgeServer(port);
+                srv.Start();
+                p = UpdateChecker.StartInstall(zip, work, Path.Combine(work, "install.log"));
+                Thread.Sleep(1500);
+                srv.Dispose();
+                Thread.Sleep(300);
+                bool rebound = false;
+                try { var l = new TcpListener(IPAddress.Loopback, port); l.Start(); l.Stop(); rebound = true; }
+                catch (Exception ex) { Console.WriteLine("    " + ex.Message); }
+                Check(rebound && !p.HasExited, "порт моста свободен, пока установщик ещё работает");
+
+                bool exited = p.WaitForExit(40000);
+                Check(exited && p.ExitCode != 0, "вопрос в скрытом установщике — ошибка, а не зависание");
+            }
+            finally
+            {
+                if (p != null && !p.HasExited) { try { p.Kill(); } catch { } }
+                Thread.Sleep(300);
+                try { Directory.Delete(work, true); } catch { }
+            }
+        }
+
+        private static void ServicePointManagerTls()
+        {
+            try { System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | (System.Net.SecurityProtocolType)12288; }
+            catch { System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072; }
+        }
+    }
+}

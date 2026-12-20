@@ -1,11 +1,13 @@
 ﻿# Использование:
 #   install.bat                         — установить текущую версию из этой папки
 #   install.ps1 -Version v1.4.1         — откатиться/перейти на версию по git-тегу (список: git tag)
-param([string]$Version = "")
+#   install.ps1 -Silent [-LogPath f]    — без вопросов (так ставит обновления трей-агент); лог в файл
+param([string]$Version = "", [switch]$Silent, [string]$LogPath = "")
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+if ($LogPath) { try { Start-Transcript -Path $LogPath -Force | Out-Null } catch {} }
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Green
@@ -129,6 +131,7 @@ $spicetifyExe = Find-SpicetifyExe
 
 if (-not $spicetifyExe) {
     Write-Host "[!] Spicetify (менеджер плагинов для Spotify Desktop) ещё не установлен." -ForegroundColor Yellow
+    if ($Silent) { Write-Host "[Ошибка] Тихая установка без Spicetify невозможна — запусти install.bat" -ForegroundColor Red; exit 1 }
     $ans = Read-Host "Установить официальный Spicetify автоматически сейчас? [Y/n]"
     if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match "^[YyДд]") {
         Write-Host "Скачивание и установка Spicetify..." -ForegroundColor Cyan
@@ -193,6 +196,12 @@ New-Item -ItemType Directory -Force -Path $trayInstallDir | Out-Null
 $installedTrayExe = Join-Path $trayInstallDir "SpotifyQuickAddTray.exe"
 Copy-Item -Path $trayExeSource -Destination $installedTrayExe -Force
 
+# Установленная версия — по ней трей-агент проверяет обновления (пишем ДО запуска нового агента)
+try {
+    $pkgVersion = (Get-Content (Join-Path $scriptDir "package.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    if ($pkgVersion) { [System.IO.File]::WriteAllText((Join-Path $trayInstallDir "version.txt"), $pkgVersion) }
+} catch {}
+
 try {
     $action = New-ScheduledTaskAction -Execute $installedTrayExe -WorkingDirectory $trayInstallDir
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
@@ -203,6 +212,12 @@ try {
 }
 
 Write-Host ""
+if ($Silent) {
+    # обновление: выбор автозагрузки, сделанный при первой установке, не трогаем
+    Write-Host "✓ SpotiFeatures обновлён" -ForegroundColor Green
+    if ($LogPath) { try { Stop-Transcript | Out-Null } catch {} }
+    exit 0
+}
 $autoAns = Read-Host "Добавить фоновый хоткей-агент в автозагрузку Windows? [Y/n]"
 if ([string]::IsNullOrWhiteSpace($autoAns) -or $autoAns -match "^[YyДд]") {
     $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
