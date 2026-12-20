@@ -911,28 +911,6 @@
             }
             #${OVERLAY_ID} { scrollbar-width: none; }
             #${OVERLAY_ID}::-webkit-scrollbar { width: 0; height: 0; display: none; }
-            /* Полоса под кнопками окна Windows: сплошной цвет фона, чтобы тёмная плашка
-               «свернуть / развернуть / закрыть» сливалась с ней, а контент уезжал под неё */
-            .sf-mw-titlebar {
-                position: fixed;
-                top: 0;
-                left: 0;
-                right: 0;
-                height: 64px; /* высота нативной плашки кнопок окна Spotify */
-                z-index: 4;
-                background: #000; /* плашка кнопок — полупрозрачный чёрный: на чистом чёрном её не видно */
-                -webkit-app-region: drag;
-            }
-            .sf-mw-titlebar::after {
-                content: "";
-                position: absolute;
-                left: 0;
-                right: 0;
-                top: 100%;
-                height: 28px;
-                background: linear-gradient(#000, rgba(0, 0, 0, 0));
-                pointer-events: none;
-            }
             @keyframes sfMwFadeIn { from { opacity: 0; } to { opacity: 1; } }
             #${OVERLAY_ID} button { -webkit-app-region: no-drag; font-family: inherit; }
 
@@ -971,11 +949,14 @@
                 z-index: 1;
                 max-width: 1100px;
                 margin: 0 auto;
-                padding: 78px 32px 120px;
+                padding: 22px 32px 120px;
                 box-sizing: border-box;
             }
 
             /* Шапка */
+            @media (max-width: 1420px) {
+                .sf-mw-top { padding-right: 150px; } /* не залезаем под кнопки окна */
+            }
             .sf-mw-top {
                 display: flex;
                 align-items: center;
@@ -1784,6 +1765,7 @@
             waveState.statusText = "Волна на паузе — жми на сферу, чтобы продолжить";
         }
         document.getElementById(OVERLAY_ID)?.remove();
+        window.__sfWindowControls?.release("mywave");
         if (orbAnimId) {
             cancelAnimationFrame(orbAnimId);
             orbAnimId = null;
@@ -1802,14 +1784,12 @@
         const root = el("div");
         root.id = OVERLAY_ID;
 
-        const titlebar = el("div", "sf-mw-titlebar");
         const bg = el("div", "sf-mw-bg");
         const bgCover = el("img", "sf-mw-bg-cover");
         bgCover.alt = "";
         bgCover.addEventListener("error", () => bgCover.removeAttribute("src"));
         bg.append(bgCover, el("div", "sf-mw-bg-tint"));
         root.appendChild(bg);
-        root.appendChild(titlebar);
 
         const shell = el("div", "sf-mw-shell");
         root.appendChild(shell);
@@ -2121,6 +2101,7 @@
         document.addEventListener("keydown", escListener);
 
         document.body.appendChild(root);
+        window.__sfWindowControls?.acquire("mywave"); // прозрачные кнопки окна поверх пульта
         waveState.targetCheckedFor = ""; // перечитываем плейлист при каждом открытии пульта
         loadTargetPlaylistUris();
         refreshUi();

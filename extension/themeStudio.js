@@ -789,6 +789,7 @@
 
         const isThemeActive = Boolean(settings.enabled);
         root.setAttribute("data-sf-theme-active", isThemeActive ? "true" : "false");
+        if (typeof syncWindowControls === "function") setTimeout(syncWindowControls, 0);
         root.setAttribute("data-sf-has-bg-blur", settings.bgBlurPx > 0 ? "true" : "false");
         root.setAttribute(
             "data-sf-glass-blur-on",
@@ -1522,6 +1523,169 @@
             );
         } catch (_) {}
     }
+
+    // ------------------------------------------------------------------
+    // Прозрачные кнопки окна. Нативные «свернуть / развернуть / закрыть» Spotify рисует
+    // на полупрозрачной чёрной плашке, которая уродливо видна поверх обоев темы и
+    // полноэкранных пультов. Прячем нативные кнопки (тот же внутренний API, что
+    // использует Cinema-режим Spotify) и рисуем свои: только иконки, без фона.
+    // Включаются при активной теме или по запросу других расширений
+    // (window.__sfWindowControls.acquire/release — «Моя волна», «Карта жанров»).
+    // ------------------------------------------------------------------
+    const WC_ID = "sf-window-controls";
+    const WIN_STATE = { NORMAL: 1, MAXIMIZED: 2, MINIMIZED: 3 };
+    const wcReasons = new Set();
+    let wcShown = false;
+    let wcPatched = false;
+
+    function getWindowApis() {
+        const P = Spicetify.Platform || {};
+        const native = P.NativeAPI;
+        const ws = P.FocusMainWindowAPI?._windowStateClient;
+        const ok =
+            native && typeof native.setWindowButtonsVisibility === "function" &&
+            ws && typeof ws.setWindowState === "function" && typeof ws.closeWindow === "function";
+        return ok ? { native, ws } : null;
+    }
+
+    // Spotify сам возвращает нативные кнопки (выход из Cinema / полноэкранного режима) —
+    // пока наши кнопки включены, держим нативные скрытыми.
+    function patchNativeVisibility(native) {
+        if (wcPatched) return;
+        wcPatched = true;
+        const orig = native.setWindowButtonsVisibility.bind(native);
+        native.__sfOrigSetVisibility = orig;
+        native.setWindowButtonsVisibility = (visible) => orig(wcShown ? false : visible);
+    }
+
+    function ensureWcStyles() {
+        if (document.getElementById(WC_ID + "-css")) return;
+        const st = document.createElement("style");
+        st.id = WC_ID + "-css";
+        st.textContent = `
+            #${WC_ID} {
+                position: fixed;
+                top: 0;
+                right: 0;
+                z-index: 2147483000;
+                display: flex;
+                -webkit-app-region: no-drag;
+            }
+            #${WC_ID} button {
+                width: 46px;
+                height: 48px;
+                border: 0;
+                padding: 0;
+                margin: 0;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.9);
+                font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+                font-size: 10px;
+                cursor: default;
+                -webkit-app-region: no-drag;
+                transition: background-color 0.12s, color 0.12s;
+                text-shadow: 0 0 6px rgba(0, 0, 0, 0.55);
+            }
+            #${WC_ID} button:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+            #${WC_ID} button:active { background: rgba(255, 255, 255, 0.06); }
+            #${WC_ID} button.sf-wc-close:hover { background: #c42b1c; color: #fff; text-shadow: none; }
+            html:fullscreen #${WC_ID}, :fullscreen ~ #${WC_ID} { display: none; }
+        `;
+        document.head.appendChild(st);
+    }
+
+    async function getWinState(ws) {
+        try {
+            const r = await ws.getWindowState({});
+            return r?.state || 0;
+        } catch (_) {
+            return 0;
+        }
+    }
+
+    async function refreshMaxIcon() {
+        const apis = getWindowApis();
+        const btn = document.querySelector(`#${WC_ID} .sf-wc-max`);
+        if (!apis || !btn) return;
+        const maxed = (await getWinState(apis.ws)) === WIN_STATE.MAXIMIZED;
+        btn.textContent = maxed ? "\uE923" : "\uE922";
+        btn.title = maxed ? "Свернуть в окно" : "Развернуть";
+    }
+
+    function buildWindowControls(apis) {
+        ensureWcStyles();
+        const box = document.createElement("div");
+        box.id = WC_ID;
+        const mk = (cls, glyph, title, fn) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = cls;
+            b.textContent = glyph;
+            b.title = title;
+            b.setAttribute("aria-label", title);
+            b.addEventListener("click", (e) => {
+                e.stopPropagation();
+                Promise.resolve(fn()).catch((err) => console.warn("[ThemeStudio] window control failed:", err));
+            });
+            return b;
+        };
+        box.append(
+            mk("sf-wc-min", "\uE921", "Свернуть", () => apis.ws.setWindowState({ state: WIN_STATE.MINIMIZED })),
+            mk("sf-wc-max", "\uE922", "Развернуть", async () => {
+                const cur = await getWinState(apis.ws);
+                await apis.ws.setWindowState({ state: cur === WIN_STATE.MAXIMIZED ? WIN_STATE.NORMAL : WIN_STATE.MAXIMIZED });
+                setTimeout(refreshMaxIcon, 150);
+            }),
+            mk("sf-wc-close", "\uE8BB", "Закрыть", () => apis.ws.closeWindow({}))
+        );
+        document.body.appendChild(box);
+        refreshMaxIcon();
+    }
+
+    let wcResizeTimer = 0;
+    function onWcResize() {
+        clearTimeout(wcResizeTimer);
+        wcResizeTimer = setTimeout(refreshMaxIcon, 200);
+    }
+    function onWcFullscreen() {
+        const box = document.getElementById(WC_ID);
+        if (box) box.style.display = document.fullscreenElement ? "none" : "";
+    }
+
+    function syncWindowControls() {
+        const want = Boolean(settings.enabled) || wcReasons.size > 0;
+        if (want === wcShown) return;
+        const apis = getWindowApis();
+        if (!apis) return; // API недоступно в этой версии Spotify — остаются нативные кнопки
+        patchNativeVisibility(apis.native);
+        wcShown = want;
+        const orig = apis.native.__sfOrigSetVisibility;
+        if (want) {
+            Promise.resolve(orig(false)).catch(() => {});
+            if (!document.getElementById(WC_ID)) buildWindowControls(apis);
+            window.addEventListener("resize", onWcResize);
+            document.addEventListener("fullscreenchange", onWcFullscreen);
+        } else {
+            document.getElementById(WC_ID)?.remove();
+            window.removeEventListener("resize", onWcResize);
+            document.removeEventListener("fullscreenchange", onWcFullscreen);
+            if (!document.fullscreenElement) Promise.resolve(orig(true)).catch(() => {});
+        }
+    }
+
+    window.__sfWindowControls = {
+        acquire(reason) {
+            wcReasons.add(String(reason || "ext"));
+            syncWindowControls();
+        },
+        release(reason) {
+            wcReasons.delete(String(reason || "ext"));
+            syncWindowControls();
+        },
+        get active() {
+            return wcShown;
+        },
+    };
 
     applyActiveWallpaperMedia();
     console.log("[ThemeStudio] Плагин кастомной темы и фонов успешно загружен.");
