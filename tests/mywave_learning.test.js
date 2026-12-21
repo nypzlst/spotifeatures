@@ -15,7 +15,7 @@ const U = (id) => "spotify:track:" + id;
 const short = (arr) => arr.map((u) => u.split(":").pop());
 const SLOW = { bpm: 75, energy: 0.25 }, FAST = { bpm: 160, energy: 0.9 };
 
-function boot({ settings = {}, library = [], radio = [], store = {}, records = null, meta = {} } = {}) {
+function boot({ settings = {}, library = [], radio = [], store = {}, records = null, meta = {}, target = null, pageCap = Infinity } = {}) {
     const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only", pretendToBeVisual: true });
     const w = dom.window;
     w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (/^create/.test(k) ? () => ({ addColorStop() {} }) : () => {}) });
@@ -24,6 +24,7 @@ function boot({ settings = {}, library = [], radio = [], store = {}, records = n
     const asSong = (x) => (typeof x === "string" ? song(x) : song(x[0], x[1]));
     const st = { ctx: [], idx: 0, ctxUri: "", ev: {}, seeds: [], pages: [], liked: new Set(), plays: 0 };
     const fire = (ev, data) => (st.ev[ev] || []).forEach((f) => f({ data }));
+    if (target) store["sqa:targetPlaylistUri"] = "spotify:playlist:target";
     if (!store["sf:myWaveSettings_v1"]) store["sf:myWaveSettings_v1"] = JSON.stringify({ batchSize: "20", artistVariety: "3", ...settings });
     const setCur = (uri) => { w.Spicetify.Player.data = { item: { ...song(uri.split(":").pop()), artists: [{ name: st.artistOf?.[uri] || "a-" + uri.split(":").pop() }] }, context: { uri: st.ctxUri } }; fire("songchange"); };
     w.Spicetify = {
@@ -33,7 +34,14 @@ function boot({ settings = {}, library = [], radio = [], store = {}, records = n
             next: () => { st.idx++; setCur(st.ctx[st.idx]); }, back: () => { st.idx--; setCur(st.ctx[st.idx]); },
         },
         Platform: {
-            PlaylistAPI: { getContents: async () => ({ items: radio.map(asSong) }) },
+            PlaylistAPI: {
+                getContents: async (uri, o = {}) => {
+                    if (uri !== "spotify:playlist:target") return { items: radio.map(asSong) };
+                    st.targetReads = (st.targetReads || 0) + 1;
+                    const from = o.offset || 0;
+                    return { items: target.slice(from, from + Math.min(o.limit ?? Infinity, pageCap)).map(asSong), totalLength: target.length };
+                },
+            },
             PlayerAPI: { play: async (ctx, _o, o) => { st.plays++; st.ctx = ctx.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; st.ctxUri = ctx.uri; setCur(st.ctx[st.idx]); } },
             LibraryAPI: {
                 getTracks: async ({ offset, limit }) => { st.pages.push(offset); return { items: library.slice(offset, offset + limit).map(asSong), totalLength: library.length }; },
@@ -194,6 +202,34 @@ const cases = {
         const t2 = boot({ library: ["lib0"], radio: ids("r", 12), store: { "sf:myWaveTaste_v1": store["sf:myWaveTaste_v1"], "sf:myWaveSettings_v1": store["sf:myWaveSettings_v1"] } });
         const q = await t2.start();
         check("«Не то» survives a restart: the track never comes back", q.length > 0 && !q.includes(short([bad])[0]), q.join(","));
+    },
+    async bigTarget() {
+        // «Солянка» на 3000 треков: F7 дописывает в конец
+        const target = ids("s", 3000);
+        const num = (x) => Number(x.slice(1));
+        const seeds = [];
+        for (let i = 0; i < 6; i++) {
+            const t = boot({ settings: { source: "target" }, target, radio: ids("r", 40) });
+            await t.w.__sfMyWave.start();
+            seeds.push(...t.st.seeds);
+        }
+        const fresh = seeds.filter((x) => num(x) >= 2900).length;
+        check("big playlist: freshest additions are used most", seeds.length === 24 && seeds.every((x) => x.startsWith("s")) && fresh >= 5, `${fresh} of ${seeds.length}: ${seeds.join(",")}`);
+        check("big playlist: older tracks are used too", seeds.some((x) => num(x) < 2900));
+        const p = boot({ settings: { familiarity: "strict" }, target, pageCap: 700, library: ["lib0"], radio: [...ids("n", 20), "s5", "s1500", "s2999"] });
+        const q = await p.start();
+        check("big playlist is read to the end even if Spotify returns it in parts", p.ws.inTargetUris.size === 3000 && q.length >= 15 && !q.some((x) => x.startsWith("s")), `${p.ws.inTargetUris.size} ${q.join(",")}`);
+        const reads = p.st.targetReads;
+        await p.w.__sfMyWave.start(); await sleep(30);
+        check("playlist is cached between batches", p.st.targetReads === reads, `${reads} → ${p.st.targetReads}`);
+        target.push("fresh1");
+        p.w.dispatchEvent(new p.w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: U("fresh1"), targetUri: "spotify:playlist:target" } }));
+        await p.w.__sfMyWave.start(); await sleep(30);
+        check("F7 makes the wave re-read the playlist", p.st.targetReads > reads && p.ws.inTargetUris.size === 3001, String(p.ws.inTargetUris.size));
+        const f = boot({ settings: { familiarity: "familiar", batchSize: "50" }, target, library: ids("lib", 100), radio: ids("r", 40) });
+        const own = await f.start();
+        const libs = own.filter((x) => x.startsWith("lib")).length;
+        check("«Любимое»: a huge playlist doesn't push out the likes", libs >= 10 && own.length - libs >= 10, `likes ${libs} of ${own.length}`);
     },
     async history() {
         const r = ids("r", 40);

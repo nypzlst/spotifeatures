@@ -473,20 +473,77 @@
         return rows;
     }
 
-    async function fetchTargetPlaylistTracks(limit = 400) {
-        const targetUri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
-        if (!targetUri || !targetUri.includes(":playlist:")) return [];
-        const rows = [];
-        try {
-            const res = await Spicetify.Platform.PlaylistAPI.getContents(targetUri, { offset: 0, limit });
-            for (const it of Array.isArray(res?.items) ? res.items : []) {
-                const tr = normalizeTrackRow(it);
-                if (!tr) continue;
-                rows.push(tr);
-                waveState.knownLibraryUris.add(tr.uri);
+    // Целевой плейлист (куда добавляет F7) целиком, свежие добавления — первыми.
+    // Он может расти до тысяч треков, поэтому кэшируем; после добавления перечитываем (targetList.at = 0).
+    const PLAYLIST_PAGE = 10000; // Spotify отдаёт весь плейлист одним запросом; если вдруг меньше — дочитаем
+    const targetList = { uri: "", at: 0, rows: [], load: null };
+    function targetPlaylistUri() {
+        const uri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
+        return uri.includes(":playlist:") ? uri : "";
+    }
+    function fetchTargetPlaylistTracks() {
+        const uri = targetPlaylistUri();
+        if (!uri) return Promise.resolve([]);
+        if (targetList.uri !== uri) Object.assign(targetList, { uri, at: 0, rows: [], load: null });
+        if (targetList.at && Date.now() - targetList.at < LIBRARY_TTL_MS) return Promise.resolve(targetList.rows);
+        if (targetList.load) return targetList.load;
+        const load = (async () => {
+            const rows = [];
+            const seen = new Set();
+            try {
+                for (let offset = 0; ;) {
+                    const page = await Spicetify.Platform.PlaylistAPI.getContents(uri, { offset, limit: PLAYLIST_PAGE });
+                    const items = Array.isArray(page?.items) ? page.items : [];
+                    const before = seen.size;
+                    for (const it of items) {
+                        const tr = normalizeTrackRow(it);
+                        if (!tr || seen.has(tr.uri)) continue;
+                        seen.add(tr.uri);
+                        rows.push({ tr, added: Date.parse(it.addedAt) || 0, pos: rows.length });
+                    }
+                    offset += items.length;
+                    if (seen.size === before || !(offset < Number(page?.totalLength))) break;
+                }
+            } catch (err) {
+                console.warn("[MyWave] target playlist load failed:", err);
+                return targetList.rows;
             }
-        } catch (_) {}
-        return rows;
+            // По дате добавления, а если её нет — с конца: F7 дописывает в конец
+            rows.sort((a, b) => b.added - a.added || b.pos - a.pos);
+            const list = rows.map((r) => r.tr);
+            if (targetList.uri !== uri) return list; // пока читали, выбрали другой плейлист
+            targetList.rows = list;
+            // Если за время чтения что-то добавили, at уже сброшен другим чтением — его и дождёмся
+            if (targetList.load === load) targetList.at = Date.now();
+            waveState.inTargetUris = seen;
+            return list;
+        })().finally(() => { if (targetList.load === load) targetList.load = null; });
+        targetList.load = load;
+        return load;
+    }
+    function targetPlaylistChanged() {
+        targetList.at = 0;
+        targetList.load = null;
+    }
+
+    // Из большого списка (свежие — первыми): все свежие и немного случайных старых
+    function freshAndSome(rows, fresh, older) {
+        return [...rows.slice(0, fresh), ...shuffleArray(rows.slice(fresh)).slice(0, older)];
+    }
+    // Поровну из каждого списка, чтобы плейлист на тысячи треков не вытеснил лайки
+    function mixEvenly(lists, limit) {
+        const queues = lists.map((l) => shuffleArray(l));
+        const out = [];
+        const seen = new Set();
+        while (out.length < limit && queues.some((q) => q.length)) {
+            for (const q of queues) {
+                const tr = q.pop();
+                if (!tr || seen.has(tr.uri) || out.length >= limit) continue;
+                seen.add(tr.uri);
+                out.push(tr);
+            }
+        }
+        return out;
     }
 
     // То, что часто слушаешь, но мог и не лайкнуть
@@ -529,16 +586,20 @@
             return [currentUri, ...seeds.filter((u) => u !== currentUri)];
         }
 
-        const [lib, target] = await Promise.all([fetchLibraryTracks(), fetchTargetPlaylistTracks()]);
+        // Если волна целиком от плейлиста — ждём его, иначе не держим старт дольше LIBRARY_WAIT_MS
+        const targetReady = settings.source === "target"
+            ? fetchTargetPlaylistTracks()
+            : Promise.race([fetchTargetPlaylistTracks(), new Promise((r) => setTimeout(() => r(targetList.rows), LIBRARY_WAIT_MS))]);
+        const [lib, target] = await Promise.all([fetchLibraryTracks(), targetReady]);
         const max = settings.source === "wide" ? 7 : 4;
         let pool = [];
-        if (settings.source === "target") pool = target;
+        if (settings.source === "target") pool = freshAndSome(target, 100, 100);
         else if (settings.source === "liked") pool = lib;
         else if (settings.source === "fresh") pool = lib.slice(0, 25);
-        else if (settings.source === "wide") pool = [...lib, ...target];
+        else if (settings.source === "wide") pool = mixEvenly([lib, target], 400);
         else if (settings.source === "taste") {
             // Свежие лайки, немного старых, целевой плейлист и то, что реально слушаешь
-            pool = [...lib.slice(0, 80), ...shuffleArray(lib.slice(80)).slice(0, 60), ...target.slice(0, 80), ...historyFavorites()];
+            pool = [...freshAndSome(lib, 80, 60), ...freshAndSome(target, 80, 60), ...historyFavorites()];
         }
         if (settings.source === "wide" && hasCurrent && !seeds.includes(currentUri)) seeds.push(currentUri);
 
@@ -1330,11 +1391,11 @@
             if (settings.source !== "target") {
                 // Большая медиатека грузится несколько секунд — волну этим не держим, хватит того, что успело
                 const full = await Promise.race([fetchFullLibrary(), new Promise((r) => setTimeout(() => r(null), LIBRARY_WAIT_MS))]);
-                own.push(...(full || await fetchLibraryTracks(LIBRARY_PAGE)));
+                own.push(full || await fetchLibraryTracks(LIBRARY_PAGE));
             }
-            if (settings.source === "target" || settings.source === "taste" || settings.source === "wide") own.push(...await fetchTargetPlaylistTracks());
-            if (settings.source === "taste" || settings.source === "wide") own.push(...historyFavorites());
-            ownTracks = shuffleArray(own.filter((t) => !waveState.playedUris.has(t.uri))).slice(0, OWN_TRACKS_MAX).map((t) => ({ ...t, fromLibrary: true }));
+            if (settings.source === "target" || settings.source === "taste" || settings.source === "wide") own.push(await fetchTargetPlaylistTracks());
+            if (settings.source === "taste" || settings.source === "wide") own.push(historyFavorites());
+            ownTracks = mixEvenly(own.map((list) => list.filter((t) => !waveState.playedUris.has(t.uri))), OWN_TRACKS_MAX).map((t) => ({ ...t, fromLibrary: true }));
         }
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
@@ -2096,6 +2157,7 @@
                         await playlistApi.add(targetUri, [item.uri], {});
                     }
                 }
+                targetPlaylistChanged();
                 Spicetify.showNotification?.(`Добавлено в «${targetName}»: ${item.name || ""}`);
             } else {
                 if (Spicetify.Platform.LibraryAPI?.add) {
@@ -2123,10 +2185,8 @@
         if (!targetUri.includes(":playlist:") || waveState.targetCheckedFor === targetUri) return;
         waveState.targetCheckedFor = targetUri;
         try {
-            const contents = await Spicetify.Platform.PlaylistAPI.getContents(targetUri);
-            waveState.inTargetUris = new Set(
-                (contents?.items || []).map((r) => r?.uri || r?.track?.uri).filter(Boolean)
-            );
+            targetPlaylistChanged(); // плейлист могли поменять вручную — читаем заново
+            await fetchTargetPlaylistTracks();
             if (overlayRefreshFn) overlayRefreshFn();
         } catch (_) {
             waveState.targetCheckedFor = "";
@@ -2140,7 +2200,10 @@
         if (d.status === "added") recordTrackSaved(d.trackUri);
         const target = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
         if (d.targetUri && target && d.targetUri !== target) return;
-        if (d.status === "added") waveState.addedUris.add(d.trackUri);
+        if (d.status === "added") {
+            waveState.addedUris.add(d.trackUri);
+            targetPlaylistChanged();
+        }
         if (d.status === "added" || d.status === "duplicate") waveState.inTargetUris.add(d.trackUri);
         if (overlayRefreshFn) overlayRefreshFn();
     });
