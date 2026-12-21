@@ -154,15 +154,17 @@ const cases = {
         check("finished track: small plus to the artist", t.score(done) === 4, String(t.score(done)));
         const early = t.leave(6000);
         check("early skip: minus to the artist", t.score(early) === -8, String(t.score(early)));
+        const flip = t.leave(4000);
+        check("flipping through (under 5 s) is not a skip", t.score(flip) === 0, String(t.score(flip)));
         const mid = t.leave(60000);
         check("left before the middle: small minus", t.score(mid) === -3, String(t.score(mid)));
         const most = t.leave(130000);
         check("left after the middle: neutral", t.score(most) === 0);
         const back = t.leave(6000, () => t.w.Spicetify.Player.back());
         check("«назад» is not a skip", t.score(back) === 0, String(t.score(back)));
-        // 60 с по часам, из них 55 с на паузе — это 5 с прослушивания
+        // 60 с по часам, из них 52 с на паузе — это 8 с прослушивания
         t.fire("onplaypause", { isPaused: true });
-        t.ws.pausedSince = Date.now() - 55000;
+        t.ws.pausedSince = Date.now() - 52000;
         const paused = t.leave(60000);
         check("pause doesn't count as listening", t.score(paused) === -8, String(t.score(paused)));
         // повторное событие о том же треке не сбрасывает счёт
