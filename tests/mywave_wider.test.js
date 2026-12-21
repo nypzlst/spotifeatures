@@ -95,7 +95,7 @@ const cases = {
         const neu = boot({ settings: { familiarity: "strict" } });
         await neu.start();
         check("«Только новое» takes more of them", new Set(neu.artistSeeds()).size === 5, neu.artistSeeds().join());
-        const none = boot({ store: { [TASTE]: JSON.stringify({ v: 1, savedAt: Date.now(), artists: Array.from({ length: 7 }, (_, i) => [`home~${i + 1}`, -60]), moods: {} }) } });
+        const none = boot({ store: { [TASTE]: JSON.stringify({ v: 1, savedAt: Date.now(), artists: Array.from({ length: 7 }, (_, i) => [`home~${i + 1}`, -50]), dislikes: [], moods: {} }) } });
         await none.start();
         check("artists you marked «Не то» are not used", none.artistSeeds().join() === "Home~8", none.artistSeeds().join());
     },
@@ -114,15 +114,22 @@ const cases = {
         await t.start();
         const bad = t.cur(), badArtist = artistOf(short([bad])[0]);
         t.wave.feedback(false);
+        await sleep(900);
+        check("first «Не то»: the track is out, the artist only a bit lower", t.ws.blockedUris.has(bad) && t.ws.artistScores.get(badArtist.toLowerCase()) === -20, String(t.ws.artistScores.get(badArtist.toLowerCase())));
+        check("first «Не то» doesn't touch similar artists", t.ws.nearScores.size === 0);
+        t.wave.releaseSkipGuard();
+        t.st.ctx[t.st.idx + 1] = T("again@" + badArtist); t.w.Spicetify.Player.next(); await sleep(20);
+        t.wave.feedback(false);
         for (let i = 0; i < 40 && !t.near(badArtist + "~1"); i++) await sleep(25);
-        check("«Не то» lowers similar artists a little", t.near(badArtist + "~1") === -8 && t.near(badArtist + "~8") === -8, String(t.near(badArtist + "~1")));
-        check("the artist itself gets the full minus", t.ws.artistScores.get(badArtist.toLowerCase()) === -60);
+        check("second one on the same artist is serious", t.ws.artistScores.get(badArtist.toLowerCase()) === -50, String(t.ws.artistScores.get(badArtist.toLowerCase())));
+        check("…and lowers similar artists a little", t.near(badArtist + "~1") === -8 && t.near(badArtist + "~8") === -8, String(t.near(badArtist + "~1")));
         check("a similar artist is not blocked", !t.ws.blockedUris.has(T("x@" + badArtist + "~1")) && t.wave._debug.nearTaste([badArtist + "~1"]) === -8);
         await sleep(900);
         t.wave.releaseSkipGuard();
         const good = t.cur(), goodArtist = artistOf(short([good])[0]);
+        const was = t.near(goodArtist + "~2"); // это может оказаться тот же артист, что и раньше
         t.wave.feedback(true); t.wave.feedback(true); await sleep(60);
-        check("«Больше такого» raises them, once per track", t.near(goodArtist + "~2") === 8, String(t.near(goodArtist + "~2")));
+        check("«Больше такого» raises them, once per track", t.near(goodArtist + "~2") === was + 8, `${was} → ${t.near(goodArtist + "~2")}`);
         // своя оценка артиста важнее чужой тени
         t.ws.nearScores.set("mine", -20); t.ws.artistScores.set("mine", 10);
         check("your own opinion of an artist wins", t.wave._debug.nearTaste(["mine"]) === 0);
@@ -137,13 +144,69 @@ const cases = {
         const later = boot({ store: { ...store, [TASTE]: JSON.stringify({ ...saved, savedAt: Date.now() - 30 * 86400000 }) } });
         check("remembered after a restart and fades with time", Math.abs(later.near("x1") + 20 * Math.pow(0.97, 30)) < 0.05, later.near("x1").toFixed(2));
     },
+    async crowd() {
+        // Накопленный вкус: 15 любимых артистов с плюсом. Раньше они занимали всю волну целиком
+        const favs = Array.from({ length: 15 }, (_, i) => "fav" + i);
+        const run = async (plus, familiarity) => {
+            const t = boot({
+                settings: { batchSize: "32", artistVariety: "2", familiarity }, library: favs.map((f, i) => `l${i}@${f}`),
+                store: { [TASTE]: JSON.stringify({ v: 1, savedAt: Date.now(), artists: favs.map((f) => [f, plus]), dislikes: [], moods: {} }) },
+            });
+            let n = 0;
+            t.w.Spicetify.Platform.PlaylistAPI.getContents = async (uri) => {
+                const seed = decodeURIComponent(uri.replace("spotify:playlist:", "")), a = seed.split(":").pop();
+                const own = (i) => (i % 2 ? favs[(i * 7 + n) % 15] : "new" + (n % 90));
+                return { items: Array.from({ length: 50 }, (_, i) => song(`t${n++}@${seed.includes(":artist:") ? (i < 8 ? a : a + "-" + (i % 20)) : own(i)}`)) };
+            };
+            const q = await t.start();
+            const fresh = (list) => list.filter((x) => !/@fav\d+$/.test(x)).length;
+            return { q, all: fresh(q), first: fresh(q.slice(0, 6)), rel: q.filter((x) => x.includes("~")).length, text: t.wave._debug.statsText() };
+        };
+        for (const plus of [4, 10, 35, 100]) {
+            const r = await run(plus, "balanced");
+            check(`favourites at +${plus}: every third track is still a new artist`, r.q.length === 32 && r.all >= 10 && r.all <= 14 && r.first === 2, `${r.all} of ${r.q.length}, first six: ${r.first}, similar: ${r.rel}`);
+            if (plus === 35) {
+                check("similar artists really get into the wave", r.rel >= 5, String(r.rel));
+                check("«Подбор» shows how many new artists there are", new RegExp(`новых артистов: ${r.all} из 32`).test(r.text), r.text.slice(0, 220));
+            }
+        }
+        const more = await run(35, "discovery");
+        check("«Незнакомое»: half of the wave", more.all >= 15 && more.first === 3, `${more.all}, first six: ${more.first}`);
+        const fam = await run(35, "familiar");
+        check("«Любимое»: no places for strangers", fam.first === 0, String(fam.first));
+    },
+    async dislikeRules() {
+        const t = boot();
+        const s = (n) => Math.round(t.ws.artistScores.get(n) || 0);
+        const { dislikeArtists, artistTaste } = t.wave._debug;
+        dislikeArtists(["Main", "Guest"]);
+        check("a guest gets much less than the main artist", s("main") === -20 && s("guest") === -8, `${s("main")} ${s("guest")}`);
+        dislikeArtists(["Main"]); dislikeArtists(["Main"]);
+        check("three in a row is a full minus", s("main") === -100, String(s("main")));
+        for (const n of ["a", "b", "c"]) t.ws.artistScores.set(n, 35);
+        check("a plus has a ceiling, even for three favourites in one track", artistTaste(["a", "b", "c"], { source: "taste" }) === 30 && artistTaste(["a"], { source: "taste" }) === 30);
+        check("a minus has none", artistTaste(["main"], { source: "taste" }) === -100);
+    },
+    async oldTaste() {
+        // Память от 1.7.0: −60 за одно «Не то», −100 за два, минусы всем похожим
+        const old = { v: 1, savedAt: Date.now(), artists: [["once", -60], ["twice", -99.7], ["skipped", -24], ["liked", 35]], near: [["n1", -8], ["n2", 8]], moods: {} };
+        const store = { [TASTE]: JSON.stringify(old) };
+        const t = boot({ store });
+        const s = (x, n) => Math.round(x.ws.artistScores.get(n) || 0);
+        check("old minuses are softened once", s(t, "once") === -20 && s(t, "twice") === -50 && s(t, "skipped") === -24 && s(t, "liked") === 35, JSON.stringify([...t.ws.artistScores]));
+        check("old minuses of similar artists are dropped, pluses stay", !t.near("n1") && t.near("n2") === 8);
+        t.wave._debug.saveTaste();
+        const again = boot({ store: { ...store } });
+        check("a restart doesn't soften them again", s(again, "once") === -20 && s(again, "twice") === -50 && again.ws.dislikes.get("twice") === 2, JSON.stringify([...again.ws.dislikes]));
+    },
     async liked() {
         const t = boot();
         await t.start();
         const uri = t.cur(), name = artistOf(short([uri])[0]);
-        await sleep(20); t.st.liked.add(uri);
+        await sleep(20); t.st.liked.add(uri); t.ws.dislikes.set(name.toLowerCase(), 2);
         t.w.Spicetify.Player.next(); await sleep(80);
         check("♥ raises similar artists too", t.near(name + "~3") === 8, String(t.near(name + "~3")));
+        check("♥ forgives old «Не то» of the artist", !t.ws.dislikes.has(name.toLowerCase()));
     },
     async forget() {
         const t = boot();
