@@ -230,6 +230,7 @@
         refillInFlight: false,
         startToken: 0,           // номер запуска волны (фоновая дочистка старого запуска не трогает новый)
         reloadToken: 0,          // номер мягкой перестройки после «Больше такого» / «Не то» (побеждает последняя)
+        skipGuard: null,         // { from, uri, until, told } — после «Не то» новый трек несколько секунд нельзя пропустить
         pendingReplace: null,    // { anchorUri, uris } — свежая подборка, заменит треки после anchorUri
         bpmByUri: new Map(),      // uri -> BPM (для пульсации визуалайзера)
         statusText: "Настрой волну и жми на сферу",
@@ -2259,9 +2260,47 @@
         }
     }
 
+    // ---- После «Не то» следующий трек нельзя пропустить первые секунды ----
+    // Второе нажатие подряд попадало уже по новому треку: он пропускался, а от «Не то» ещё и блокировался на полгода.
+    // «Назад», выбор другой музыки и «Больше такого» работают как обычно.
+    const SKIP_GUARD_MS = 5000;
+    function armSkipGuard(from) {
+        const guard = { from, uri: from, until: Date.now() + SKIP_GUARD_MS, told: false };
+        waveState.skipGuard = guard;
+        refreshAfterGuard(guard);
+    }
+    function refreshAfterGuard(guard) {
+        setTimeout(() => { if (waveState.skipGuard === guard && overlayRefreshFn) overlayRefreshFn(); }, Math.max(0, guard.until - Date.now()) + 30);
+    }
+    // Сколько ещё миллисекунд держим трек (0 — пропускать можно)
+    function skipGuardLeft() {
+        const guard = waveState.skipGuard;
+        if (!guard || !waveState.active || (Spicetify.Player.data?.item?.uri || "") !== guard.uri) return 0;
+        return Math.max(0, guard.until - Date.now());
+    }
+    function refuseSkip() {
+        const left = skipGuardLeft();
+        if (!left) return false;
+        if (!waveState.skipGuard.told) {
+            waveState.skipGuard.told = true; // одно сообщение, сколько бы раз ни нажал
+            Spicetify.showNotification?.(`Волна: дай треку поиграть — пропустить можно через ${Math.ceil(left / 1000)} с`);
+        }
+        return true;
+    }
+    function followSkipGuard(prevUri, curUri, now) {
+        const guard = waveState.skipGuard;
+        if (!guard || curUri === guard.uri) return;
+        if (prevUri === guard.from && guard.uri === guard.from) {
+            guard.uri = curUri; // отсчёт — с начала нового трека
+            guard.until = now + SKIP_GUARD_MS;
+            refreshAfterGuard(guard);
+        } else waveState.skipGuard = null; // ушёл на другой трек сам
+    }
+
     function recordWaveFeedback(isPositive) {
         const item = Spicetify.Player.data?.item;
         if (!item?.uri) return;
+        if (!isPositive && refuseSkip()) return;
         const artists = Array.isArray(item.artists) ? item.artists.map((a) => a?.name).filter(Boolean) : [];
         nudgeArtists(artists, isPositive ? 35 : -60, false);
         waveState.explicitUris.add(item.uri);
@@ -2301,7 +2340,13 @@
                     softReloadWave(item.uri);
                 });
             }
+            waveState.skipGuard = null;
             Spicetify.Player.next();
+            if (waveState.active) {
+                armSkipGuard(item.uri);
+                // Spotify мог переключить трек сразу же, ещё до этой строки
+                followSkipGuard(item.uri, Spicetify.Player.data?.item?.uri || item.uri, Date.now());
+            }
             if (!exp) softReloadWave(item.uri);
         }
         if (overlayRefreshFn) overlayRefreshFn();
@@ -2412,6 +2457,7 @@
         const pausedMs = waveState.pausedMs + (waveState.pausedSince ? now - waveState.pausedSince : 0);
         const listenedMs = Math.max(0, now - waveState.lastTrackStartMs - pausedMs);
         const curUri = Spicetify.Player.data?.item?.uri || "";
+        followSkipGuard(prevUri, curUri, now);
 
         // Включил свой плейлист/альбом — волна отходит в сторону и больше ничего не перехватывает
         // (пока волна запускается, Spotify ещё может прислать событие от старого плейлиста — его не считаем)
@@ -2483,6 +2529,7 @@
         const origBack = Spicetify.Player.back;
         if (typeof origNext === "function" && typeof origBack === "function" && !origNext.__sfWave) {
             const wrappedNext = function (...args) {
+                if (refuseSkip()) return undefined;
                 if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(1, 0);
                 return origNext.apply(this, args);
@@ -2495,6 +2542,20 @@
             wrappedNext.__sfWave = wrappedBack.__sfWave = true;
             Spicetify.Player.next = wrappedNext;
             Spicetify.Player.back = wrappedBack;
+        }
+    } catch (_) {}
+    // Кнопка «Далее» самого Spotify идёт мимо Spicetify.Player.next — прямо в PlayerAPI.
+    // С аргументом — это выбор конкретного трека из очереди, его не трогаем.
+    try {
+        const api = Spicetify.Platform?.PlayerAPI;
+        const origSkip = api?.skipToNext;
+        if (typeof origSkip === "function" && !origSkip.__sfWave) {
+            const guardedSkip = function (...args) {
+                if (!args[0] && refuseSkip()) return Promise.resolve();
+                return origSkip.apply(this, args);
+            };
+            guardedSkip.__sfWave = true;
+            api.skipToNext = guardedSkip;
         }
     } catch (_) {}
 
@@ -3078,6 +3139,7 @@
             @keyframes sfMwAddPop { 0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(30, 215, 96, 0.6); } 40% { transform: scale(1.05); } 100% { transform: scale(1); box-shadow: 0 0 0 14px rgba(30, 215, 96, 0); } }
             @keyframes sfMwCheckIn { 0% { transform: scale(0) rotate(-30deg); } 70% { transform: scale(1.25); } 100% { transform: scale(1); } }
             .sf-mw-fb-btn.like:hover { background: rgba(30, 215, 96, 0.24); border-color: #1ed760; }
+            .sf-mw-held { opacity: 0.4; cursor: not-allowed !important; }
             .sf-mw-fb-btn.dislike:hover { background: rgba(244, 63, 94, 0.24); border-color: #f43f5e; }
 
             /* Секции настроек */
@@ -4049,6 +4111,10 @@
 
         // ---- Настройки ----
         const allRefreshers = [];
+        allRefreshers.push(() => {
+            const held = skipGuardLeft() > 0;
+            for (const b of [nextBtn, dislikeBtn]) b.classList.toggle("sf-mw-held", held);
+        });
 
         function onSettingChanged() {
             saveSettings(waveState.settings);
@@ -4531,5 +4597,5 @@
         return true;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, _debug: { saveTaste, expTuning, nearTaste, statsText: expStatsText } };
+    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { saveTaste, expTuning, nearTaste, statsText: expStatsText } };
 })();

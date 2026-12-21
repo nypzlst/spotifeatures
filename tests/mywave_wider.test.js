@@ -32,11 +32,11 @@ function boot({ settings = {}, library = ["lib0@Home"], store = {}, related = nu
         Player: {
             data: { item: null, context: { uri: "" } }, isPlaying: () => true, getProgress: () => 42000, getDuration: () => 200000,
             addEventListener: (ev, f) => { (st.ev[ev] = st.ev[ev] || []).push(f); }, removeEventListener() {}, playUri: async () => {}, pause() {},
-            next: () => { st.idx++; setCur(st.ctx[st.idx]); }, back: () => { st.idx--; setCur(st.ctx[st.idx]); },
+            next: () => { const go = () => { st.idx++; setCur(st.ctx[st.idx]); }; if (st.lag) st.lag(go); else go(); }, back: () => { st.idx--; setCur(st.ctx[st.idx]); },
         },
         Platform: {
             PlaylistAPI: { getContents: async (uri) => { const seed = decodeURIComponent(uri.replace("spotify:playlist:", "")); return { items: emptyRadio(seed) ? [] : radio(seed).map(song) }; } },
-            PlayerAPI: { play: async (ctx, _o, o) => { st.plays.push(o); st.ctx = ctx.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; st.ctxUri = ctx.uri; setCur(st.ctx[st.idx]); } },
+            PlayerAPI: { play: async (ctx, _o, o) => { st.plays.push(o); st.ctx = ctx.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; st.ctxUri = ctx.uri; setCur(st.ctx[st.idx]); }, async skipToNext(row) { st.native = (st.native || 0) + 1; if (row) setCur(row.uri); else { st.idx++; setCur(st.ctx[st.idx]); } } },
             LibraryAPI: { getTracks: async ({ offset, limit }) => ({ items: library.slice(offset, offset + limit).map(song), totalLength: library.length }), contains: async (uri) => [st.liked.has(uri)] },
             MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => [u, meta ? { 222: { bpm: meta.bpm }, 95: { energy: meta.energy, valence: 0.5 } } : {}])) },
         },
@@ -119,6 +119,7 @@ const cases = {
         check("the artist itself gets the full minus", t.ws.artistScores.get(badArtist.toLowerCase()) === -60);
         check("a similar artist is not blocked", !t.ws.blockedUris.has(T("x@" + badArtist + "~1")) && t.wave._debug.nearTaste([badArtist + "~1"]) === -8);
         await sleep(900);
+        t.wave.releaseSkipGuard();
         const good = t.cur(), goodArtist = artistOf(short([good])[0]);
         t.wave.feedback(true); t.wave.feedback(true); await sleep(60);
         check("«Больше такого» raises them, once per track", t.near(goodArtist + "~2") === 8, String(t.near(goodArtist + "~2")));
@@ -218,6 +219,62 @@ const cases = {
         other.w.Spicetify.Player.data = { item: song("z@Z"), context: { uri: "spotify:playlist:mine" } };
         await sleep(650);
         check("restarted with other music: old settings are back", !other.ws.active && other.ws.settings.mood === "chill" && other.ws.settings.expRef === null);
+    },
+    async guard() {
+        const t = boot({ settings: { batchSize: "40" } });
+        await t.start();
+        t.wave.open();
+        const P = t.w.Spicetify.Player, api = t.w.Spicetify.Platform.PlayerAPI;
+        const button = (cls) => t.w.document.querySelector(cls);
+        const held = () => t.w.document.querySelectorAll(".sf-mw-held").length;
+        const scores = () => JSON.stringify([...t.ws.artistScores]);
+        P.next(); await sleep(20);
+        const a = t.cur(); P.next(); await sleep(20);
+        check("without «Не то» you can flip through freely", t.cur() !== a && t.wave.skipGuardLeft() === 0 && held() === 0);
+        const bad = t.cur();
+        button(".sf-mw-fb-btn.dislike").click();
+        const kept = t.cur(), after = scores();
+        check("«Не то» switches the track and holds the new one", kept !== bad && t.wave.skipGuardLeft() > 4500, String(t.wave.skipGuardLeft()));
+        P.next(); await api.skipToNext(); button(".sf-mw-fb-btn.dislike").click(); t.wave.feedback(false);
+        check("no way to skip it: hotkey, Spotify's own button, second «Не то»", t.cur() === kept && !t.st.native);
+        check("the second «Не то» doesn't mark or block it", !t.ws.blockedUris.has(kept) && scores() === after);
+        check("one message, not one per press", t.st.notes.filter((n) => n.includes("дай треку поиграть")).length === 1, t.st.notes.slice(-1)[0]);
+        check("the buttons look unavailable", held() === 2);
+        await sleep(700); // подборка перестроилась, трек тот же
+        check("rebuilding the wave keeps the hold", t.cur() === kept && t.wave.skipGuardLeft() > 0);
+        t.ws.skipGuard.until = Date.now() - 1; await sleep(10);
+        await api.skipToNext(); await sleep(20);
+        check("after 5 seconds skipping works again", t.cur() !== kept && t.wave.skipGuardLeft() === 0 && t.st.native === 1);
+        await sleep(900);
+        // «Назад», трек из очереди и чужая музыка не блокируются
+        button(".sf-mw-fb-btn.dislike").click(); const k2 = t.cur();
+        P.back(); await sleep(20);
+        check("«назад» works and lifts the hold", t.cur() !== k2 && t.wave.skipGuardLeft() === 0);
+        await sleep(900);
+        t.wave.releaseSkipGuard(); button(".sf-mw-fb-btn.dislike").click();
+        await api.skipToNext({ uri: T("picked@Q") }); await sleep(20);
+        check("a track picked from the queue plays at once", t.cur() === T("picked@Q"));
+        await sleep(900);
+        button(".sf-mw-fb-btn.dislike").click();
+        await sleep(1500); // очередь после «Не то» пересобралась, но 5 секунд ещё не прошли
+        check("still held before switching away", t.wave.skipGuardLeft() > 0);
+        t.setCur(T("z@Z"), "spotify:playlist:mine"); await sleep(20);
+        const n = t.st.native; await api.skipToNext();
+        check("your own playlist is never held", !t.ws.active && t.st.native === n + 1);
+    },
+    async guardAsync() {
+        // Как в жизни: Spotify сообщает о смене трека с задержкой, второе нажатие приходит раньше неё
+        const t = boot();
+        await t.start();
+        const P = t.w.Spicetify.Player;
+        const bad = t.cur();
+        let pending = 0;
+        t.w.Spicetify.Platform.PlayerAPI.play = async () => {};
+        t.st.lag = (f) => { pending++; setTimeout(f, 150); };
+        t.wave.feedback(false); t.wave.feedback(false); P.next();
+        await sleep(400);
+        check("a double press marks one track and skips one track", t.st.ctx[t.st.idx - 1] === bad && [...t.ws.blockedUris.keys()].join() === bad && pending === 1, `${pending} ${[...t.ws.blockedUris.keys()].join()}`);
+        check("the hold starts when the new track starts", t.wave.skipGuardLeft() > 4600 && t.ws.skipGuard.uri === t.cur(), String(t.wave.skipGuardLeft()));
     },
     async menu() {
         const t = boot();

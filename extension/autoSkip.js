@@ -141,9 +141,15 @@
         setTimeout(() => {
             const cur = Spicetify.Player.data && Spicetify.Player.data.item;
             if (!cur || cur.uri !== item.uri) return;
-            try { Spicetify.Player.next(); } catch (_) {}
+            skipNow();
             if (settings.notify) Spicetify.showNotification?.(`⏭ Пропущено: ${label} — ${reason}`);
         }, 150);
+    }
+
+    // Пропуск по правилу важнее защиты «Моей волны» от случайного пропуска после «Не то»
+    function skipNow() {
+        try { window.__sfMyWave?.releaseSkipGuard?.(); } catch (_) {}
+        try { Spicetify.Player.next(); } catch (_) {}
     }
 
     Spicetify.Player.addEventListener("songchange", onSongChange);
@@ -245,7 +251,7 @@
                 commit();
                 Spicetify.PopupModal.hide();
                 Spicetify.showNotification?.(`«${name}» больше не будет играть`);
-                try { Spicetify.Player.next(); } catch (_) {}
+                skipNow();
             });
             wrap.append(banBtn);
         }

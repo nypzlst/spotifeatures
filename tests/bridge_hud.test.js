@@ -75,6 +75,7 @@ function world(opts = {}) {
                 }
                 return false;
             },
+            skipGuardLeft: () => opts.guardLeft || 0,
         };
     }
     w.eval(src);
@@ -116,6 +117,19 @@ function world(opts = {}) {
         await t.cmd("wave_dislike", 750);
         r = t.results().pop();
         check("dislike in wave -> wave switches track once", t.calls.next === 1 && r.header.includes("волна") && r.title === "Song 11" && r.positionMs === 0, JSON.stringify(r));
+    }
+    // --- сразу после «Не то»: новый трек не пропускается, всплывашка объясняет почему
+    {
+        const t = world({ wave: "active", guardLeft: 3400 });
+        await sleep(20);
+        await t.cmd("next_track");
+        let r = t.results().pop();
+        check("held track: next does nothing, HUD says how long", t.calls.next === 0 && r.header === "Дай треку поиграть · ещё 4 с" && r.title === "Song 1", JSON.stringify(r));
+        await t.cmd("wave_dislike");
+        r = t.results().pop();
+        check("held track: second dislike is ignored", t.calls.next === 0 && t.calls.wave.length === 0 && r.header.includes("Дай треку поиграть"));
+        await t.cmd("wave_like");
+        check("held track: like still works", t.calls.wave[0] === true);
     }
     // --- громкость
     {
