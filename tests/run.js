@@ -38,6 +38,7 @@ const TESTS = {
     "stats": [ext("listeningStats.js")],
     "theme_layers": [ext("themeStudio.js"), ext("sfCore.js")],
     "wincontrols": [ext("themeStudio.js"), ext("myWave.js")],
+    "ytm_inbox": [ext("ytmInbox.js")],
 };
 
 // --changed a.js b.js … : только тесты, которые читают эти файлы (для pre-commit).

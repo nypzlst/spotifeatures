@@ -255,7 +255,11 @@ function makeWorld(opts = {}) {
         t2.w.console.error("boom from test", new t2.w.Error("bad thing"));
         t2.w.console.warn("careful " + "x".repeat(1000));
         t2.w.__sfQuickAdd = { bridge: () => ({ websocket: true, http: false, active: true }) };
+        t2.w.Spicetify.LocalStorage.set("sf:ytmInbox_v1", JSON.stringify({ playlistId: "PLsecret123456", autoSync: true }));
+        t2.w.Spicetify.LocalStorage.set("sf:ytmInboxPool_v1", JSON.stringify({ items: [{ videoId: "vid1", title: "private song" }] }));
+        t2.w.Spicetify.LocalStorage.set("sf:ytmInboxApiKey_v1", "AIzaSECRET");
         const rep = await t2.w.__sfSettingsCenter.buildReport();
+        check("report: no YouTube key, playlist link or tracks", !/AIzaSECRET|PLsecret|private song/.test(rep) && /sf:ytmInbox_v1 = .*autoSync/.test(rep), rep.split("\n").filter((l) => /ytm/i.test(l)).join(" | "));
         check("report: versions", rep.includes("SpotiFeatures: " + t2.w.SFCore.release) && rep.includes("Spotify: 1.3.14.3042"), rep.split("\n").slice(0, 4).join(" | "));
         check("report: health results", rep.includes("── Самопроверка ──") && rep.includes("Поиск Spotify"));
         check("report: settings included", rep.includes("sqa:targetPlaylistUri = spotify:playlist:z"));

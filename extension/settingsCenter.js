@@ -36,6 +36,8 @@
         "spotifeatures:searchDropdownHistory",
         "sf:autoSkip_v1",
         "sf:buttonHub_v1",
+        "sf:ytmInbox_v1", // без ключа API: он хранится отдельно и в бэкап/отчёт не попадает
+        "sf:ytmInboxPool_v1",
     ];
 
     function injectStyles() {
@@ -411,8 +413,11 @@
         add();
         add("── Настройки ──");
         for (const key of ALLOWED_KEYS) {
-            const v = Spicetify.LocalStorage.get(key);
+            let v = Spicetify.LocalStorage.get(key);
             if (v === null || v === undefined || v === "") continue;
+            // Плейлист YouTube открыт всем, у кого есть ссылка, а отчёт отправляют другим
+            if (key === "sf:ytmInbox_v1") v = String(v).replace(/("playlistId":")[^"]+/, "$1скрыт");
+            if (key === "sf:ytmInboxPool_v1") v = `(список треков скрыт, ${String(v).length} симв.)`;
             add(`${key} = ${String(v).length > 600 ? String(v).slice(0, 600) + "… (" + String(v).length + " симв.)" : v}`);
         }
         add();

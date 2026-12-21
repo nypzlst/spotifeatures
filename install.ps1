@@ -32,7 +32,8 @@ $allExtensionFiles = @(
     "myWave.js",
     "listeningStats.js",
     "autoSkip.js",
-    "buttonHub.js"
+    "buttonHub.js",
+    "ytmInbox.js"
 )
 # --- Установка конкретной версии по git-тегу (откат) ---
 if ($Version) {
