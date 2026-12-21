@@ -217,7 +217,8 @@
         addBusy: false,
         artistScores: new Map(), // artistLower -> delta (-100 .. +100)
         blockedUris: new Map(),  // uri -> когда нажал «Не то»: такой трек волна больше не ставит
-        explicitUris: new Set(), // треки, о которых ты уже сказал прямо (лайк, F7, кнопки) — косвенные сигналы по ним не нужны
+        explicitUris: new Set(), // треки, о которых ты уже сказал прямо (♥, «Больше такого», «Не то») — косвенные сигналы по ним не нужны
+        playlistUris: new Set(), // добавленные в плейлист в этой сессии: слабый плюс уже засчитан, пропуск его не отменяет
         lastTrackUri: "",
         lastTrackStartMs: 0,
         lastTrackItem: null,     // { uri, artists, durationMs } — кто играл до смены трека
@@ -937,6 +938,7 @@
         waveState.artistScores.clear();
         waveState.blockedUris.clear();
         waveState.explicitUris.clear();
+        waveState.playlistUris.clear();
         expTuning.skips = [];
         // Историю в «Моей статистике» не стираем, но вкус по ней считаем заново с этого момента
         waveState.settings.historyFrom = Date.now();
@@ -1633,7 +1635,8 @@
     const SIGNAL_FINISHED = 4;      // дослушал почти до конца
     const SIGNAL_SKIP_EARLY = -8;   // пропустил в первые секунды
     const SIGNAL_SKIP_MID = -3;     // не дослушал и до половины
-    const SIGNAL_ADDED = 25;        // добавил в плейлист (F7, ⚡, «В плейлист») или лайкнул в Spotify
+    const SIGNAL_PLAYLIST = 6;      // добавил в плейлист (F7, ⚡, «В плейлист») — «на потом», а не «люблю»
+    const SIGNAL_LIKED = 25;        // лайкнул в Spotify (♥)
     const IMPLICIT_LIMIT = [-40, 30]; // косвенные сигналы не должны перевешивать кнопки
     function nudgeArtists(artists, delta, implicit) {
         for (const a of artists || []) {
@@ -1654,23 +1657,31 @@
         }
         return [];
     }
-    // Добавил в плейлист или лайкнул: плюс артисту, а если играла волна — ещё и новая отправная точка для неё
-    function recordTrackSaved(uri) {
+    // Лайкнул: плюс артисту, а если играла волна — ещё и новая отправная точка для неё
+    function recordTrackLiked(uri) {
         if (!uri || waveState.explicitUris.has(uri)) return;
         waveState.explicitUris.add(uri);
         waveState.blockedUris.delete(uri);
-        nudgeArtists(trackArtists(uri), SIGNAL_ADDED, false);
+        nudgeArtists(trackArtists(uri), SIGNAL_LIKED, false);
         if (waveState.active && (waveState.contextUris.includes(uri) || waveState.queuedUris.includes(uri))) {
             if (!waveState.boostedSeeds.includes(uri)) waveState.boostedSeeds.push(uri);
             expRecordFeedback(uri, true).catch(() => {});
         }
+    }
+    // Добавил в плейлист: только лёгкий плюс артисту для следующих подборок. Отправную точку, темп и энергию
+    // не меняем, треки впереди не трогаем: плейлист может быть черновиком, куда складывают всё подряд
+    function recordTrackInPlaylist(uri) {
+        if (!uri || waveState.playlistUris.has(uri)) return;
+        waveState.playlistUris.add(uri);
+        waveState.blockedUris.delete(uri);
+        if (!waveState.explicitUris.has(uri)) nudgeArtists(trackArtists(uri), SIGNAL_PLAYLIST, true);
     }
     // Трек волны закончился или его переключили
     function recordTrackLeft(uri, listenedMs) {
         const durationMs = (waveState.lastTrackItem?.uri === uri && waveState.lastTrackItem.durationMs) || waveState.expTrackInfo?.get(uri)?.durationMs || 0;
         const early = listenedMs > 2500 && listenedMs < 24000 && !(durationMs > 0 && listenedMs >= durationMs * 0.8);
         if (early) waveState.playedUris.add(uri);
-        if (waveState.explicitUris.has(uri)) return; // уже лайкнул/добавил — пропуск ничего не отменяет
+        if (waveState.explicitUris.has(uri) || waveState.playlistUris.has(uri)) return; // уже лайкнул/добавил — пропуск ничего не отменяет
         if (early) {
             nudgeArtists(trackArtists(uri), SIGNAL_SKIP_EARLY, true);
             expRecordSkip(uri).then((retuned) => {
@@ -1696,7 +1707,7 @@
         if (likedAtStart !== false || waveState.explicitUris.has(uri)) return;
         if (await isLikedInSpotify(uri) !== true) return;
         waveState.knownLibraryUris.add(uri);
-        recordTrackSaved(uri);
+        recordTrackLiked(uri);
     }
     // Новый трек пошёл: запоминаем его и обнуляем счётчик пауз
     function startTrackClock(uri, now = Date.now()) {
@@ -2160,7 +2171,8 @@
             }
             waveState.knownLibraryUris.add(item.uri);
             waveState.addedUris.add(item.uri);
-            recordTrackSaved(item.uri);
+            if (targetPlaylistUri()) recordTrackInPlaylist(item.uri);
+            else recordTrackLiked(item.uri); // цель — «Любимые треки»
         } catch (err) {
             console.warn("[MyWave] Add to playlist failed:", err);
             Spicetify.showNotification?.("Не удалось добавить трек в плейлист", true);
@@ -2188,7 +2200,10 @@
     window.addEventListener("sf:quickadd", (e) => {
         const d = e?.detail || {};
         if (!d.trackUri) return;
-        if (d.status === "added") recordTrackSaved(d.trackUri);
+        if (d.status === "added") {
+            if (String(d.targetUri || "").includes(":playlist:")) recordTrackInPlaylist(d.trackUri);
+            else recordTrackLiked(d.trackUri);
+        }
         const target = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
         if (d.targetUri && target && d.targetUri !== target) return;
         if (d.status === "added") {
