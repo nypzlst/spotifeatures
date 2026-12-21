@@ -1673,6 +1673,17 @@
         }
     }
 
+    // F7 из игры / кнопка ⚡ в плеере (quickAddPlaylist.js): кнопка «В плейлист» в пульте зеленеет
+    window.addEventListener("sf:quickadd", (e) => {
+        const d = e?.detail || {};
+        if (!d.trackUri) return;
+        const target = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
+        if (d.targetUri && target && d.targetUri !== target) return;
+        if (d.status === "added") waveState.addedUris.add(d.trackUri);
+        if (d.status === "added" || d.status === "duplicate") waveState.inTargetUris.add(d.trackUri);
+        if (overlayRefreshFn) overlayRefreshFn();
+    });
+
     // Автоматическая адаптация при ранних скипах и бесконечная подгрузка очереди
     Spicetify.Player.addEventListener("onplaypause", () => {
         if (overlayRefreshFn) overlayRefreshFn();
@@ -2171,6 +2182,10 @@
                 border: 1px solid rgba(255, 255, 255, 0.12);
                 box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
             }
+            /* Играет не волна: пульт не показывает чужой трек и кнопки, которые к нему не относятся */
+            .sf-mw-now.idle .sf-mw-transport,
+            .sf-mw-now.idle .sf-mw-actions,
+            .sf-mw-now.idle .sf-mw-ctl-btn:not(.play) { display: none; }
             .sf-mw-now-head {
                 display: flex;
                 align-items: center;
@@ -3133,6 +3148,12 @@
         playPauseBtn.title = "Пауза / Воспроизведение";
         playPauseBtn.innerHTML = SVG_PLAY;
         playPauseBtn.addEventListener("click", () => {
+            if (!isWaveTrackPlaying()) {
+                // Играет не волна — кнопка включает волну, а не чужой плейлист
+                if (waveState.active && waveState.needsReattach) reattachWave(0, 0);
+                else startOrRefreshWave();
+                return;
+            }
             Spicetify.Player.togglePlay();
             setTimeout(() => overlayRefreshFn && overlayRefreshFn(), 120);
         });
@@ -3649,14 +3670,33 @@
             expLine.style.display = s.experimental ? "" : "none";
             if (s.experimental) expLine.textContent = expStatsText();
 
-            const playing = Boolean(Spicetify.Player.isPlaying?.());
+            const playing = waveOn && Boolean(Spicetify.Player.isPlaying?.());
+            nowBox.classList.toggle("idle", !waveOn);
+            playPauseBtn.title = waveOn ? "Пауза / Воспроизведение" : "Включить волну";
             const wantIcon = playing ? "pause" : "play";
             if (playPauseBtn.dataset.icon !== wantIcon) {
                 playPauseBtn.dataset.icon = wantIcon;
                 playPauseBtn.innerHTML = playing ? SVG_PAUSE : SVG_PLAY;
             }
 
-            const item = Spicetify.Player.data?.item;
+            const item = waveOn ? Spicetify.Player.data?.item : null;
+            if (!waveOn) {
+                // Чужой трек (плейлист, альбом) в пульте волны не показываем
+                if (nowImg.dataset.cov) {
+                    nowImg.dataset.cov = "";
+                    nowImg.removeAttribute("src");
+                    bgCover.removeAttribute("src");
+                }
+                nowTag.textContent = "Моя волна";
+                nowTitle.textContent = waveState.active ? "Волна на паузе" : "Волна не играет";
+                nowArtist.textContent = Spicetify.Player.data?.item
+                    ? "Сейчас играет другая музыка — нажми ▶, чтобы вернуться в волну"
+                    : "Нажми ▶, чтобы запустить волну";
+                if (fsTitle) {
+                    fsTitle.textContent = nowTitle.textContent;
+                    fsArtist.textContent = "";
+                }
+            }
             if (item) {
                 const cov = extractCover(item);
                 if (cov && nowImg.dataset.cov !== cov) {

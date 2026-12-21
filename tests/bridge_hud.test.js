@@ -55,11 +55,11 @@ function world(opts = {}) {
             getMute: () => muted,
             toggleMute: () => { muted = !muted; },
         },
-        Platform: { PlaylistAPI: {}, RootlistAPI: { getContents: async () => ({ items: [] }) }, LibraryAPI: {} },
+        Platform: { PlaylistAPI: opts.playlistApi || {}, RootlistAPI: { getContents: async () => ({ items: [] }) }, LibraryAPI: {} },
         PopupModal: { display() {} },
         Playbar: { Button: function () { this.register = () => {}; } },
         ContextMenu: { Item: function () { this.register = () => {}; } },
-        LocalStorage: { get: () => null, set() {} },
+        LocalStorage: { get: (k) => (opts.store || {})[k] ?? null, set() {} },
         URI: { isPlaylistV1OrV2: () => false },
         Queue: { nextTracks: [] },
         Keyboard: { registerShortcut() {} },
@@ -166,6 +166,22 @@ function world(opts = {}) {
         const pb = t.results().filter((m) => m.status === "playback");
         check("hotkey next: playback HUD only, auto suppressed", np.length === 1 && pb.length === 1 && pb[0].kind === "next" && pb[0].header === "Следующий трек", JSON.stringify(pb));
         global.Date.now = realNow;
+    }
+    // --- F7 (quick_add): сообщает пульту волны, чтобы кнопка «В плейлист» позеленела
+    {
+        const playlist = ["spotify:track:old"];
+        const t = world({
+            store: { "sqa:targetPlaylistUri": "spotify:playlist:target", "sqa:targetPlaylistName": "Солянка" },
+            playlistApi: { getContents: async () => ({ items: playlist.map((uri) => ({ uri })) }), add: async (pl, uris) => { playlist.push(...uris); } },
+        });
+        const events = [];
+        t.w.addEventListener("sf:quickadd", (e) => events.push(e.detail));
+        await sleep(20);
+        await t.cmd("quick_add");
+        check("F7 adds the track", playlist.includes("spotify:track:1"), playlist.join(","));
+        check("F7 announces sf:quickadd «added» with track and playlist", events.length === 1 && events[0].status === "added" && events[0].trackUri === "spotify:track:1" && events[0].targetUri === "spotify:playlist:target", JSON.stringify(events));
+        await t.cmd("quick_add");
+        check("F7 on a track already there announces «duplicate»", events.length === 2 && events[1].status === "duplicate" && events[1].trackUri === "spotify:track:1", JSON.stringify(events[1]));
     }
     console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
     process.exit(failures ? 1 : 0);
