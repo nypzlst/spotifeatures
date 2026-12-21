@@ -1,6 +1,6 @@
 {
   "name": "spotifeatures",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "private": true,
   "description": "SpotiFeatures — Spicetify extensions + Windows tray agent for Spotify Desktop",
   "scripts": {
