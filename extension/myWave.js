@@ -202,6 +202,8 @@
         lastTrackStartMs: 0,
         refillInFlight: false,
         startToken: 0,           // номер запуска волны (фоновая дочистка старого запуска не трогает новый)
+        reloadToken: 0,          // номер мягкой перестройки после «Больше такого» / «Не то» (побеждает последняя)
+        pendingReplace: null,    // { anchorUri, uris } — свежая подборка, заменит треки после anchorUri
         bpmByUri: new Map(),      // uri -> BPM (для пульсации визуалайзера)
         statusText: "Настрой волну и жми на сферу",
     };
@@ -1403,6 +1405,8 @@
         waveState.active = false;
         waveState.needsReattach = false;
         waveState.pendingUris = [];
+        waveState.pendingReplace = null;
+        waveState.reloadToken++;
         waveState.dirty = false;
         clearWaveSession();
         waveState.statusText = reason || "Волна на паузе — ты включил другую музыку. Жми на сферу, чтобы вернуться";
@@ -1468,6 +1472,8 @@
         try {
             const batchSize = Math.min(60, Math.max(10, parseInt(waveState.settings.batchSize, 10) || 32));
             const startToken = ++waveState.startToken;
+            waveState.pendingReplace = null;
+            waveState.reloadToken++;
             waveState.refillInFlight = false; // фоновая дочистка прошлого запуска больше не держит подгрузку
             // Быстрый старт: играем, как только проверены первые треки; остальные дочищаем в фоне
             const batch = await buildWaveBatch(waveState.settings, batchSize, { quickCount: QUICK_START_COUNT });
@@ -1549,6 +1555,99 @@
         }
     }
 
+    // Мягкая перестройка после «Больше такого» / «Не то»: текущий трек доигрывает, история для «назад»
+    // остаётся, а треки впереди (подобранные до отзыва) заменяются свежей подборкой с учётом отзыва.
+    // Сразу после «Не то» (новый трек только начался) переходим на свежую подборку сразу,
+    // иначе — на следующей смене трека, чтобы не дёргать песню посреди.
+    const SOFT_RELOAD_JUMP_MS = 15000;
+    async function softReloadWave(anchorUri) {
+        if (!waveState.active || !anchorUri) return false;
+        if (!isWaveContextActive()) {
+            // Волна идёт запасным путём (playUri + очередь) — заменить очередь нельзя, просто подкачиваем
+            refillWaveInBackground();
+            return false;
+        }
+        const token = ++waveState.reloadToken;
+        const startToken = waveState.startToken;
+        const stale = () => token !== waveState.reloadToken || startToken !== waveState.startToken || !waveState.active;
+        try {
+            const size = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
+            const batch = await buildWaveBatch(waveState.settings, size, { quickCount: QUICK_START_COUNT });
+            if (stale() || !batch.length) return false;
+            for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
+            waveState.pendingReplace = { anchorUri, uris: batch.map((t) => t.uri).filter((u) => u !== anchorUri) };
+            const curUri = Spicetify.Player.data?.item?.uri || "";
+            if (curUri !== anchorUri && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_JUMP_MS) {
+                await applyWaveReplacement();
+            }
+            waveState.statusText = waveState.pendingReplace
+                ? "Волна перестроена под отзыв — свежие треки со следующего"
+                : "Волна перестроена под отзыв";
+            if (typeof batch.continueInBackground === "function") {
+                batch.continueInBackground()
+                    .then(async (more) => {
+                        if (stale() || !more.length) return;
+                        for (const t of more) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
+                        if (waveState.pendingReplace) {
+                            const have = new Set(waveState.pendingReplace.uris);
+                            waveState.pendingReplace.uris.push(...more.map((t) => t.uri).filter((u) => !have.has(u)));
+                        } else if (isWaveContextActive()) {
+                            await appendWaveBatch(more);
+                        }
+                    })
+                    .catch((err) => console.warn("[MyWave] soft reload background failed:", err));
+            }
+            return true;
+        } catch (err) {
+            console.warn("[MyWave] soft reload failed:", err);
+            return false;
+        } finally {
+            if (overlayRefreshFn) overlayRefreshFn();
+        }
+    }
+
+    // Заменить треки после anchorUri свежей подборкой
+    async function applyWaveReplacement() {
+        const rep = waveState.pendingReplace;
+        if (!rep || waveState.contextRebuilding) return false;
+        if (!isWaveContextActive()) { waveState.pendingReplace = null; return false; }
+        const ctx = waveState.contextUris;
+        const curUri = Spicetify.Player.data?.item?.uri || "";
+        const anchorIdx = ctx.lastIndexOf(rep.anchorUri);
+        const curIdx = ctx.lastIndexOf(curUri);
+        if (anchorIdx < 0 || curIdx < 0) { waveState.pendingReplace = null; return false; }
+        const start = Math.max(0, Math.min(anchorIdx, curIdx) - 40); // до 40 треков истории для «назад»
+        const kept = ctx.slice(start, anchorIdx + 1);
+        const keptSet = new Set(kept);
+        const fresh = rep.uris.filter((u) => !keptSet.has(u) && u !== curUri);
+        if (!fresh.length) { waveState.pendingReplace = null; return false; }
+        const list = kept.concat(fresh);
+        let index, seekMs;
+        if (curIdx > anchorIdx) {
+            // Играет трек из старой очереди (только что начался) — сразу на первый свежий
+            index = kept.length;
+            seekMs = 0;
+            waveState.dislikeHandledUri = curUri; // это не ранний скип, а перестройка
+        } else {
+            index = curIdx - start;
+            seekMs = Number(Spicetify.Player.getProgress?.()) || 0;
+        }
+        waveState.contextRebuilding = true;
+        waveState.pendingReplace = null; // смена трека от нашего же переключения не должна применять её второй раз
+        try {
+            const ok = await playWaveContext(list, index, seekMs);
+            if (ok) {
+                waveState.pendingUris = [];
+                waveState.queuedUris = list.slice();
+            } else if (!waveState.pendingReplace) {
+                waveState.pendingReplace = rep;
+            }
+            return ok;
+        } finally {
+            setTimeout(() => { waveState.contextRebuilding = false; }, 800);
+        }
+    }
+
     function recordWaveFeedback(isPositive) {
         const item = Spicetify.Player.data?.item;
         if (!item?.uri) return;
@@ -1579,9 +1678,9 @@
                 expRecordFeedback(item.uri, true).then((snap) => {
                     waveState.statusText = `Запомнил! Больше похожего на «${item.name || "трек"}»${describe(snap)}`;
                     if (overlayRefreshFn) overlayRefreshFn();
-                    if (waveState.active) refillWaveInBackground();
+                    softReloadWave(item.uri);
                 });
-            } else if (waveState.active) refillWaveInBackground();
+            } else softReloadWave(item.uri);
         } else {
             waveState.statusText = `Пропущено — подстраиваю волну дальше`;
             Spicetify.showNotification?.("Волна: учту, меньше такого");
@@ -1590,12 +1689,13 @@
                 // «Не то» всегда считается скипом, сколько бы трек ни играл
                 waveState.dislikeHandledUri = item.uri;
                 Promise.all([expRecordFeedback(item.uri, false), expRecordSkip(item.uri)]).then(([snap]) => {
-                    waveState.statusText = `Меньше такого${describe(snap)} — подстраиваю волну`;
+                    waveState.statusText = `Меньше такого${describe(snap)} — перестраиваю волну`;
                     if (overlayRefreshFn) overlayRefreshFn();
-                    if (waveState.active) refillWaveInBackground();
+                    softReloadWave(item.uri);
                 });
             }
             Spicetify.Player.next();
+            if (!exp) softReloadWave(item.uri);
         }
         if (overlayRefreshFn) overlayRefreshFn();
     }
@@ -1730,7 +1830,19 @@
             waveState.lastTrackStartMs = now;
             waveState.playedUris.add(curUri);
         }
-        if (waveState.active && waveState.pendingUris.length && prevUri !== curUri && !waveState.needsReattach) {
+        if (waveState.active && waveState.pendingReplace && prevUri !== curUri && !waveState.needsReattach) {
+            const switchedTo = curUri;
+            applyWaveReplacement().then((ok) => {
+                if (ok) return;
+                if (waveState.pendingReplace && waveState.contextRebuilding) {
+                    // Очередь только что пересобиралась — пробуем ещё раз, если трек тот же и только начался
+                    setTimeout(() => {
+                        const still = (Spicetify.Player.data?.item?.uri || "") === switchedTo;
+                        if (still && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_JUMP_MS) applyWaveReplacement();
+                    }, 900);
+                } else if (waveState.pendingUris.length) applyPendingWaveTracks(0);
+            });
+        } else if (waveState.active && waveState.pendingUris.length && prevUri !== curUri && !waveState.needsReattach) {
             applyPendingWaveTracks(0);
         }
         if (waveState.active && prevUri !== curUri) saveWaveSession();
