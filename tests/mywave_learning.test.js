@@ -120,10 +120,12 @@ const cases = {
         const down = await run("chill", { bpm: 108, energy: 0.5 });
         check("chill: two skips of lively tracks lower tempo and energy", down.tune.bpmShift < 0 && down.tune.energyShift < 0, `${down.tune.bpmShift} ${down.tune.energyShift}`);
         check("skips rebuild what is ahead instead of appending to the end", Boolean(down.t.ws.pendingReplace) && down.t.st.plays === down.plays, `pending=${down.t.ws.pendingReplace?.uris.length} plays=${down.plays}→${down.t.st.plays} status=${down.t.ws.statusText}`);
+        const nextOld = down.t.st.ctx[down.t.st.idx + 1];
         down.t.w.Spicetify.Player.next(); await sleep(50);
+        check("a rebuild after skips doesn't cut off the track that has started", down.t.w.Spicetify.Player.data.item.uri === nextOld);
         const ahead = down.t.st.ctx.slice(down.t.st.idx);
         const fresh = down.t.ws.contextUris.slice(down.t.st.idx);
-        check("after the next track the rebuilt pick is playing", down.t.st.plays === down.plays + 1 && ahead.length >= 6 && ahead.join() === fresh.join() && ahead.join() !== down.old.join(), short(ahead).join(","));
+        check("after it comes the rebuilt pick", down.t.st.plays === down.plays + 1 && ahead.length >= 6 && ahead.join() === fresh.join() && ahead.join() !== down.old.join(), short(ahead).join(","));
         const up = await run("energy", { bpm: 116, energy: 0.66 });
         check("energy: two skips of slow tracks still raise them", up.tune.bpmShift > 0 && up.tune.energyShift > 0, `${up.tune.bpmShift} ${up.tune.energyShift}`);
         const mid = await run("chill", { bpm: 86, energy: 0.28 });

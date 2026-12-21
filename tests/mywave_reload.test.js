@@ -59,25 +59,39 @@ const uri = () => w.Spicetify.Player.data.item.uri;
     await sleep(400);
     check("like: song keeps playing (no context restart mid-song)", P.plays.length === plays && uri() === liked, `plays ${plays}→${P.plays.length}`);
     check("like: fresh tracks prepared", ws.pendingReplace && ws.pendingReplace.uris.length > 0, JSON.stringify(ws.pendingReplace && ws.pendingReplace.uris.length));
+    const nextOld = P.ctx[P.idx + 1];
     w.Spicetify.Player.next(); await sleep(100);
-    check("like: next track comes from the fresh pick, not the old queue", P.plays.length === plays + 1 && !oldAhead.has(uri()), `cur=${cur()} plays=${P.plays.length}`);
-    const ahead = P.ctx.slice(P.idx);
-    check("like: none of the old queue is left ahead", ahead.every((u) => !oldAhead.has(u)), ahead.filter((u) => oldAhead.has(u)).join(","));
+    const started = uri();
+    check("like: the track that has started is not cut off", P.plays.length === plays + 1 && oldAhead.has(started) && started === nextOld, `cur=${cur()} plays=${P.plays.length}`);
+    const ahead = P.ctx.slice(P.idx + 1);
+    check("like: everything after it is fresh", ahead.length > 0 && ahead.every((u) => !oldAhead.has(u)), ahead.filter((u) => oldAhead.has(u)).join(","));
     check("like: liked track stays right behind (history kept)", P.ctx[P.idx - 1] === liked && P.ctx.indexOf(liked) > 0);
     w.Spicetify.Player.back(); await sleep(50);
     check("like: back returns to the liked track", uri() === liked, cur());
     w.Spicetify.Player.next(); await sleep(1000);
 
-    // --- «Не то»: сразу следующий трек, и он уже из свежей подборки
+    // --- «Не то»: сразу следующий трек; он начался — значит, доиграет, а за ним уже свежая подборка
     const disliked = uri();
     const oldAhead2 = new Set(P.ctx.slice(P.ctx.indexOf(disliked) + 1));
     plays = P.plays.length;
     btn("Не то").click();
-    check("dislike: skips at once", uri() !== disliked);
+    const afterDislike = uri();
+    check("dislike: skips at once", afterDislike !== disliked);
+    w.Spicetify.Player.getProgress = () => 4000;
     await sleep(500);
-    check("dislike: jumped into the fresh pick", P.plays.length === plays + 1 && !oldAhead2.has(uri()) && uri() !== disliked, `cur=${cur()} plays ${plays}→${P.plays.length}`);
-    check("dislike: fresh track starts from the beginning", (P.plays[P.plays.length - 1].seekTo || 0) === 0);
+    check("dislike: the track that has started keeps playing", P.plays.length === plays + 1 && uri() === afterDislike, `cur=${cur()} plays ${plays}→${P.plays.length}`);
+    check("dislike: it continues from the same position", P.plays[P.plays.length - 1].seekTo === 4000, String(P.plays[P.plays.length - 1].seekTo));
+    const ahead2 = P.ctx.slice(P.idx + 1);
+    check("dislike: everything after it is fresh", ahead2.length > 0 && ahead2.every((u) => !oldAhead2.has(u)), ahead2.filter((u) => oldAhead2.has(u)).join(","));
+    check("dislike: no minus to the artist of the kept track", !(ws.artistScores.get(afterDislike) < 0));
     check("dislike: disliked track kept in history", P.ctx[P.idx - 1] === disliked);
+    // Случай из жизни: после «Не то» успел переключить ещё раз — начавшийся трек всё равно не обрывается
+    await sleep(1000);
+    btn("Не то").click();
+    w.Spicetify.Player.next();
+    const second = uri();
+    await sleep(500);
+    check("dislike + quick next: the second track isn't cut off either", uri() === second, cur());
     await sleep(1000);
 
     // --- свой плейлист: отложенная перестройка отменяется

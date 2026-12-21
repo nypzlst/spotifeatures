@@ -1984,9 +1984,10 @@
 
     // Мягкая перестройка после «Больше такого» / «Не то»: текущий трек доигрывает, история для «назад»
     // остаётся, а треки впереди (подобранные до отзыва) заменяются свежей подборкой с учётом отзыва.
-    // Сразу после «Не то» (новый трек только начался) переходим на свежую подборку сразу,
-    // иначе — на следующей смене трека, чтобы не дёргать песню посреди.
-    const SOFT_RELOAD_JUMP_MS = 15000;
+    // Начавшийся трек не обрываем никогда, даже если он из старой подборки: он доигрывает, свежие идут за ним.
+    // После «Не то» очередь меняем, пока новый трек в самом начале; иначе — на следующей смене трека,
+    // чтобы не дёргать песню посреди.
+    const SOFT_RELOAD_EARLY_MS = 15000;
     async function softReloadWave(anchorUri) {
         if (!waveState.active || !anchorUri) return false;
         if (!isWaveContextActive()) {
@@ -2004,12 +2005,12 @@
             for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
             waveState.pendingReplace = { anchorUri, uris: batch.map((t) => t.uri).filter((u) => u !== anchorUri) };
             const curUri = Spicetify.Player.data?.item?.uri || "";
-            if (curUri !== anchorUri && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_JUMP_MS) {
-                await applyWaveReplacement();
+            if (curUri !== anchorUri && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_EARLY_MS) {
+                await applyWaveReplacement(Number(Spicetify.Player.getProgress?.()) || 0);
             }
             waveState.statusText = waveState.pendingReplace
-                ? "Волна перестроена под отзыв — свежие треки со следующего"
-                : "Волна перестроена под отзыв";
+                ? "Волна перестроена под отзыв — свежие треки через один"
+                : "Волна перестроена под отзыв — свежие треки со следующего";
             if (typeof batch.continueInBackground === "function") {
                 batch.continueInBackground()
                     .then(async (more) => {
@@ -2033,8 +2034,8 @@
         }
     }
 
-    // Заменить треки после anchorUri свежей подборкой
-    async function applyWaveReplacement() {
+    // Заменить всё, что впереди, свежей подборкой. То, что играет сейчас, остаётся играть с позиции seekMs
+    async function applyWaveReplacement(seekMs = 0) {
         const rep = waveState.pendingReplace;
         if (!rep || waveState.contextRebuilding) return false;
         if (!isWaveContextActive()) { waveState.pendingReplace = null; return false; }
@@ -2044,25 +2045,15 @@
         const curIdx = ctx.lastIndexOf(curUri);
         if (anchorIdx < 0 || curIdx < 0) { waveState.pendingReplace = null; return false; }
         const start = Math.max(0, Math.min(anchorIdx, curIdx) - 40); // до 40 треков истории для «назад»
-        const kept = ctx.slice(start, anchorIdx + 1);
+        const kept = ctx.slice(start, Math.max(anchorIdx, curIdx) + 1);
         const keptSet = new Set(kept);
-        const fresh = rep.uris.filter((u) => !keptSet.has(u) && u !== curUri);
+        const fresh = rep.uris.filter((u) => !keptSet.has(u));
         if (!fresh.length) { waveState.pendingReplace = null; return false; }
         const list = kept.concat(fresh);
-        let index, seekMs;
-        if (curIdx > anchorIdx) {
-            // Играет трек из старой очереди (только что начался) — сразу на первый свежий
-            index = kept.length;
-            seekMs = 0;
-            waveState.dislikeHandledUri = curUri; // это не ранний скип, а перестройка
-        } else {
-            index = curIdx - start;
-            seekMs = Number(Spicetify.Player.getProgress?.()) || 0;
-        }
         waveState.contextRebuilding = true;
         waveState.pendingReplace = null; // смена трека от нашего же переключения не должна применять её второй раз
         try {
-            const ok = await playWaveContext(list, index, seekMs);
+            const ok = await playWaveContext(list, curIdx - start, seekMs);
             if (ok) {
                 waveState.pendingUris = [];
                 waveState.queuedUris = list.slice();
@@ -2270,7 +2261,7 @@
                     // Очередь только что пересобиралась — пробуем ещё раз, если трек тот же и только начался
                     setTimeout(() => {
                         const still = (Spicetify.Player.data?.item?.uri || "") === switchedTo;
-                        if (still && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_JUMP_MS) applyWaveReplacement();
+                        if (still && Date.now() - waveState.lastTrackStartMs < SOFT_RELOAD_EARLY_MS) applyWaveReplacement(Number(Spicetify.Player.getProgress?.()) || 0);
                     }, 900);
                 } else if (waveState.pendingUris.length) applyPendingWaveTracks(0);
             });
