@@ -136,7 +136,25 @@
     // Пометки особых версий в названии трека
     const QUICK_START_COUNT = 6; // столько треков проверяем до старта волны, остальное — в фоне
     const SPEED_VERSION_RE = /(^|[^a-zа-яё0-9])(sped\s*up|speed\s*up|slowed|nightcore|daycore|reverb(ed)?)([^a-zа-яё0-9]|$)/i;
-    const NON_ORIGINAL_RE = /(^|[^a-zа-яё0-9])(remix|rmx|live|cover|karaoke|acoustic|mashup|bootleg|8d|bass\s*boosted|instrumental|acapella|a\s*cappella)([^a-zа-яё0-9]|$)/i;
+    const NON_ORIGINAL_RE = /(^|[^a-zа-яё0-9])(remix|rmx|live|cover|karaoke|acoustic|mashup|bootleg|8d|bass\s*boosted|instrumental|acapella|a\s*cappella|hardtekk?|tekk|hardtechno)([^a-zа-яё0-9]|$)/i;
+    // Жанровые пометки пересборки — только в скобках или после « - » («Song (Hardstyle)», «Song - Techno Version»),
+    // чтобы не задеть обычные названия вроде «Flip» или «House of Memories»
+    const VERSION_TAG_RE = /(^|[^a-zа-яё0-9])(hardstyle|hard\s*techno|techno|phonk|jersey(\s*club)?|drill|house|trap|dnb|drum\s*(and|&|n)\s*bass|edm|vip|flip|rework|re-?edit|bootleg|frenchcore|speedcore|gabber|hardcore)([^a-zа-яё0-9]|$)/i;
+    function versionTags(name) {
+        const s = String(name || "");
+        const parts = [...s.matchAll(/[(\[]([^)\]]*)[)\]]/g)].map((m) => m[1]);
+        const dash = s.indexOf(" - ");
+        if (dash >= 0) parts.push(s.slice(dash + 3));
+        return parts.join(" | ");
+    }
+    // Не оригинал: ускоренные/замедленные, ремиксы, кавер-версии и жанровые пересборки (хардтек и т. п.)
+    function isNonOriginalVersion(tr) {
+        const name = String(tr?.name || "");
+        if (SPEED_VERSION_RE.test(name) || NON_ORIGINAL_RE.test(name) || VERSION_TAG_RE.test(versionTags(name))) return true;
+        // Хардтек-пересборки часто выходят от «артистов» с этим словом в имени
+        const artists = (tr?.artists || []).map((a) => (typeof a === "string" ? a : a?.name || "")).join(" | ");
+        return /(^|[^a-zа-яё0-9])(hardtekk?|tekk)([^a-zа-яё0-9]|$)/i.test(artists);
+    }
 
     function loadSettings() {
         const defaults = {
@@ -283,7 +301,7 @@
         if (settings.familiarity === "strict" && isKnownTrack(tr.uri)) return false;
         if (settings.explicit === "clean" && tr.isExplicit) return false;
         if (settings.versions === "noSpeed" && SPEED_VERSION_RE.test(tr.name)) return false;
-        if (settings.versions === "original" && (SPEED_VERSION_RE.test(tr.name) || NON_ORIGINAL_RE.test(tr.name))) return false;
+        if (settings.versions === "original" && isNonOriginalVersion(tr)) return false;
         // Правила авто-скипа: то, что всё равно пропустится, в волну не берём
         try { if (window.__sfAutoSkip?.shouldExclude?.(tr)) return false; } catch (_) {}
         return true;
@@ -1036,19 +1054,46 @@
         return result;
     }
 
-    // Финальный отбор: не больше maxPerArtist треков одного артиста (artistCount можно продолжать между пачками)
+    // Все артисты трека (с фитами), в нижнем регистре
+    function artistKeys(tr) {
+        return (tr?.artists || [])
+            .map((a) => String(typeof a === "string" ? a : a?.name || "").trim().toLowerCase())
+            .filter(Boolean);
+    }
+
+    // Финальный отбор: не больше maxPerArtist треков одного артиста — считаем всех артистов трека,
+    // включая фиты (artistCount продолжается между пачками и заранее учитывает треки, что уже в волне)
     function pickVerified(verified, desiredCount, maxPerArtist, artistCount) {
         const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.unchecked);
         const picked = [];
         for (const tr of finalOrder) {
             if (picked.length >= desiredCount) break;
-            const a = (tr.artists[0] || "").toLowerCase();
-            const c = artistCount.get(a) || 0;
-            if (a && c >= maxPerArtist) continue;
-            artistCount.set(a, c + 1);
+            const keys = artistKeys(tr);
+            if (keys.some((a) => (artistCount.get(a) || 0) >= maxPerArtist)) continue;
+            for (const a of keys) artistCount.set(a, (artistCount.get(a) || 0) + 1);
             picked.push(tr);
         }
         return picked;
+    }
+
+    // Сколько раз каждый артист уже звучит рядом: недавняя история и то, что стоит впереди
+    function seedArtistCount(uris) {
+        const counts = new Map();
+        for (const uri of uris || []) {
+            const info = waveState.expTrackInfo?.get(uri);
+            for (const a of artistKeys(info)) counts.set(a, (counts.get(a) || 0) + 1);
+        }
+        return counts;
+    }
+
+    // Треки волны рядом с текущим: до 15 сыгранных + (для подкачки) всё, что впереди
+    function recentWaveUris(includeAhead) {
+        const list = waveState.queuedUris || [];
+        const cur = Spicetify.Player.data?.item?.uri || "";
+        let idx = list.lastIndexOf(cur);
+        if (idx < 0) idx = list.lastIndexOf(waveState.lastTrackUri);
+        if (idx < 0) return includeAhead ? list.slice(-40) : [];
+        return list.slice(Math.max(0, idx - 15), includeAhead ? list.length : idx + 1);
     }
 
     function rememberPicked(picked, tg) {
@@ -1151,8 +1196,13 @@
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
         const firstNeed = quickCount || desiredCount;
         const verified = await verifyByAnalysis(ordered, tg, firstNeed);
-        const artistCount = new Map();
-        const picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+        let artistCount = seedArtistCount(opts.recentUris);
+        let picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+        if (!picked.length && artistCount.size) {
+            // Все кандидаты — артисты, что только что звучали: лучше повтор, чем оборванная волна
+            artistCount = new Map();
+            picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+        }
         rememberPicked(picked, tg);
 
         const known = candidates.filter((t) => t.bpm > 0).length;
@@ -1539,7 +1589,7 @@
         waveState.refillInFlight = true;
         try {
             const refillSize = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
-            const batch = await buildWaveBatch(waveState.settings, refillSize);
+            const batch = await buildWaveBatch(waveState.settings, refillSize, { recentUris: recentWaveUris(true) });
             if (batch.length && isWaveContextActive()) {
                 await appendWaveBatch(batch);
             } else if (batch.length && waveState.active && !isUserContext() && waveState.queuedUris.includes(Spicetify.Player.data?.item?.uri || "") && typeof Spicetify.Platform.PlayerAPI?.addToQueue === "function") {
@@ -1572,7 +1622,7 @@
         const stale = () => token !== waveState.reloadToken || startToken !== waveState.startToken || !waveState.active;
         try {
             const size = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
-            const batch = await buildWaveBatch(waveState.settings, size, { quickCount: QUICK_START_COUNT });
+            const batch = await buildWaveBatch(waveState.settings, size, { quickCount: QUICK_START_COUNT, recentUris: recentWaveUris(false) });
             if (stale() || !batch.length) return false;
             for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
             waveState.pendingReplace = { anchorUri, uris: batch.map((t) => t.uri).filter((u) => u !== anchorUri) };
