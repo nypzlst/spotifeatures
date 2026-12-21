@@ -423,6 +423,56 @@
         return { items: items.slice(0, 50), historyDays, readyInDays: Math.max(0, FORGOT_DAYS - historyDays) };
     }
 
+    // Память для «Моей волны»: что слушал, что пропускал и какие артисты нравятся.
+    // affinityFrom — «Забыть всё» в волне: вкус (plays/skips/артисты) считаем только после этого момента,
+    // а сам факт «уже слышал» (seen/heard/lastTs) остаётся — иначе «Только новое» снова принесёт старое.
+    const TASTE_HALF_LIFE_DAYS = 60;
+    function computeTaste(records, now = Date.now(), affinityFrom = 0) {
+        const tracks = new Map();
+        const sums = new Map(); // артист (строчными) -> { pos, neg } с затуханием по времени
+        for (const r of records) {
+            if (!r.uri || !r.uri.startsWith("spotify:track:")) continue;
+            let t = tracks.get(r.uri);
+            if (!t) {
+                t = { uri: r.uri, name: r.name || "", artists: r.artists || [], durationMs: r.durationMs || 0, seen: 0, heard: 0, plays: 0, skips: 0, lastTs: 0, lastSkipTs: 0 };
+                tracks.set(r.uri, t);
+            }
+            t.seen++;
+            if (r.counted) t.heard++;
+            if (r.ts > t.lastTs) t.lastTs = r.ts;
+            if (r.ts < affinityFrom || (!r.counted && !r.skipped)) continue;
+            if (r.counted) t.plays++;
+            else {
+                t.skips++;
+                if (r.ts > t.lastSkipTs) t.lastSkipTs = r.ts;
+            }
+            const w = Math.pow(0.5, Math.max(0, now - r.ts) / DAY / TASTE_HALF_LIFE_DAYS);
+            for (const name of r.artists || []) {
+                const key = String(name).toLowerCase();
+                const s = sums.get(key) || { pos: 0, neg: 0 };
+                if (r.counted) s.pos += w;
+                else s.neg += w;
+                sums.set(key, s);
+            }
+        }
+        // Оценка артиста −25…+20: растёт с прослушиваниями, падает с долей пропусков (один пропуск не в счёт)
+        const artists = new Map();
+        for (const [key, s] of sums) {
+            const ratio = s.neg / (s.pos + s.neg);
+            const good = Math.min(20, 6 * Math.log2(1 + s.pos)) * (1 - ratio);
+            const bad = s.neg >= 1.5 ? Math.min(25, 5 * s.neg) * ratio : 0;
+            const score = good - bad;
+            if (Math.abs(score) >= 1) artists.set(key, score);
+        }
+        return { tracks, artists };
+    }
+    async function taste({ affinityFrom = 0 } = {}) {
+        const hadCache = Boolean(cache);
+        const res = computeTaste(await allRecords(), Date.now(), affinityFrom);
+        if (!hadCache) cache = null; // окно статистики закрыто — не держим всю историю в памяти
+        return res;
+    }
+
     // Запасной вариант, пока истории мало: давно лайкнутые треки, которые ты ни разу не слушал за время статистики
     function parseAddedAt(v) {
         if (!v) return 0;
@@ -1009,6 +1059,8 @@
         importAll,
         computeStats,
         computeForgotten,
+        computeTaste,
+        taste,
         _debug: { allRecords, finishTrack, startTrack, tick, current: () => current },
     };
 })();
