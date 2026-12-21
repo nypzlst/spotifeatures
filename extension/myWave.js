@@ -198,8 +198,14 @@
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
         addBusy: false,
         artistScores: new Map(), // artistLower -> delta (-100 .. +100)
+        blockedUris: new Map(),  // uri -> когда нажал «Не то»: такой трек волна больше не ставит
+        explicitUris: new Set(), // треки, о которых ты уже сказал прямо (лайк, F7, кнопки) — косвенные сигналы по ним не нужны
         lastTrackUri: "",
         lastTrackStartMs: 0,
+        lastTrackItem: null,     // { uri, artists, durationMs } — кто играл до смены трека
+        pausedMs: 0,             // сколько текущий трек стоял на паузе (не считаем прослушанным)
+        pausedSince: 0,
+        likedAtStart: null,      // был ли трек в «Любимых», когда начался (null — неизвестно)
         refillInFlight: false,
         startToken: 0,           // номер запуска волны (фоновая дочистка старого запуска не трогает новый)
         reloadToken: 0,          // номер мягкой перестройки после «Больше такого» / «Не то» (побеждает последняя)
@@ -318,101 +324,247 @@
         return chain.concat(noBpm);
     }
 
-    // «Знакомый» трек: в лайках или уже лежит в целевом плейлисте
-    function isKnownTrack(uri) {
-        return waveState.knownLibraryUris.has(uri) || waveState.inTargetUris.has(uri);
+    // ---- Долгая память: история из «Моей статистики» (listeningStats.js) ----
+    const DAY_MS = 86400000;
+    const HISTORY_TTL_MS = 10 * 60 * 1000;
+    const HISTORY_WAIT_MS = 1500; // дольше старт волны не держим — история подъедет к следующей пачке
+    const FAVORITE_PLAYS = 3;     // столько прослушиваний — трек «знакомый», даже без лайка
+    let heard = { tracks: new Map(), artists: new Map() };
+    let heardAt = 0;
+    let heardLoad = null;
+    function resetHistory() {
+        heard = { tracks: new Map(), artists: new Map() };
+        heardAt = 0;
+        heardLoad = null;
+    }
+    function loadHistory() {
+        // «Только эта сессия» — прошлые прослушивания тоже не учитываем
+        if (waveState.settings.tasteMemory === "off" || typeof window.__sfStats?.taste !== "function") return Promise.resolve();
+        if (heardAt && Date.now() - heardAt < HISTORY_TTL_MS) return Promise.resolve();
+        if (!heardLoad) {
+            const load = window.__sfStats.taste({ affinityFrom: waveState.settings.historyFrom || 0 })
+                .then((res) => {
+                    if (heardLoad !== load) return; // пока грузили, память сбросили
+                    if (res?.tracks && res?.artists) heard = res;
+                    heardAt = Date.now();
+                })
+                .catch((err) => console.warn("[MyWave] listening history failed:", err))
+                .finally(() => { if (heardLoad === load) heardLoad = null; });
+            heardLoad = load;
+        }
+        return Promise.race([heardLoad, new Promise((r) => setTimeout(r, HISTORY_WAIT_MS))]);
+    }
+    // Для «Незнакомого» и «Только нового» трек, который ты уже слышал, — не новый
+    function isHeardBefore(uri, settings) {
+        const h = heard.tracks.get(uri);
+        if (!h) return false;
+        if (settings.familiarity === "strict") return true;
+        return h.heard >= 2 || Date.now() - h.lastTs < 30 * DAY_MS;
+    }
+    // Чаще пропускаешь, чем слушаешь, или нажал «Не то»
+    function isRejectedTrack(uri) {
+        if (waveState.blockedUris.has(uri)) return true;
+        const h = heard.tracks.get(uri);
+        return Boolean(h && h.skips >= 2 && h.skips > h.plays);
+    }
+    // Недавно звучал — ниже в рейтинге, чтобы волна не ходила по кругу; любимые артисты — выше
+    function historyScore(tr, settings) {
+        let score = 0;
+        const h = heard.tracks.get(tr.uri);
+        if (h) {
+            const favorite = settings.familiarity === "familiar"; // «Любимое» и должно повторяться, но не каждый день
+            const days = (Date.now() - h.lastTs) / DAY_MS;
+            if (days < 1) score -= favorite ? 45 : 60;
+            else if (days < 3) score -= favorite ? 15 : 35;
+            else if (days < 7) score -= favorite ? 0 : 20;
+            if (h.skips) score -= Math.min(30, 15 * h.skips * Math.pow(0.5, (Date.now() - h.lastSkipTs) / DAY_MS / 30));
+            if (favorite) score += Math.min(15, h.plays * 3);
+        }
+        if (settings.source !== "none") {
+            let artists = 0;
+            for (const a of tr.artists) artists += heard.artists.get(a.toLowerCase()) || 0;
+            score += Math.max(-30, Math.min(30, artists));
+        }
+        return score;
     }
 
+    // «Знакомый» трек: в лайках, в целевом плейлисте или ты его часто слушаешь
+    function isKnownTrack(uri) {
+        return waveState.knownLibraryUris.has(uri) || waveState.inTargetUris.has(uri)
+            || (heard.tracks.get(uri)?.plays || 0) >= FAVORITE_PLAYS;
+    }
+
+    // Все «Любимые треки», а не только свежие: нужны и «Любимому», и «Только новому»
+    const LIBRARY_TTL_MS = 10 * 60 * 1000;
+    const LIBRARY_PAGE = 500;
+    const LIBRARY_MAX = 10000;
+    let libraryRows = [];
+    let libraryAt = 0;
+    let libraryLoad = null;
+    function fetchFullLibrary() {
+        if (libraryAt && Date.now() - libraryAt < LIBRARY_TTL_MS) return Promise.resolve(libraryRows);
+        if (libraryLoad) return libraryLoad;
+        libraryLoad = (async () => {
+            const api = Spicetify.Platform.LibraryAPI;
+            if (!api?.getTracks) return libraryRows;
+            const rows = [];
+            const seen = new Set();
+            try {
+                for (let offset = 0; offset < LIBRARY_MAX;) {
+                    const page = await api.getTracks({ offset, limit: LIBRARY_PAGE });
+                    const items = Array.isArray(page?.items) ? page.items : [];
+                    const before = seen.size;
+                    for (const it of items) {
+                        const tr = normalizeTrackRow(it);
+                        if (!tr || seen.has(tr.uri)) continue;
+                        seen.add(tr.uri);
+                        rows.push(tr);
+                        waveState.knownLibraryUris.add(tr.uri);
+                    }
+                    offset += items.length;
+                    const total = Number(page?.totalLength ?? page?.unfilteredTotalLength);
+                    if (seen.size === before) break; // страница пустая или повторилась
+                    if (Number.isFinite(total) ? offset >= total : items.length < LIBRARY_PAGE) break;
+                }
+                libraryAt = Date.now();
+            } catch (err) {
+                console.warn("[MyWave] library load failed:", err);
+            }
+            if (rows.length) libraryRows = rows;
+            return libraryRows;
+        })().finally(() => { libraryLoad = null; });
+        return libraryLoad;
+    }
+
+    // Быстро: вся медиатека, если она уже загружена, иначе первая страница (остальное догрузится в фоне)
     async function fetchLibraryTracks(limit = 120) {
-        const uris = [];
+        if (libraryAt && Date.now() - libraryAt < LIBRARY_TTL_MS) return libraryRows;
+        const rows = [];
         try {
             if (Spicetify.Platform.LibraryAPI?.getTracks) {
                 const res = await Spicetify.Platform.LibraryAPI.getTracks({ offset: 0, limit });
-                const items = Array.isArray(res?.items) ? res.items : [];
-                for (const it of items) {
-                    const u = it?.uri || it?.track?.uri || "";
-                    if (u.startsWith("spotify:track:")) {
-                        uris.push(u);
-                        waveState.knownLibraryUris.add(u);
-                    }
+                for (const it of Array.isArray(res?.items) ? res.items : []) {
+                    const tr = normalizeTrackRow(it);
+                    if (!tr) continue;
+                    rows.push(tr);
+                    waveState.knownLibraryUris.add(tr.uri);
                 }
+                fetchFullLibrary();
             }
         } catch (_) {}
-        return uris;
+        return rows;
     }
 
-    async function fetchTargetPlaylistTracks(limit = 150) {
+    async function fetchTargetPlaylistTracks(limit = 400) {
         const targetUri = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
         if (!targetUri || !targetUri.includes(":playlist:")) return [];
-        const uris = [];
+        const rows = [];
         try {
             const res = await Spicetify.Platform.PlaylistAPI.getContents(targetUri, { offset: 0, limit });
-            const items = Array.isArray(res?.items) ? res.items : [];
-            for (const it of items) {
-                const u = it?.uri || it?.track?.uri || "";
-                if (u.startsWith("spotify:track:")) {
-                    uris.push(u);
-                    waveState.knownLibraryUris.add(u);
-                }
+            for (const it of Array.isArray(res?.items) ? res.items : []) {
+                const tr = normalizeTrackRow(it);
+                if (!tr) continue;
+                rows.push(tr);
+                waveState.knownLibraryUris.add(tr.uri);
             }
         } catch (_) {}
-        return uris;
+        return rows;
     }
 
+    // То, что часто слушаешь, но мог и не лайкнуть
+    function historyFavorites(limit = 60) {
+        return Array.from(heard.tracks.values())
+            .filter((h) => h.plays >= FAVORITE_PLAYS && h.plays > h.skips)
+            .sort((a, b) => b.plays - a.plays)
+            .slice(0, limit)
+            .map((h) => normalizeTrackRow({ uri: h.uri, name: h.name, artists: h.artists.map((name) => ({ name })), duration: h.durationMs }))
+            .filter(Boolean);
+    }
+
+    // Насколько трек не попадает в темп/энергию/позитив настроения: 0 — подходит
+    function seedMisfit(tr, tg) {
+        const out = (v, r, scale) => Math.min(3, (v < r[0] ? r[0] - v : v > r[1] ? v - r[1] : 0) / scale);
+        let misfit = 0;
+        if (tg.bpm) {
+            const eb = effectiveBpm(tr, tg.bpm);
+            misfit += eb > 0 ? out(eb, tg.bpm, 20) : 0.7;
+        }
+        if (tg.energy) misfit += tr.energy !== null ? out(tr.energy, tg.energy, 0.15) : 0.7;
+        if (tg.valence) misfit += tr.valence !== null ? out(tr.valence, tg.valence, 0.2) : 0.3;
+        return misfit;
+    }
+
+    const SEED_SAMPLE = 60; // из стольких случайных треков выбираем стартовые под настроение
     async function pickSeedUris(settings) {
         if (settings.source === "none") settings = { ...settings, source: "taste" }; // «Без привязки» сюда не доходит; на всякий случай — как «Мой вкус»
         const seeds = [];
         const currentUri = Spicetify.Player.data?.item?.uri || "";
+        const hasCurrent = currentUri.startsWith("spotify:track:") && !waveState.blockedUris.has(currentUri);
 
         // Всегда учитываем свежие лайки текущей сессии волны
         for (const u of waveState.boostedSeeds.slice(-2)) {
             if (!seeds.includes(u)) seeds.push(u);
         }
 
-        if (settings.source === "current" && currentUri.startsWith("spotify:track:")) {
-            seeds.unshift(currentUri);
+        if (settings.source === "current" && hasCurrent) {
+            fetchFullLibrary(); // в фоне: чтобы знать, что из радио тебе уже знакомо
+            return [currentUri, ...seeds.filter((u) => u !== currentUri)];
         }
 
-        const [libUris, targetUris] = await Promise.all([
-            fetchLibraryTracks(120),
-            fetchTargetPlaylistTracks(150),
-        ]);
+        const [lib, target] = await Promise.all([fetchLibraryTracks(), fetchTargetPlaylistTracks()]);
+        const max = settings.source === "wide" ? 7 : 4;
+        let pool = [];
+        if (settings.source === "target") pool = target;
+        else if (settings.source === "liked") pool = lib;
+        else if (settings.source === "fresh") pool = lib.slice(0, 25);
+        else if (settings.source === "wide") pool = [...lib, ...target];
+        else if (settings.source === "taste") {
+            // Свежие лайки, немного старых, целевой плейлист и то, что реально слушаешь
+            pool = [...lib.slice(0, 80), ...shuffleArray(lib.slice(80)).slice(0, 60), ...target.slice(0, 80), ...historyFavorites()];
+        }
+        if (settings.source === "wide" && hasCurrent && !seeds.includes(currentUri)) seeds.push(currentUri);
 
-        if (settings.source === "target" && targetUris.length) {
-            for (const u of shuffleArray(targetUris).slice(0, 4)) {
-                if (!seeds.includes(u)) seeds.push(u);
-            }
-        } else if (settings.source === "liked" && libUris.length) {
-            for (const u of shuffleArray(libUris).slice(0, 4)) {
-                if (!seeds.includes(u)) seeds.push(u);
-            }
-        } else if (settings.source === "fresh" && libUris.length) {
-            for (const u of shuffleArray(libUris.slice(0, 25)).slice(0, 4)) {
-                if (!seeds.includes(u)) seeds.push(u);
-            }
-        } else if (settings.source === "wide") {
-            const combined = shuffleArray([...libUris, ...targetUris]);
-            if (currentUri.startsWith("spotify:track:")) seeds.push(currentUri);
-            for (const u of combined) {
-                if (seeds.length >= 7) break;
-                if (!seeds.includes(u)) seeds.push(u);
-            }
-            return seeds.slice(0, 7);
-        } else if (settings.source === "taste") {
-            const combined = shuffleArray([...libUris.slice(0, 80), ...targetUris.slice(0, 80)]);
-            if (currentUri.startsWith("spotify:track:") && Math.random() < 0.65 && !seeds.includes(currentUri)) {
-                seeds.push(currentUri);
-            }
-            for (const u of combined) {
-                if (seeds.length >= 4) break;
-                if (!seeds.includes(u)) seeds.push(u);
+        const taken = new Set(seeds);
+        const sample = [];
+        for (const tr of shuffleArray(pool)) {
+            if (sample.length >= SEED_SAMPLE) break;
+            if (taken.has(tr.uri) || isRejectedTrack(tr.uri)) continue;
+            taken.add(tr.uri);
+            sample.push({ ...tr });
+        }
+        // «Мой вкус» иногда отталкивается и от текущего трека — если он подходит под настроение
+        let current = null;
+        if (settings.source === "taste" && hasCurrent && !seeds.includes(currentUri) && Math.random() < 0.65) {
+            current = sample.find((t) => t.uri === currentUri) || normalizeTrackRow(Spicetify.Player.data.item);
+            if (current && !sample.includes(current)) sample.push(current);
+        }
+
+        const tg = expTargets(settings);
+        const targeted = Boolean(tg.bpm || tg.energy || tg.valence);
+        if (targeted && sample.length) {
+            try { await expEnrichTracks(sample); } catch (_) {}
+            calibrateWaveEnergy(sample);
+        }
+        const rank = (tr) => {
+            const plays = heard.tracks.get(tr.uri)?.plays || 0;
+            return (targeted ? seedMisfit(tr, tg) * 10 : 0) + Math.random() * 4 - Math.min(2, plays * 0.4);
+        };
+        if (current && (!targeted || seedMisfit(current, tg) <= 0.75)) seeds.push(current.uri);
+        const ranked = sample.filter((t) => t !== current).map((tr) => ({ tr, r: rank(tr) })).sort((a, b) => a.r - b.r);
+        // Сначала разные артисты, чтобы радио не повторялось; потом — кто остался
+        const artists = new Set();
+        for (const unique of [true, false]) {
+            for (const { tr } of ranked) {
+                if (seeds.length >= max) break;
+                const a = (tr.artists[0] || "").toLowerCase();
+                if (seeds.includes(tr.uri) || (unique && a && artists.has(a))) continue;
+                if (a) artists.add(a);
+                seeds.push(tr.uri);
             }
         }
 
-        if (seeds.length === 0 && currentUri.startsWith("spotify:track:")) {
-            seeds.push(currentUri);
-        }
-        return seeds.slice(0, 4);
+        if (seeds.length === 0 && hasCurrent) seeds.push(currentUri);
+        return seeds.slice(0, max);
     }
 
     async function fetchRadioPlaylistForSeed(seedUri) {
@@ -455,7 +607,7 @@
             if (isKnown) score -= 90;
             else score += 20;
         } else if (settings.familiarity === "familiar") {
-            if (isKnown) score += 28;
+            if (isKnown) score += 40;
         } else {
             if (!isKnown) score += 8;
         }
@@ -567,6 +719,9 @@
             score += delta;
         }
 
+        // 9. Долгая память: повторы, пропуски и любимые артисты из «Моей статистики»
+        score += historyScore(tr, settings);
+
         return score;
     }
 
@@ -602,7 +757,7 @@
         melancholy: { bpm: null, energy: [0, 0.62], valence: [0, 0.42],
             terms: ["sad indie", "melancholic", "slowcore", "sad songs", "dark folk", "sad piano"] },
         night: { bpm: [80, 132], energy: [0.3, 0.75], valence: [0, 0.6],
-            terms: ["night drive", "synthwave", "dream pop", "darkwave", "late night vibes", "nightcore"] },
+            terms: ["night drive", "synthwave", "dream pop", "darkwave", "late night vibes", "chillwave"] },
         rave: { bpm: [134, 210], energy: [0.75, 1], valence: null,
             terms: ["rave", "hard techno", "hardstyle", "drum and bass", "gabber", "breakcore", "frenchcore"] },
     };
@@ -618,6 +773,8 @@
 
     // Сдвиги порогов от ранних скипов в текущей сессии
     // ---- Память вкуса: отдельно для каждого настроения/пресета (лайк в «Чилле» не тянет «Рейв») ----
+    const BLOCK_DAYS = 180;  // столько дней не ставим трек после «Не то»
+    const NOTICEABLE = 15;   // слабые косвенные сигналы в карточке «Память вкуса» не считаем
     const tasteByMood = {};
     function moodTaste(mood) {
         const m = mood || waveState.settings?.mood || "mix";
@@ -639,9 +796,30 @@
         clearTimeout(tasteSaveTimer);
         tasteSaveTimer = setTimeout(saveTaste, 300);
     }
+    // Старое потихоньку забывается: −3% в день. tasteAt — до какого момента уже посчитано,
+    // поэтому частые сохранения и перезапуски ничего не «замораживают».
+    let tasteAt = Date.now();
+    function decayTaste(now = Date.now()) {
+        const days = (now - tasteAt) / DAY_MS;
+        if (days < 0) tasteAt = now; // часы перевели назад
+        if (days < 1 / 24) return;
+        const decay = Math.pow(0.97, days);
+        for (const [k, v] of waveState.artistScores) {
+            if (Math.abs(v * decay) < 1) waveState.artistScores.delete(k);
+            else waveState.artistScores.set(k, v * decay);
+        }
+        for (const t of Object.values(tasteByMood)) {
+            t.bpmShift *= decay;
+            t.energyShift *= decay;
+            t.valenceShift *= decay;
+        }
+        for (const [u, ts] of waveState.blockedUris) if (now - ts > BLOCK_DAYS * DAY_MS) waveState.blockedUris.delete(u);
+        tasteAt = now;
+    }
     function saveTaste() {
         if (waveState.settings.tasteMemory === "off") return;
         try {
+            decayTaste();
             const moods = {};
             for (const [m, t] of Object.entries(tasteByMood)) {
                 moods[m] = {
@@ -649,8 +827,10 @@
                     liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10),
                 };
             }
-            const artists = Array.from(waveState.artistScores.entries()).filter(([, v]) => Math.abs(v) >= 3).slice(-400);
-            Spicetify.LocalStorage.set(TASTE_KEY, JSON.stringify({ v: 1, savedAt: Date.now(), artists, moods }));
+            const artists = Array.from(waveState.artistScores.entries()).filter(([, v]) => Math.abs(v) >= 1)
+                .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 400).map(([k, v]) => [k, Number(v.toFixed(4))]);
+            const blocked = Array.from(waveState.blockedUris.entries()).slice(-500);
+            Spicetify.LocalStorage.set(TASTE_KEY, JSON.stringify({ v: 1, savedAt: tasteAt, artists, moods, blocked }));
         } catch (_) {}
     }
     function loadTaste() {
@@ -658,28 +838,31 @@
         try {
             const d = JSON.parse(Spicetify.LocalStorage.get(TASTE_KEY) || "null");
             if (!d || d.v !== 1) return;
-            // Старое потихоньку забывается: −3% в день
-            const days = Math.max(0, (Date.now() - (d.savedAt || Date.now())) / 86400000);
-            const decay = Math.pow(0.97, days);
-            for (const [k, v] of d.artists || []) {
-                const val = Math.round(v * decay);
-                if (Math.abs(val) >= 3) waveState.artistScores.set(k, val);
-            }
+            for (const [k, v] of d.artists || []) if (Number.isFinite(v)) waveState.artistScores.set(k, v);
+            for (const [u, ts] of d.blocked || []) if (typeof u === "string" && Number.isFinite(ts)) waveState.blockedUris.set(u, ts);
             for (const [m, t] of Object.entries(d.moods || {})) {
                 const cur = moodTaste(m);
-                cur.bpmShift = (Number(t.bpmShift) || 0) * decay;
-                cur.energyShift = (Number(t.energyShift) || 0) * decay;
-                cur.valenceShift = (Number(t.valenceShift) || 0) * decay;
+                cur.bpmShift = Number(t.bpmShift) || 0;
+                cur.energyShift = Number(t.energyShift) || 0;
+                cur.valenceShift = Number(t.valenceShift) || 0;
                 cur.liked = Array.isArray(t.liked) ? t.liked : [];
                 cur.disliked = Array.isArray(t.disliked) ? t.disliked : [];
                 cur.seeds = Array.isArray(t.seeds) ? t.seeds.filter((u) => typeof u === "string") : [];
             }
+            tasteAt = Number(d.savedAt) || Date.now();
+            decayTaste();
         } catch (_) {}
     }
     function forgetTaste() {
         for (const k of Object.keys(tasteByMood)) delete tasteByMood[k];
         waveState.artistScores.clear();
+        waveState.blockedUris.clear();
+        waveState.explicitUris.clear();
         expTuning.skips = [];
+        // Историю в «Моей статистике» не стираем, но вкус по ней считаем заново с этого момента
+        waveState.settings.historyFrom = Date.now();
+        saveSettings(waveState.settings);
+        resetHistory();
         try { Spicetify.LocalStorage.set(TASTE_KEY, ""); } catch (_) {}
     }
     function tasteSummary() {
@@ -690,7 +873,7 @@
             if (t.bpmShift || t.energyShift || t.valenceShift) tuned++;
         }
         const artists = Array.from(waveState.artistScores.values());
-        return { liked, disliked, tuned, up: artists.filter((v) => v > 0).length, down: artists.filter((v) => v < 0).length };
+        return { liked, disliked, tuned, up: artists.filter((v) => v >= NOTICEABLE).length, down: artists.filter((v) => v <= -NOTICEABLE).length, history: heard.tracks.size };
     }
     loadTaste();
 
@@ -871,6 +1054,14 @@
                 }
             }
         }
+    }
+
+    // Энергия из волновой формы — громкость в своей шкале, а не 0..1 как у Spotify.
+    // Переводим её в место трека в списке: 0.8 = громче 80% остальных.
+    function calibrateWaveEnergy(tracks) {
+        const waveE = tracks.filter((t) => t.energySrc === "wave").sort((a, b) => a.waveEnergy - b.waveEnergy);
+        if (waveE.length >= 15) waveE.forEach((t, i) => { t.energy = (i + 0.5) / waveE.length; });
+        return waveE;
     }
 
     // Темп с учётом двойного/половинного: 87 BPM у энергичного DnB — на самом деле 174
@@ -1060,11 +1251,14 @@
         }
     }
 
+    const LIBRARY_WAIT_MS = 3000;
+    const OWN_TRACKS_MAX = 240; // столько своих треков проверяем за раз в «Любимом»
     // opts.quickCount: быстрый старт — проверяем аудио-анализом только первые треки,
     // а остаток пачки (уже найденные кандидаты) дочищаем в фоне через batch.continueInBackground()
     async function buildWaveBatchExperimental(settings, desiredCount = 30, opts = {}) {
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
         const noTaste = settings.source === "none";
+        await loadHistory();
         let seeds;
         if (ref) {
             seeds = [ref.uri];
@@ -1081,7 +1275,21 @@
         // «Незнакомое» / «Только новое»: нужно знать всё, что у тебя уже есть (лайки + целевой плейлист)
         const wantsNew = settings.familiarity === "discovery" || settings.familiarity === "strict";
         if (wantsNew) {
-            try { await Promise.all([fetchLibraryTracks(500), loadTargetPlaylistUris()]); } catch (_) {}
+            try { await Promise.all([fetchFullLibrary(), loadTargetPlaylistUris()]); } catch (_) {}
+        }
+
+        // «Любимое»: сами твои треки — тоже кандидаты, а не только радио от них
+        let ownTracks = [];
+        if (settings.familiarity === "familiar" && !noTaste && !ref && settings.source !== "current") {
+            const own = [];
+            if (settings.source !== "target") {
+                // Большая медиатека грузится несколько секунд — волну этим не держим, хватит того, что успело
+                const full = await Promise.race([fetchFullLibrary(), new Promise((r) => setTimeout(() => r(null), LIBRARY_WAIT_MS))]);
+                own.push(...(full || await fetchLibraryTracks(LIBRARY_PAGE)));
+            }
+            if (settings.source === "target" || settings.source === "taste" || settings.source === "wide") own.push(...await fetchTargetPlaylistTracks());
+            if (settings.source === "taste" || settings.source === "wide") own.push(...historyFavorites());
+            ownTracks = shuffleArray(own.filter((t) => !waveState.playedUris.has(t.uri))).slice(0, OWN_TRACKS_MAX).map((t) => ({ ...t, fromLibrary: true }));
         }
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
@@ -1099,26 +1307,33 @@
 
         const seen = new Set(waveState.playedUris);
         const candidates = [];
+        const heardOnly = []; // «Незнакомое»: уже слышал, но не в лайках — пригодится, если нового мало
+        let heardDropped = 0;
         const pushAll = (list) => {
             for (const tr of list) {
                 if (seen.has(tr.uri)) continue;
                 seen.add(tr.uri);
                 if (!passesHardFilters(tr, settings)) continue;
+                if (isRejectedTrack(tr.uri)) continue; // «Не то» или постоянно пропускаешь
                 if (wantsNew && isKnownTrack(tr.uri)) continue; // «Незнакомое» — без твоих треков
+                if (wantsNew && isHeardBefore(tr.uri, settings)) {
+                    heardDropped++;
+                    if (settings.familiarity !== "strict") heardOnly.push(tr);
+                    continue;
+                }
                 candidates.push(tr);
             }
         };
+        pushAll(ownTracks);
         for (const l of radioLists) pushAll(l);
         pushAll(genrePool);
+        if (candidates.length < Math.min(desiredCount, 12)) candidates.push(...heardOnly);
         if (!candidates.length) throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку».");
 
         await expEnrichTracks(candidates);
 
-        // Энергия из волновой формы — громкость в своей шкале, а не 0..1 как у Spotify.
-        // Переводим её в место трека среди кандидатов: 0.8 = громче 80% пула.
-        const waveE = candidates.filter((t) => t.energySrc === "wave").sort((a, b) => a.waveEnergy - b.waveEnergy);
+        const waveE = calibrateWaveEnergy(candidates);
         const rawWaveMedian = waveE.length ? waveE[Math.floor(waveE.length / 2)].waveEnergy : null;
-        if (waveE.length >= 15) waveE.forEach((t, i) => { t.energy = (i + 0.5) / waveE.length; });
 
         const tg = expTargets(settings);
         // Почему треки отсеиваются (для диагностики)
@@ -1160,6 +1375,10 @@
         waveState.expStats = {
             candidates: candidates.length,
             fromGenre: candidates.filter((t) => t.fromGenre).length,
+            fromLibrary: candidates.filter((t) => t.fromLibrary).length,
+            heardDropped,
+            history: heard.tracks.size,
+            seeds: seeds.slice(),
             bpmKnown: known,
             energyKnown: knownE,
             passed: nearest ? 0 : pool.length,
@@ -1204,6 +1423,8 @@
             `темп известен у ${s.bpmKnown}, энергия у ${s.energyKnown}`,
             `прошли фильтр ${s.passed}`,
             ...(s.noTaste ? ["без привязки к твоей библиотеке"] : []),
+            ...(s.fromLibrary ? [`${s.fromLibrary} из твоих треков`] : []),
+            ...(s.heardDropped ? [`уже слышал: ${s.heardDropped}`] : []),
         ];
         if (s.bpm) parts.push(s.bpm[1] >= 200 ? `цель ${Math.round(s.bpm[0])}+ BPM` : `цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
         if (s.nearest) parts.push("под фильтры не прошёл никто — взяты самые близкие");
@@ -1230,7 +1451,6 @@
         return "Подбор · " + parts.join(" · ");
     }
 
-    // Ранний скип в экспериментальном режиме: если пропускаешь слишком медленное/тихое — поднимаем пороги
     // Аудио-данные трека: из кэша волны или запросом (для треков, включённых вручную)
     async function expTrackFeatures(uri) {
         if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
@@ -1269,24 +1489,122 @@
         return snap;
     }
 
+    // Ранний пропуск: два из трёх последних в одну сторону (медленные, быстрые, тихие, громкие) — сдвигаем пороги
+    // в обратную. Возвращает true, если пороги сдвинулись и волну впереди пора перестроить.
     async function expRecordSkip(uri) {
-        if (!waveState.settings.experimental) return;
         const tg = expTargets(waveState.settings);
         const tr = await expTrackFeatures(uri);
-        if (!tr) return;
+        if (!tr) return false;
         const eb = effectiveBpm(tr, tg.bpm);
-        const slow = tg.bpm && eb > 0 && eb < tg.bpm[0] + Math.min(20, (tg.bpm[1] - tg.bpm[0]) / 2);
-        const quiet = tr.energy !== null && tr.energy < (tg.energy ? (tg.energy[0] + tg.energy[1]) / 2 : 0.55);
-        expTuning.skips.push({ slow, quiet });
+        // «Край» диапазона — его треть; треки из середины ни о чём не говорят
+        const bpmEdge = tg.bpm ? Math.min(20, (tg.bpm[1] - tg.bpm[0]) / 3) : 0;
+        const [quietBelow, loudAbove] = tg.energy
+            ? [tg.energy[0] + (tg.energy[1] - tg.energy[0]) / 3, tg.energy[1] - (tg.energy[1] - tg.energy[0]) / 3]
+            : [0.4, 0.7];
+        expTuning.skips.push({
+            tempo: tg.bpm && eb > 0 ? (eb < tg.bpm[0] + bpmEdge ? 1 : eb > tg.bpm[1] - bpmEdge ? -1 : 0) : 0,
+            energy: tr.energy !== null && tr.energy !== undefined ? (tr.energy < quietBelow ? 1 : tr.energy > loudAbove ? -1 : 0) : 0,
+        });
         if (expTuning.skips.length > 3) expTuning.skips.shift();
-        const s3 = expTuning.skips;
-        if (s3.length >= 2 && s3.filter((x) => x.slow).length >= 2) expTuning.bpmShift = Math.min(25, expTuning.bpmShift + 6);
-        if (s3.length >= 2 && s3.filter((x) => x.quiet).length >= 2) expTuning.energyShift = Math.min(0.2, expTuning.energyShift + 0.05);
-        scheduleTasteSave();
-        if (s3.filter((x) => x.slow || x.quiet).length >= 2) {
-            expTuning.skips = [];
-            if (waveState.active) refillWaveInBackground();
+        // Куда просит сдвинуть большинство: +1 — быстрее/громче, −1 — медленнее/тише
+        const vote = (key) => [1, -1].find((dir) => expTuning.skips.filter((x) => x[key] === dir).length >= 2) || 0;
+        const tempo = vote("tempo");
+        const energy = vote("energy");
+        if (!tempo && !energy) return false;
+        const clamp = (x, m) => Math.max(-m, Math.min(m, x));
+        if (tempo) expTuning.bpmShift = clamp(expTuning.bpmShift + tempo * 6, 25);
+        if (energy) expTuning.energyShift = clamp(expTuning.energyShift + energy * 0.05, 0.2);
+        expTuning.skips = [];
+        return true;
+    }
+
+    // ---- Сигналы без кнопок: дослушал, пропустил, добавил, лайкнул ----
+    const SIGNAL_FINISHED = 4;      // дослушал почти до конца
+    const SIGNAL_SKIP_EARLY = -8;   // пропустил в первые секунды
+    const SIGNAL_SKIP_MID = -3;     // не дослушал и до половины
+    const SIGNAL_ADDED = 25;        // добавил в плейлист (F7, ⚡, «В плейлист») или лайкнул в Spotify
+    const IMPLICIT_LIMIT = [-40, 30]; // косвенные сигналы не должны перевешивать кнопки
+    function nudgeArtists(artists, delta, implicit) {
+        for (const a of artists || []) {
+            const key = String(a).toLowerCase();
+            const cur = waveState.artistScores.get(key) || 0;
+            let next = Math.max(-100, Math.min(100, cur + delta));
+            if (implicit) next = delta > 0 ? Math.min(next, Math.max(cur, IMPLICIT_LIMIT[1])) : Math.max(next, Math.min(cur, IMPLICIT_LIMIT[0]));
+            waveState.artistScores.set(key, next);
         }
+        scheduleTasteSave();
+    }
+    function trackArtists(uri) {
+        const names = (item) => (Array.isArray(item?.artists) ? item.artists : []).map((a) => (typeof a === "string" ? a : a?.name)).filter(Boolean);
+        const cur = Spicetify.Player.data?.item;
+        for (const src of [cur?.uri === uri ? cur : null, waveState.lastTrackItem?.uri === uri ? waveState.lastTrackItem : null, waveState.expTrackInfo?.get(uri)]) {
+            const list = names(src);
+            if (list.length) return list;
+        }
+        return [];
+    }
+    // Добавил в плейлист или лайкнул: плюс артисту, а если играла волна — ещё и новая отправная точка для неё
+    function recordTrackSaved(uri) {
+        if (!uri || waveState.explicitUris.has(uri)) return;
+        waveState.explicitUris.add(uri);
+        waveState.blockedUris.delete(uri);
+        nudgeArtists(trackArtists(uri), SIGNAL_ADDED, false);
+        if (waveState.active && (waveState.contextUris.includes(uri) || waveState.queuedUris.includes(uri))) {
+            if (!waveState.boostedSeeds.includes(uri)) waveState.boostedSeeds.push(uri);
+            expRecordFeedback(uri, true).catch(() => {});
+        }
+    }
+    // Трек волны закончился или его переключили
+    function recordTrackLeft(uri, listenedMs) {
+        const durationMs = (waveState.lastTrackItem?.uri === uri && waveState.lastTrackItem.durationMs) || waveState.expTrackInfo?.get(uri)?.durationMs || 0;
+        const early = listenedMs > 2500 && listenedMs < 24000 && !(durationMs > 0 && listenedMs >= durationMs * 0.8);
+        if (early) waveState.playedUris.add(uri);
+        if (waveState.explicitUris.has(uri)) return; // уже лайкнул/добавил — пропуск ничего не отменяет
+        if (early) {
+            nudgeArtists(trackArtists(uri), SIGNAL_SKIP_EARLY, true);
+            expRecordSkip(uri).then((retuned) => {
+                // Пороги сдвинулись — меняем треки впереди, а не дописываем новые в конец
+                if (retuned && waveState.active) softReloadWave(Spicetify.Player.data?.item?.uri || "");
+            }).catch((err) => console.warn("[MyWave] skip signal failed:", err));
+        } else if (durationMs > 0 && listenedMs >= durationMs * 0.8) {
+            nudgeArtists(trackArtists(uri), SIGNAL_FINISHED, true);
+        } else if (durationMs > 0 && listenedMs >= 24000 && listenedMs < durationMs * 0.5) {
+            nudgeArtists(trackArtists(uri), SIGNAL_SKIP_MID, true);
+        }
+    }
+    // Обычный лайк (♥ в плеере Spotify): сравниваем «в Любимых» в начале и в конце трека
+    async function isLikedInSpotify(uri) {
+        try {
+            const res = await Spicetify.Platform.LibraryAPI.contains(uri);
+            if (Array.isArray(res)) return Boolean(res[0]);
+            if (typeof res === "boolean") return res;
+        } catch (_) {}
+        return null; // узнать нельзя — сигнала не будет
+    }
+    async function checkLikedDuringTrack(uri, likedAtStart) {
+        if (likedAtStart !== false || waveState.explicitUris.has(uri)) return;
+        if (await isLikedInSpotify(uri) !== true) return;
+        waveState.knownLibraryUris.add(uri);
+        recordTrackSaved(uri);
+    }
+    // Новый трек пошёл: запоминаем его и обнуляем счётчик пауз
+    function startTrackClock(uri, now = Date.now()) {
+        const item = Spicetify.Player.data?.item;
+        const same = item?.uri === uri;
+        waveState.lastTrackUri = uri;
+        waveState.lastTrackStartMs = now;
+        waveState.pausedMs = 0;
+        waveState.pausedSince = 0;
+        waveState.likedAtStart = null;
+        waveState.lastTrackItem = !same ? null : {
+            uri,
+            artists: (Array.isArray(item.artists) ? item.artists : []).map((a) => a?.name).filter(Boolean),
+            durationMs: Number(item.duration?.milliseconds ?? item.duration ?? item.metadata?.duration) || 0,
+        };
+        if (!waveState.active || !uri.startsWith("spotify:track:")) return;
+        isLikedInSpotify(uri).then((liked) => {
+            if (waveState.lastTrackUri === uri) waveState.likedAtStart = liked;
+        });
     }
 
     // Волна — один контекст воспроизведения. Новые треки не кладём в очередь Spotify
@@ -1335,8 +1653,7 @@
         waveState.queuedUris = waveState.contextUris.concat(waveState.pendingUris);
         for (const u of sess.playedUris || []) waveState.playedUris.add(u);
         for (const [u, b] of sess.bpm || []) waveState.bpmByUri.set(u, b);
-        waveState.lastTrackUri = curUri;
-        waveState.lastTrackStartMs = Date.now();
+        startTrackClock(curUri);
         waveState.needsReattach = true; // список треков в Spotify после перезапуска потерян — вернём при первом play/next/back
         waveState.statusText = "Волна восстановлена после перезапуска — продолжаем с того же места";
         if (overlayRefreshFn) overlayRefreshFn();
@@ -1481,8 +1798,7 @@
             waveState.dirty = false;
             waveState.queuedUris = batch.map((t) => t.uri);
             for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
-            waveState.lastTrackUri = batch[0].uri;
-            waveState.lastTrackStartMs = Date.now();
+            startTrackClock(batch[0].uri);
             waveState.playedUris.add(batch[0].uri);
 
             await playEphemeralTracks(batch);
@@ -1652,15 +1968,11 @@
         const item = Spicetify.Player.data?.item;
         if (!item?.uri) return;
         const artists = Array.isArray(item.artists) ? item.artists.map((a) => a?.name).filter(Boolean) : [];
-        const delta = isPositive ? 35 : -60;
+        nudgeArtists(artists, isPositive ? 35 : -60, false);
+        waveState.explicitUris.add(item.uri);
+        if (isPositive) waveState.blockedUris.delete(item.uri);
+        else waveState.blockedUris.set(item.uri, Date.now());
 
-        for (const a of artists) {
-            const key = a.toLowerCase();
-            const cur = waveState.artistScores.get(key) || 0;
-            waveState.artistScores.set(key, Math.max(-100, Math.min(100, cur + delta)));
-        }
-
-        scheduleTasteSave();
         const exp = Boolean(waveState.settings.experimental);
         const describe = (snap) => {
             const bits = [];
@@ -1745,9 +2057,7 @@
             }
             waveState.knownLibraryUris.add(item.uri);
             waveState.addedUris.add(item.uri);
-            if (!waveState.boostedSeeds.includes(item.uri)) {
-                waveState.boostedSeeds.push(item.uri);
-            }
+            recordTrackSaved(item.uri);
         } catch (err) {
             console.warn("[MyWave] Add to playlist failed:", err);
             Spicetify.showNotification?.("Не удалось добавить трек в плейлист", true);
@@ -1777,6 +2087,7 @@
     window.addEventListener("sf:quickadd", (e) => {
         const d = e?.detail || {};
         if (!d.trackUri) return;
+        if (d.status === "added") recordTrackSaved(d.trackUri);
         const target = Spicetify.LocalStorage.get("sqa:targetPlaylistUri") || "";
         if (d.targetUri && target && d.targetUri !== target) return;
         if (d.status === "added") waveState.addedUris.add(d.trackUri);
@@ -1785,22 +2096,27 @@
     });
 
     // Автоматическая адаптация при ранних скипах и бесконечная подгрузка очереди
-    Spicetify.Player.addEventListener("onplaypause", () => {
+    Spicetify.Player.addEventListener("onplaypause", (e) => {
+        const paused = typeof e?.data?.isPaused === "boolean" ? e.data.isPaused : Spicetify.Player.isPlaying?.() === false;
+        if (paused) waveState.pausedSince = waveState.pausedSince || Date.now();
+        else if (waveState.pausedSince) {
+            waveState.pausedMs += Date.now() - waveState.pausedSince;
+            waveState.pausedSince = 0;
+        }
         if (overlayRefreshFn) overlayRefreshFn();
     });
     Spicetify.Player.addEventListener("songchange", () => {
         const now = Date.now();
         const prevUri = waveState.lastTrackUri;
-        const elapsedMs = now - waveState.lastTrackStartMs;
-        const curItem = Spicetify.Player.data?.item;
-        const curUri = curItem?.uri || "";
+        const pausedMs = waveState.pausedMs + (waveState.pausedSince ? now - waveState.pausedSince : 0);
+        const listenedMs = Math.max(0, now - waveState.lastTrackStartMs - pausedMs);
+        const curUri = Spicetify.Player.data?.item?.uri || "";
 
         // Включил свой плейлист/альбом — волна отходит в сторону и больше ничего не перехватывает
         // (пока волна запускается, Spotify ещё может прислать событие от старого плейлиста — его не считаем)
         if (waveState.active && !waveState.contextRebuilding && !waveState.loading && isUserContext()) {
             detachWave();
-            waveState.lastTrackUri = curUri;
-            waveState.lastTrackStartMs = now;
+            startTrackClock(curUri, now);
             return;
         }
         if (waveState.active && waveState.needsReattach && prevUri && prevUri !== curUri && !waveState.contextUris.includes(curUri)) {
@@ -1809,12 +2125,13 @@
             return;
         }
         if (waveState.active && prevUri && prevUri !== curUri) {
+            const prevIdx = waveState.contextUris.lastIndexOf(prevUri);
+            const curIdx = waveState.contextUris.lastIndexOf(curUri);
             if (waveState.dislikeHandledUri === prevUri) {
                 waveState.dislikeHandledUri = "";
-            } else if (elapsedMs > 2500 && elapsedMs < 24000) {
-                // Ранний скип — мягко запоминаем
-                waveState.playedUris.add(prevUri);
-                expRecordSkip(prevUri);
+            } else if (!(curIdx >= 0 && curIdx < prevIdx)) { // «назад» — не пропуск
+                recordTrackLeft(prevUri, listenedMs);
+                checkLikedDuringTrack(prevUri, waveState.likedAtStart);
             }
             const idx = waveState.queuedUris.indexOf(curUri);
             if (idx >= 0) {
@@ -1826,8 +2143,10 @@
         }
 
         if (curUri) {
-            waveState.lastTrackUri = curUri;
-            waveState.lastTrackStartMs = now;
+            // Spotify может прислать событие о том же треке ещё раз (пересборка очереди) — счёт не сбрасываем
+            const item = waveState.lastTrackItem;
+            const sameRun = prevUri === curUri && item?.uri === curUri && !(item.durationMs > 0 && listenedMs >= item.durationMs * 0.8);
+            if (!sameRun) startTrackClock(curUri, now);
             waveState.playedUris.add(curUri);
         }
         if (waveState.active && waveState.pendingReplace && prevUri !== curUri && !waveState.needsReattach) {
@@ -3687,6 +4006,7 @@
         tasteOff.addEventListener("click", () => {
             waveState.settings.tasteMemory = "off";
             saveSettings(waveState.settings);
+            resetHistory();
             try { Spicetify.LocalStorage.set(TASTE_KEY, ""); } catch (_) {}
             refreshUi();
         });
@@ -3713,6 +4033,7 @@
             if (t.up || t.down) parts.push(`артистов: ${t.up} нравится, ${t.down} нет`);
             if (t.liked || t.disliked) parts.push(`треков: ${t.liked} «больше такого», ${t.disliked} «не то»`);
             if (t.tuned) parts.push(`подстроено пресетов: ${t.tuned}`);
+            if (on && t.history) parts.push(`в «Моей статистике» треков: ${t.history}`);
             tasteText.textContent = (parts.length ? parts.join(" · ") : "Пока ничего — жми «Больше такого» и «Не то», волна запомнит")
                 + (on ? "" : " (после перезапуска забудется)");
         });
@@ -3891,5 +4212,5 @@
         return true;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState, feedback: feedbackFromOutside };
+    window.__sfMyWave = { open: openOverlay, start: startOrRefreshWave, state: waveState, feedback: feedbackFromOutside, _debug: { saveTaste, expTuning } };
 })();

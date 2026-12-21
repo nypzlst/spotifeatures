@@ -62,6 +62,21 @@ async function idbAll(S) { await tick(30); return S._debug.allRecords(); }
 
 (async () => {
     const DAY = 86400000;
+    // --- память для «Моей волны»
+    {
+        const { S } = makeWorld({ idb: new (require("fake-indexeddb").IDBFactory)() });
+        const now = Date.now();
+        const rec = (id, artist, daysAgo, counted) => ({ uri: "spotify:track:" + id, name: id, artists: [artist], durationMs: 200000, listenedMs: counted ? 180000 : 9000, ts: now - daysAgo * DAY, counted, skipped: !counted });
+        const recs = [1, 2, 3, 4].map((d) => rec("fav", "Good", d, true)).concat([1, 2, 3].map((d) => rec("bad", "Bad", d, false)), [rec("once", "Once", 1, false), rec("old", "Old", 400, true)]);
+        const t = S.computeTaste(recs, now);
+        check("taste: plays and skips per track", t.tracks.get("spotify:track:fav").plays === 4 && t.tracks.get("spotify:track:bad").skips === 3 && t.tracks.get("spotify:track:bad").heard === 0);
+        check("taste: artist scores follow plays/skips", t.artists.get("good") > 8 && t.artists.get("bad") < -8, JSON.stringify([...t.artists]));
+        check("taste: one skip isn't a verdict, very old plays fade", !t.artists.has("once") && !t.artists.has("old"));
+        const f = S.computeTaste(recs, now, now - 1.5 * DAY);
+        check("taste: affinityFrom forgets likes but not the fact of hearing", f.tracks.get("spotify:track:fav").plays === 1 && f.tracks.get("spotify:track:fav").heard === 4);
+        await S.importAll(recs);
+        check("taste(): reads IndexedDB", (await S.taste()).tracks.size === 4);
+    }
     // --- учёт прослушиваний
     {
         const t = makeWorld();

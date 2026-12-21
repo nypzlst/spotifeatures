@@ -27,6 +27,7 @@ const TESTS = {
     "mywave_back": [ext("myWave.js")],
     "mywave_beat": [ext("myWave.js")],
     "mywave_exp": [ext("myWave.js")],
+    "mywave_learning": [ext("myWave.js"), ext("listeningStats.js")],
     "mywave_restore": [ext("myWave.js")],
     "mywave_shuffle": [ext("myWave.js")],
     "mywave_three": [ext("myWave.js")],
