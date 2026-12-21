@@ -87,7 +87,8 @@ const btn = (w, text) => [...w.document.querySelectorAll("button")].find((b) => 
     const fsb = C.w.document.querySelector(".sf-mw-viz-btn.fs");
     fsb.click(); await sleep(120);
     const layer = C.w.document.querySelector(".sf-mw-fs");
-    check("fullscreen layer opens with track title", !!layer && C.w.document.querySelector(".sf-mw-fs-title").textContent === "Liked Song" && C.w.document.querySelector(".sf-mw-fs-artist").textContent === "Fav Artist");
+    // Играет не волна (обычный трек) — полноэкранный режим не показывает чужое название
+    check("fullscreen layer opens; a non-wave track isn't shown", !!layer && /Волна/.test(C.w.document.querySelector(".sf-mw-fs-title").textContent) && !C.w.document.body.textContent.includes("Liked Song"), C.w.document.querySelector(".sf-mw-fs-title").textContent);
     C.calls.scale.length = 0; await sleep(120);
     check("visualizer is drawn scaled into the big canvas", C.calls.scale.some((x) => x > 1.5), C.calls.scale.slice(-3).join(","));
     C.w.document.dispatchEvent(new C.w.KeyboardEvent("keydown", { key: "Escape" })); await sleep(20);

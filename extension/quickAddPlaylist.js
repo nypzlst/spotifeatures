@@ -338,6 +338,14 @@
         throw errors[0] || new Error("Не удалось вызвать PlaylistAPI.add");
     }
 
+    // Сообщаем другим расширениям (пульт «Моей волны»), что трек добавлен или уже был в плейлисте —
+    // так кнопка «В плейлист» зеленеет и после F7 из игры
+    function announceQuickAdd(status, trackUri, targetUri) {
+        try {
+            window.dispatchEvent(new CustomEvent("sf:quickadd", { detail: { status, trackUri, targetUri } }));
+        } catch (_) {}
+    }
+
     async function quickAddCurrentTrack(triggerSource = "ui") {
         if (isAddingNow) {
             return {
@@ -389,6 +397,7 @@
                     const msg = `Уже есть в «${targetName}»: ${track.label}`;
                     Spicetify.showNotification(`⚡ ${msg}`);
                     flashPlaybarButton();
+                    announceQuickAdd("duplicate", track.uri, targetUri);
                     return {
                         status: "duplicate",
                         track: track.label,
@@ -411,6 +420,7 @@
             const msg = `Добавлено в «${targetName}»: ${track.label}`;
             Spicetify.showNotification(`✅ ${msg}`);
             flashPlaybarButton();
+            announceQuickAdd("added", track.uri, targetUri);
 
             return {
                 status: "added",

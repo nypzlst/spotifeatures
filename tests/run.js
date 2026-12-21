@@ -21,6 +21,7 @@ const TESTS = {
     "lyrics_unlock": [ext("lyricsVisual.js")],
     "mywave": [ext("myWave.js")],
     "mywave_add": [ext("myWave.js")],
+    "mywave_card": [ext("myWave.js")],
     "mywave_axes": [ext("myWave.js")],
     "mywave_back": [ext("myWave.js")],
     "mywave_beat": [ext("myWave.js")],
