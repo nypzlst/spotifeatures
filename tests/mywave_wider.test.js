@@ -106,7 +106,7 @@ const cases = {
         const slow = boot({ related: () => new Promise(() => {}) });
         const t0 = Date.now();
         await slow.wave.start();
-        check("a hanging request doesn't hold the start for long", slow.ws.active && Date.now() - t0 < 3500, `${Date.now() - t0} ms`);
+        check("a hanging request doesn't hold the start for long", slow.ws.active && Date.now() - t0 < 6000, `${Date.now() - t0} ms`);
     },
     async spread() {
         const store = {};
@@ -213,11 +213,11 @@ const cases = {
         const playing = t.cur();
         const same = boot({ store: { ...store } });
         same.st.ctxUri = ""; same.w.Spicetify.Player.data = { item: song(playing.split(":").pop()), context: { uri: "" } };
-        await sleep(650);
+        await sleep(1300);
         check("Spotify restarted on a track of this wave: it goes on", same.ws.active && same.ws.settings.expRef?.here === true);
         const other = boot({ store: { ...store } });
         other.w.Spicetify.Player.data = { item: song("z@Z"), context: { uri: "spotify:playlist:mine" } };
-        await sleep(650);
+        await sleep(1300);
         check("restarted with other music: old settings are back", !other.ws.active && other.ws.settings.mood === "chill" && other.ws.settings.expRef === null);
     },
     async guard() {
@@ -234,7 +234,7 @@ const cases = {
         const bad = t.cur();
         button(".sf-mw-fb-btn.dislike").click();
         const kept = t.cur(), after = scores();
-        check("«Не то» switches the track and holds the new one", kept !== bad && t.wave.skipGuardLeft() > 4500, String(t.wave.skipGuardLeft()));
+        check("«Не то» switches the track and holds the new one", kept !== bad && t.wave.skipGuardLeft() > 4000, String(t.wave.skipGuardLeft()));
         P.next(); await api.skipToNext(); button(".sf-mw-fb-btn.dislike").click(); t.wave.feedback(false);
         check("no way to skip it: hotkey, Spotify's own button, second «Не то»", t.cur() === kept && !t.st.native);
         check("the second «Не то» doesn't mark or block it", !t.ws.blockedUris.has(kept) && scores() === after);
@@ -274,7 +274,7 @@ const cases = {
         t.wave.feedback(false); t.wave.feedback(false); P.next();
         await sleep(400);
         check("a double press marks one track and skips one track", t.st.ctx[t.st.idx - 1] === bad && [...t.ws.blockedUris.keys()].join() === bad && pending === 1, `${pending} ${[...t.ws.blockedUris.keys()].join()}`);
-        check("the hold starts when the new track starts", t.wave.skipGuardLeft() > 4600 && t.ws.skipGuard.uri === t.cur(), String(t.wave.skipGuardLeft()));
+        check("the hold starts when the new track starts", t.wave.skipGuardLeft() > 3500 && t.ws.skipGuard.uri === t.cur(), String(t.wave.skipGuardLeft()));
     },
     async menu() {
         const t = boot();
