@@ -207,6 +207,7 @@
         playedUris: new Set(),
         queuedUris: [],
         knownLibraryUris: new Set(),
+        knownArtists: new Set(), // артисты из лайков и целевого плейлиста (в нижнем регистре)
         contextUris: [],         // треки текущего контекста волны (для «назад»)
         pendingUris: [],         // подкачанные треки, которые допишем в контекст при смене трека
         contextRebuilding: false,
@@ -216,6 +217,7 @@
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
         addBusy: false,
         artistScores: new Map(), // artistLower -> delta (-100 .. +100)
+        dislikes: new Map(),     // artistLower -> сколько раз нажал «Не то» на его треках (лайк обнуляет)
         nearScores: new Map(),   // artistLower -> слабая поправка от похожих на него артистов (-20 .. +20)
         relatedUsed: new Set(),  // от каких похожих артистов уже брали треки в этой сессии
         blockedUris: new Map(),  // uri -> когда нажал «Не то»: такой трек волна больше не ставит
@@ -411,14 +413,24 @@
             if (h.skips) score -= Math.min(30, 15 * h.skips * Math.pow(0.5, (Date.now() - h.lastSkipTs) / DAY_MS / 30));
             if (favorite) score += Math.min(15, h.plays * 3);
         }
-        if (settings.source !== "none") {
-            let artists = 0;
-            for (const a of tr.artists) artists += heard.artists.get(a.toLowerCase()) || 0;
-            score += Math.max(-30, Math.min(30, artists));
-        }
         return score;
     }
+    // Плюс ограничен: иначе один-два самых любимых артиста (или трек с тремя любимыми сразу) всегда выигрывают
+    // у остальных любимых, и волна ходит по кругу. Минус не ограничен.
+    const ARTIST_BONUS_MAX = 30;
+    function artistTaste(artists, settings) {
+        let own = 0, history = 0;
+        for (const a of artists) {
+            own += waveState.artistScores.get(a.toLowerCase()) || 0;
+            history += heard.artists.get(a.toLowerCase()) || 0;
+        }
+        if (settings.source === "none") history = 0;
+        return Math.min(ARTIST_BONUS_MAX, own + Math.max(-30, Math.min(30, history)) + nearTaste(artists));
+    }
 
+    function rememberKnownArtists(tr) {
+        for (const a of tr.artists) waveState.knownArtists.add(a.toLowerCase());
+    }
     // «Знакомый» трек: в лайках, в целевом плейлисте или ты его часто слушаешь
     function isKnownTrack(uri) {
         return waveState.knownLibraryUris.has(uri) || waveState.inTargetUris.has(uri)
@@ -451,6 +463,7 @@
                         seen.add(tr.uri);
                         rows.push(tr);
                         waveState.knownLibraryUris.add(tr.uri);
+                        rememberKnownArtists(tr);
                     }
                     offset += items.length;
                     const total = Number(page?.totalLength ?? page?.unfilteredTotalLength);
@@ -479,6 +492,7 @@
                     if (!tr) continue;
                     rows.push(tr);
                     waveState.knownLibraryUris.add(tr.uri);
+                    rememberKnownArtists(tr);
                 }
                 fetchFullLibrary();
             }
@@ -529,6 +543,7 @@
             // Если за время чтения что-то добавили, at уже сброшен другим чтением — его и дождёмся
             if (targetList.load === load) targetList.at = Date.now();
             waveState.inTargetUris = seen;
+            list.forEach(rememberKnownArtists);
             return list;
         })().finally(() => { if (targetList.load === load) targetList.load = null; });
         targetList.load = load;
@@ -805,12 +820,8 @@
             if (val !== null) score += val <= 0.5 ? 6 : -4;
         }
 
-        // 8. Живая адаптация по артистам (лайки / скипы в текущей сессии)
-        for (const a of tr.artists) {
-            const delta = waveState.artistScores.get(a.toLowerCase()) || 0;
-            score += delta;
-        }
-        score += nearTaste(tr.artists);
+        // 8. Вкус по артистам: кнопки, сигналы, «Моя статистика» и похожие артисты
+        score += artistTaste(tr.artists, settings);
 
         // 9. Долгая память: повторы, пропуски и любимые артисты из «Моей статистики»
         score += historyScore(tr, settings);
@@ -909,6 +920,7 @@
             t.energyShift *= decay;
             t.valenceShift *= decay;
         }
+        for (const k of waveState.dislikes.keys()) if (!((waveState.artistScores.get(k) || 0) <= -5)) waveState.dislikes.delete(k);
         for (const [u, ts] of waveState.blockedUris) if (now - ts > BLOCK_DAYS * DAY_MS) waveState.blockedUris.delete(u);
         tasteAt = now;
     }
@@ -928,7 +940,7 @@
             const artists = strongest(waveState.artistScores);
             const near = strongest(waveState.nearScores);
             const blocked = Array.from(waveState.blockedUris.entries()).slice(-500);
-            Spicetify.LocalStorage.set(TASTE_KEY, JSON.stringify({ v: 1, savedAt: tasteAt, artists, near, moods, blocked }));
+            Spicetify.LocalStorage.set(TASTE_KEY, JSON.stringify({ v: 1, savedAt: tasteAt, artists, near, dislikes: Array.from(waveState.dislikes.entries()).slice(-400), moods, blocked }));
         } catch (_) {}
     }
     function loadTaste() {
@@ -938,6 +950,9 @@
             if (!d || d.v !== 1) return;
             for (const [k, v] of d.artists || []) if (Number.isFinite(v)) waveState.artistScores.set(k, v);
             for (const [k, v] of d.near || []) if (Number.isFinite(v)) waveState.nearScores.set(k, v);
+            if (Array.isArray(d.dislikes)) {
+                for (const [k, n] of d.dislikes) if (Number.isFinite(n)) waveState.dislikes.set(k, n);
+            } else softenOldDislikes();
             for (const [u, ts] of d.blocked || []) if (typeof u === "string" && Number.isFinite(ts)) waveState.blockedUris.set(u, ts);
             for (const [m, t] of Object.entries(d.moods || {})) {
                 const cur = moodTaste(m);
@@ -952,10 +967,22 @@
             decayTaste();
         } catch (_) {}
     }
+    // До 1.7.1 одно «Не то» давало −60 каждому артисту трека и сразу минус всем похожим. Приводим накопленное
+    // к новым шагам: одно «Не то» ≈ −20, два ≈ −50. Слабые минусы за пропуски не трогаем.
+    function softenOldDislikes() {
+        for (const [k, v] of waveState.artistScores) {
+            if (v > -41) continue; // пропуски опускают не ниже −40
+            const twice = v <= -75;
+            waveState.artistScores.set(k, twice ? v / 2 : v / 3);
+            waveState.dislikes.set(k, twice ? 2 : 1);
+        }
+        for (const [k, v] of waveState.nearScores) if (v < 0) waveState.nearScores.delete(k);
+    }
     function forgetTaste() {
         for (const k of Object.keys(tasteByMood)) delete tasteByMood[k];
         waveState.artistScores.clear();
         waveState.nearScores.clear();
+        waveState.dislikes.clear();
         nearGiven.clear();
         tasteEpoch++;
         waveState.blockedUris.clear();
@@ -1229,7 +1256,7 @@
     function expScore(tr, settings, tg) {
         const base = settings.source === "none" && settings.familiarity === "familiar" ? { ...settings, familiarity: "balanced" } : settings;
         let score = scoreTrackForWave(tr, base); // все обычные оси (звучание, вайб, вокал, длительность…)
-        if (tr.fromGenre) score += 12;
+        if (tr.fromGenre || tr.fromRelated) score += 12;
         if (tg.bpm) {
             const eb = effectiveBpm(tr, tg.bpm);
             if (eb > 0) {
@@ -1426,6 +1453,31 @@
         return { artists: artists.filter((_, i) => radios[i].length), tracks: radios.flat().map((t) => ({ ...t, fromRelated: true })) };
     }
 
+    // Новый артист: не из лайков и плейлиста, и ты его ещё никак не оценивал — ни кнопками, ни прослушиванием
+    function isNewArtist(tr) {
+        return tr.artists.length > 0 && !isKnownTrack(tr.uri)
+            && tr.artists.every((a) => !waveState.knownArtists.has(a.toLowerCase()) && Math.abs(ownTaste(a)) < 1);
+    }
+    // Новым артистам — постоянные места, иначе любимые вытесняют их целиком: у них плюс, у новых ноль.
+    // Места идут вперемешку с самого начала: конец пачки срезают перестройки после «Не то».
+    // Сверх своей доли новый проходит, только если знакомые под эту волну заметно хуже (недавно звучали, «Не то»).
+    const NEW_ARTIST_EDGE = 20;
+    const NEW_ARTIST_SHARE = { familiar: 0, balanced: 1 / 3, discovery: 1 / 2, strict: 1 / 2 };
+    function weaveNewArtists(ranked, share) {
+        if (!share) return ranked.map((x) => x.tr);
+        const fresh = ranked.filter((x) => isNewArtist(x.tr));
+        const rest = ranked.filter((x) => !fresh.includes(x));
+        const out = [];
+        let due = 0; // сколько мест накопилось для новых
+        while (fresh.length || rest.length) {
+            due += share;
+            const takeNew = fresh.length > 0 && (!rest.length || due > 0.999 || fresh[0].score > rest[0].score + NEW_ARTIST_EDGE);
+            if (takeNew) due = Math.max(0, due - 1);
+            out.push((takeNew ? fresh : rest).shift().tr);
+        }
+        return out;
+    }
+
     async function buildWaveBatchExperimental(settings, desiredCount = 30, opts = {}) {
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
         const noTaste = settings.source === "none";
@@ -1538,14 +1590,15 @@
         const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
         // Предварительный отбор с учётом артистов, затем проверка аудио-анализом
         const preArtist = new Map();
-        const ordered = [];
-        for (const { tr } of scored) {
-            const a = (tr.artists[0] || "").toLowerCase();
+        const ranked = [];
+        for (const x of scored) {
+            const a = (x.tr.artists[0] || "").toLowerCase();
             const c = preArtist.get(a) || 0;
             if (a && c >= maxPerArtist + 1) continue;
             preArtist.set(a, c + 1);
-            ordered.push(tr);
+            ranked.push(x);
         }
+        const ordered = weaveNewArtists(ranked, NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced);
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
         const firstNeed = quickCount || desiredCount;
         const verified = await verifyByAnalysis(ordered, tg, firstNeed);
@@ -1566,6 +1619,8 @@
             fromLibrary: candidates.filter((t) => t.fromLibrary).length,
             fromRelated: candidates.filter((t) => t.fromRelated).length,
             relatedNames: related.artists.map((a) => a.name),
+            picked: picked.length,
+            newArtists: picked.filter(isNewArtist).length,
             heardDropped,
             history: heard.tracks.size,
             seeds: seeds.slice(),
@@ -1596,6 +1651,8 @@
                 const picked2 = pickVerified(more, desiredCount - picked.length, maxPerArtist, artistCount);
                 rememberPicked(picked2, tg);
                 if (waveState.expStats) {
+                    waveState.expStats.picked += picked2.length;
+                    waveState.expStats.newArtists += picked2.filter(isNewArtist).length;
                     waveState.expStats.analysed += more.checked;
                     waveState.expStats.analysisRejected += more.rejected;
                 }
@@ -1615,6 +1672,7 @@
             ...(s.noTaste ? ["без привязки к твоей библиотеке"] : []),
             ...(s.fromLibrary ? [`${s.fromLibrary} из твоих треков`] : []),
             ...(s.fromRelated ? [`${s.fromRelated} от похожих артистов (${s.relatedNames.join(", ")})`] : []),
+            ...(s.newArtists ? [`новых артистов: ${s.newArtists} из ${s.picked}`] : []),
             ...(s.heardDropped ? [`уже слышал: ${s.heardDropped}`] : []),
         ];
         if (s.bpm) parts.push(s.bpm[1] >= 200 ? `цель ${Math.round(s.bpm[0])}+ BPM` : `цель ${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])} BPM`);
@@ -1716,6 +1774,9 @@
     const SIGNAL_SKIP_MID = -3;     // не дослушал и до половины
     const SIGNAL_PLAYLIST = 6;      // добавил в плейлист (F7, ⚡, «В плейлист») — «на потом», а не «люблю»
     const SIGNAL_LIKED = 25;        // лайкнул в Spotify (♥)
+    const SIGNAL_MORE = 35;         // «Больше такого»
+    const DISLIKE_STEPS = [-20, -30, -50]; // «Не то»: первый раз — про трек, а не про артиста; повторы бьют сильнее
+    const SIGNAL_DISLIKE_GUEST = -8; // гостю на чужом треке
     const IMPLICIT_LIMIT = [-40, 30]; // косвенные сигналы не должны перевешивать кнопки
     function nudgeArtists(artists, delta, implicit) {
         for (const a of artists || []) {
@@ -1727,13 +1788,26 @@
         }
         scheduleTasteSave();
     }
+    // «Не то»: главному артисту — по нарастающей, гостям — чуть-чуть. Возвращает, сколько раз он уже не подошёл.
+    function dislikeArtists([main, ...guests]) {
+        if (!main) return 0;
+        const key = String(main).toLowerCase();
+        const times = (waveState.dislikes.get(key) || 0) + 1;
+        waveState.dislikes.set(key, times);
+        nudgeArtists([main], DISLIKE_STEPS[Math.min(times, DISLIKE_STEPS.length) - 1], false);
+        nudgeArtists(guests, SIGNAL_DISLIKE_GUEST, true);
+        return times;
+    }
+    function forgiveArtists(artists) {
+        for (const a of artists || []) waveState.dislikes.delete(String(a).toLowerCase());
+    }
     // Собственная оценка артиста: кнопки и сигналы волны + «Моя статистика»
     function ownTaste(name) {
         const key = String(name).toLowerCase();
         return (waveState.artistScores.get(key) || 0) + (heard.artists.get(key) || 0);
     }
-    // ♥, «Больше такого» и «Не то» немного сдвигают и похожих артистов. Поправка слабая: одно «Не то» только чуть
-    // опускает соседей в подборе и никого не убирает, а твоя собственная оценка артиста всегда важнее.
+    // ♥, «Больше такого» и повторное «Не то» тому же артисту немного сдвигают и похожих на него. Поправка слабая:
+    // она никого не убирает, а твоя собственная оценка артиста всегда важнее.
     const NEAR_STEP = 8;
     const NEAR_LIMIT = 20;
     const NEAR_WAIT_MS = 1200; // дольше перестройку волны не держим — поправка подействует со следующей пачки
@@ -1780,6 +1854,7 @@
         waveState.explicitUris.add(uri);
         waveState.blockedUris.delete(uri);
         nudgeArtists(trackArtists(uri), SIGNAL_LIKED, false);
+        forgiveArtists(trackArtists(uri));
         spreadTaste(uri, 1);
         if (waveState.active && (waveState.contextUris.includes(uri) || waveState.queuedUris.includes(uri))) {
             if (!waveState.boostedSeeds.includes(uri)) waveState.boostedSeeds.push(uri);
@@ -2302,7 +2377,11 @@
         if (!item?.uri) return;
         if (!isPositive && refuseSkip()) return;
         const artists = Array.isArray(item.artists) ? item.artists.map((a) => a?.name).filter(Boolean) : [];
-        nudgeArtists(artists, isPositive ? 35 : -60, false);
+        let dislikedTimes = 0;
+        if (isPositive) {
+            nudgeArtists(artists, SIGNAL_MORE, false);
+            forgiveArtists(artists);
+        } else dislikedTimes = dislikeArtists(artists);
         waveState.explicitUris.add(item.uri);
         if (isPositive) waveState.blockedUris.delete(item.uri);
         else waveState.blockedUris.set(item.uri, Date.now());
@@ -2334,7 +2413,7 @@
             if (exp) {
                 // «Не то» всегда считается скипом, сколько бы трек ни играл
                 waveState.dislikeHandledUri = item.uri;
-                Promise.all([expRecordFeedback(item.uri, false), expRecordSkip(item.uri), spreadTaste(item.uri, -1)]).then(([snap]) => {
+                Promise.all([expRecordFeedback(item.uri, false), expRecordSkip(item.uri), dislikedTimes >= 2 ? spreadTaste(item.uri, -1) : null]).then(([snap]) => {
                     waveState.statusText = `Меньше такого${describe(snap)} — перестраиваю волну`;
                     if (overlayRefreshFn) overlayRefreshFn();
                     softReloadWave(item.uri);
@@ -4597,5 +4676,5 @@
         return true;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { saveTaste, expTuning, nearTaste, statsText: expStatsText } };
+    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { saveTaste, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText } };
 })();
