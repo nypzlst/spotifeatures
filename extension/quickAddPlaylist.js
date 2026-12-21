@@ -973,6 +973,10 @@
             } else {
                 sendResultToHelper(result);
             }
+        } else if (["next_track", "wave_dislike"].includes(action) && Number(window.__sfMyWave?.skipGuardLeft?.()) > 0) {
+            // Сразу после «Не то» волна даёт новому треку поиграть
+            const left = Math.ceil(window.__sfMyWave.skipGuardLeft() / 1000);
+            sendResultToHelper({ status: "playback", kind: "next", header: `Дай треку поиграть · ещё ${left} с`, ...hudTrackPayload(getCurrentTrackInfo()) });
         } else if (action === "next_track") {
             const prevUri = getCurrentTrackInfo()?.uri || "";
             Spicetify.Player.next();

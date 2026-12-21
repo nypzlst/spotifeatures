@@ -53,6 +53,14 @@ function boot(saved) {
     // Real skipping
     await A.play("Song (Sped Up)");
     check("plays: sped up → next()", A.st.nexts === 1 && /Пропущено/.test(A.st.notes[0] || ""), A.st.notes.join(" / "));
+    // Защита «Моей волны» после «Не то» правилам авто-скипа не мешает
+    const H = boot(null);
+    let heldTrack = true;
+    H.w.__sfMyWave = { releaseSkipGuard: () => { heldTrack = false; } };
+    const plainNext = H.w.Spicetify.Player.next;
+    H.w.Spicetify.Player.next = () => { if (!heldTrack) plainNext(); };
+    await H.play("Held (Sped Up)");
+    check("a rule skips even a track held by the wave", H.st.nexts === 1);
     await A.play("Good Song");
     check("normal track not skipped", A.st.nexts === 1);
     // back to the skipped one → it stays

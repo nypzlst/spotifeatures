@@ -132,6 +132,67 @@
             .filter((d) => typeof d?.uri === "string" && d.uri.includes(":playlist:"));
     }
 
+    // Похожие артисты («Поклонникам также нравится»). Запрос живёт в файле страницы артиста, который Spotify
+    // грузит только при её открытии, поэтому хэш читаем оттуда сами, а если не вышло — берём резервный (1.3.14).
+    const RELATED_OP = "queryArtistRelated";
+    const RELATED_HASH = "3d031d6cb22a2aa7c8d203d49b49df731f58b1e2799cc38d9876d58771aa66f3";
+    const RELATED_TTL_MS = 12 * 3600 * 1000;
+    const RELATED_RETRY_MS = 5 * 60 * 1000; // после ошибки не долбим Spotify запросами
+    let relatedHashPromise = null;
+    const relatedCache = new Map(); // uri артиста -> { until, value: Promise }
+
+    async function relatedDef() {
+        const native = Spicetify.GraphQL?.Definitions?.[RELATED_OP];
+        if (native) return native;
+        if (!relatedHashPromise) {
+            relatedHashPromise = fetch("/xpui-routes-artist.js")
+                .then((r) => (r.ok ? r.text() : ""))
+                .then((code) => code.match(new RegExp(`"${RELATED_OP}","query","([a-f0-9]{64})"`))?.[1] || RELATED_HASH)
+                .catch(() => RELATED_HASH);
+        }
+        return { name: RELATED_OP, operation: "query", sha256Hash: await relatedHashPromise, value: null };
+    }
+    // Без кэша и с ошибкой наружу — для самопроверки
+    async function fetchRelatedArtists(artistUri) {
+        if (!Spicetify.GraphQL?.Request) throw new Error("GraphQL недоступен");
+        const resp = await Spicetify.GraphQL.Request(await relatedDef(), { uri: artistUri });
+        const items = resp?.data?.artistUnion?.relatedContent?.relatedArtists?.items;
+        if (!Array.isArray(items)) throw new Error("Spotify не вернул похожих артистов");
+        return {
+            name: String(resp.data.artistUnion.profile?.name || ""),
+            artists: items
+                .map((a) => ({ uri: a?.uri || "", name: String(a?.profile?.name || "") }))
+                .filter((a) => a.uri.startsWith("spotify:artist:") && a.name),
+        };
+    }
+    // { name, artists: [{ uri, name }] }; при ошибке — пустой список
+    function relatedArtists(artistUri) {
+        const hit = relatedCache.get(artistUri);
+        if (hit && Date.now() < hit.until) return hit.value;
+        const entry = { until: Date.now() + RELATED_TTL_MS, value: null };
+        entry.value = fetchRelatedArtists(artistUri).catch((err) => {
+            entry.until = Date.now() + RELATED_RETRY_MS;
+            console.warn("[SFCore] related artists failed:", err);
+            return { name: "", artists: [] };
+        });
+        relatedCache.set(artistUri, entry);
+        if (relatedCache.size > 300) relatedCache.delete(relatedCache.keys().next().value);
+        return entry.value;
+    }
+
+    async function trackName(uri) {
+        try {
+            const native = Spicetify.GraphQL?.Definitions?.getTrackName;
+            const resp = await Spicetify.GraphQL.Request(native || {
+                name: "getTrackName", operation: "query", value: null,
+                sha256Hash: "3dee761788854e8dd9239e13ce0d712da031fb8c2036f096a1c765062b410660",
+            }, { uri });
+            return String(resp?.data?.trackUnion?.name || "");
+        } catch (_) {
+            return "";
+        }
+    }
+
     // ------------------------------------------------------------------
     // Аудио-данные треков: MetadataExtensionsAPI.
     // Рабочий формат: fetch([uri, ...ext], [uri, ...ext], …) → { uri: { ext: data } }
@@ -269,6 +330,21 @@
                 if (!d) return ["fail", "Spotify не вернул данные о треке"];
                 if (!d[EXT.AUDIO_ATTRIBUTES_V2] && !d[EXT.THREEBAND_WAVEFORMS]) return ["warn", "данные пришли в незнакомом виде"];
                 return ["ok", ""];
+            },
+        },
+        {
+            id: "related",
+            label: "Похожие артисты",
+            features: "Моя волна: новые артисты и вкус шире одного артиста",
+            run: async () => {
+                const uri = Spicetify.Player?.data?.item?.artists?.[0]?.uri || "";
+                if (!uri.startsWith("spotify:artist:")) return ["skip", "включи любой трек, чтобы проверить"];
+                try {
+                    await fetchRelatedArtists(uri); // пустой список — не ошибка: у малоизвестных артистов похожих нет
+                    return ["ok", ""];
+                } catch (e) {
+                    return ["warn", `${e?.message || e} — волна работает, но подбирает из более узкого круга`];
+                }
             },
         },
         {
@@ -522,7 +598,7 @@
         version: 1, // версия API ядра для расширений
         release: "1.6.3", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
         utils: { shuffle, mean, collectStrings },
-        gql: { hashes, def, defFrom, search, searchPlaylists, entity, FALLBACK_HASHES },
+        gql: { hashes, def, defFrom, search, searchPlaylists, entity, relatedArtists, trackName, FALLBACK_HASHES },
         css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
         log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },
         meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics },

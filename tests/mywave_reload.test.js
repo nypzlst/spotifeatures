@@ -85,9 +85,11 @@ const uri = () => w.Spicetify.Player.data.item.uri;
     check("dislike: everything after it is fresh", ahead2.length > 0 && ahead2.every((u) => !oldAhead2.has(u)), ahead2.filter((u) => oldAhead2.has(u)).join(","));
     check("dislike: no minus to the artist of the kept track", !(ws.artistScores.get(afterDislike) < 0));
     check("dislike: disliked track kept in history", P.ctx[P.idx - 1] === disliked);
-    // Случай из жизни: после «Не то» успел переключить ещё раз — начавшийся трек всё равно не обрывается
+    // Случай из жизни: после «Не то» трек сменился ещё раз (медиаклавиша) — начавшийся трек всё равно не обрывается
     await sleep(1000);
+    w.__sfMyWave.releaseSkipGuard();
     btn("Не то").click();
+    w.__sfMyWave.releaseSkipGuard();
     w.Spicetify.Player.next();
     const second = uri();
     await sleep(500);

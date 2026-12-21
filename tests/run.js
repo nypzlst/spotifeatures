@@ -33,6 +33,7 @@ const TESTS = {
     "mywave_shuffle": [ext("myWave.js")],
     "mywave_three": [ext("myWave.js")],
     "mywave_transport": [ext("myWave.js")],
+    "mywave_wider": [ext("myWave.js")],
     "splitter_core": [extDir],
     "stats": [ext("listeningStats.js")],
     "theme_layers": [ext("themeStudio.js"), ext("sfCore.js")],

@@ -38,7 +38,7 @@ function makeWorld(opts = {}) {
         LocalStorage: { get: (k) => (store.has(k) ? store.get(k) : null), set: (k, v) => store.set(k, String(v)) },
         showNotification: (msg, isErr) => notes.push({ msg, isErr }),
         Player: {
-            data: { item: { uri: "spotify:track:abc" } },
+            data: { item: { uri: "spotify:track:abc", artists: [{ uri: "spotify:artist:me", name: "Me" }] } },
             next() {}, back() {}, togglePlay() {}, seek() {}, getProgress() { return 0; }, setVolume() {}, getVolume() { return 1; },
         },
         GraphQL: {
@@ -46,6 +46,10 @@ function makeWorld(opts = {}) {
             Request: async (def, vars) => {
                 gqlCalls.push({ def, vars });
                 if (opts.searchBroken) throw new Error("bad hash");
+                if (def.name === "queryArtistRelated") {
+                    if (opts.relatedBroken) return { errors: [{ message: "PersistedQueryNotFound" }] };
+                    return { data: { artistUnion: { profile: { name: "Me" }, relatedContent: { relatedArtists: { items: [{ uri: "spotify:artist:n1", profile: { name: "N1" } }, { uri: "", profile: { name: "bad" } }, null] } } } } };
+                }
                 return { data: { searchV2: { playlists: { items: [{ data: { uri: "spotify:playlist:1", name: "Lofi" } }, { data: { uri: "spotify:album:x" } }, { item: { data: { uri: "spotify:playlist:2" } } }] } } } };
             },
         },
@@ -136,6 +140,19 @@ function makeWorld(opts = {}) {
         check("health: search warns on fallback hashes", by.search === "warn", JSON.stringify(res.find((r) => r.id === "search")));
         const others = Object.entries(by).filter(([k]) => k !== "search");
         check("health: rest ok", others.every(([, s]) => s === "ok"), JSON.stringify(by));
+        const calls = () => t.gqlCalls.filter((c) => c.def.name === "queryArtistRelated").length;
+        const before = calls();
+        const rel = await C.gql.relatedArtists("spotify:artist:me");
+        await C.gql.relatedArtists("spotify:artist:me");
+        check("related artists: parsed, junk rows dropped", rel.name === "Me" && rel.artists.length === 1 && rel.artists[0].uri === "spotify:artist:n1", JSON.stringify(rel));
+        check("related artists: cached, fallback hash when the bundle is missing", calls() === before + 1 && /^3d031d6c/.test(t.gqlCalls.at(-1).def.sha256Hash));
+        const b = makeWorld({ relatedBroken: true });
+        const none = await b.w.SFCore.gql.relatedArtists("spotify:artist:me");
+        await b.w.SFCore.gql.relatedArtists("spotify:artist:me");
+        check("related artists: refused request gives an empty list and is not repeated at once", none.artists.length === 0 && b.gqlCalls.length === 1);
+        await b.w.SFCore.health.run();
+        const relHealth = b.w.SFCore.health.list().find((r) => r.id === "related");
+        check("health: refused related artists -> warning, not a failure", relHealth.status === "warn", JSON.stringify(relHealth));
     }
     {
         const t = makeWorld({ searchBroken: true });
