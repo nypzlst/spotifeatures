@@ -42,6 +42,10 @@ const btn = (w, cls) => w.document.querySelector(`#sf-window-controls .${cls}`);
         check("theme on: own 3 transparent buttons", w.document.querySelectorAll("#sf-window-controls button").length === 3);
         const css = w.document.getElementById("sf-window-controls-css").textContent;
         check("buttons have transparent background", /#sf-window-controls button \{[^}]*background: transparent/.test(css));
+        // Нативные зоны клика остаются: 3 × 54×64 px страницы от правого края — наши кнопки должны совпадать
+        check("buttons match native hit zones (54×64 each)", /#sf-window-controls button \{[^}]*width: 54px;[^}]*height: 64px;/.test(css), (css.match(/#sf-window-controls button \{[^}]*\}/) || [""])[0].slice(0, 80));
+        const box = w.document.getElementById("sf-window-controls");
+        check("controls pinned to the top-right corner", /#sf-window-controls \{[^}]*top: 0;[^}]*right: 0;/.test(css) && box.children.length === 3);
         btn(w, "sf-wc-min").click(); await sleep(10);
         check("minimize → state 3", log.states[0] === 3);
         btn(w, "sf-wc-max").click(); await sleep(200);
