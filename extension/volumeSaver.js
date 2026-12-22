@@ -134,11 +134,16 @@
             const cur = getCurrentPlayerState();
             if (target.muted) {
                 if (!cur.muted && typeof Spicetify.Player.setMute === "function") {
+                    // Сначала громкость, потом mute: Spotify вернёт её, когда звук включат обратно
+                    if (cur.volume === null || Math.abs(cur.volume - target.volume) > EPSILON) {
+                        Spicetify.Player.setVolume(target.volume);
+                    }
                     Spicetify.Player.setMute(true);
                 }
                 return;
             }
-            if (cur.muted && typeof Spicetify.Player.setMute === "function") {
+            // Громкость больше нуля сама включает звук; setMute(false) вернул бы прежнюю громкость Spotify поверх нашей
+            if (cur.muted && target.volume === 0 && typeof Spicetify.Player.setMute === "function") {
                 Spicetify.Player.setMute(false);
             }
             if (cur.volume === null || Math.abs(cur.volume - target.volume) > EPSILON) {

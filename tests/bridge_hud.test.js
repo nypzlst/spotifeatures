@@ -28,7 +28,9 @@ function world(opts = {}) {
     const listeners = {};
     let heart = Boolean(opts.hearted);
     let vol = opts.volume ?? 0.5;
-    let muted = false;
+    // Как в Spicetify/Spotify: «звук выключен» — это громкость 0, а изменения применяются не сразу
+    let beforeMute = vol;
+    const later = (fn) => (opts.volumeLag ? setTimeout(fn, opts.volumeLag) : fn());
     const track = (id) => ({
         uri: "spotify:track:" + id,
         name: "Song " + id,
@@ -51,9 +53,12 @@ function world(opts = {}) {
             setHeart: (v) => { heart = v; calls.heart++; },
             toggleHeart: () => { heart = !heart; calls.heart++; },
             getVolume: () => vol,
-            setVolume: (v) => { vol = v; },
-            getMute: () => muted,
-            toggleMute: () => { muted = !muted; },
+            setVolume: (v) => { later(() => { vol = v; }); },
+            getMute: () => vol === 0,
+            toggleMute: () => {
+                calls.mute = (calls.mute || 0) + 1;
+                if (vol > 0) { beforeMute = vol; later(() => { vol = 0; }); } else later(() => { vol = beforeMute; });
+            },
         },
         Platform: { PlaylistAPI: opts.playlistApi || {}, RootlistAPI: { getContents: async () => ({ items: [] }) }, LibraryAPI: {} },
         PopupModal: { display() {} },
@@ -84,7 +89,7 @@ function world(opts = {}) {
         await sleep(wait);
     };
     const results = () => sent.filter((m) => m.type === "result");
-    return { w, sent, calls, cmd, results, fire, track, setVol: (v) => { vol = v; }, get vol() { return vol; }, get muted() { return muted; }, get heart() { return heart; } };
+    return { w, sent, calls, cmd, results, fire, track, setVol: (v) => { vol = v; }, get vol() { return vol; }, get muted() { return vol === 0; }, get heart() { return heart; } };
 }
 
 (async () => {
@@ -144,16 +149,29 @@ function world(opts = {}) {
         t.setVol(0.02);
         await t.cmd("volume_down");
         check("volume clamps at 0", t.vol === 0);
+        t.setVol(0.3);
         await t.cmd("toggle_mute");
         r = t.results().pop();
         check("mute toggles + header", t.muted && r.muted === true && r.header === "Звук выключен");
-        t.setVol(0.3);
-        await t.cmd("volume_up");
-        check("volume up unmutes", !t.muted && t.results().pop().muted === false);
+        await t.cmd("toggle_mute");
+        r = t.results().pop();
+        check("unmute returns the volume and shows it", t.vol === 0.3 && r.muted === false && r.volume === 30, JSON.stringify(r));
         t.w.__sfVolumeCrossfading = true;
         const before = t.vol;
         await t.cmd("volume_down");
         check("crossfade lock respected", t.vol === before);
+    }
+    {
+        // Настоящий Spotify применяет громкость с задержкой: HUD ждёт, а не показывает старое
+        const t = world({ volume: 0.8, volumeLag: 120 });
+        await sleep(20);
+        await t.cmd("toggle_mute", 300);
+        let r = t.results().pop();
+        check("slow Spotify: HUD says muted", t.muted && r.muted === true && r.header === "Звук выключен", JSON.stringify(r));
+        const clicks = t.calls.mute;
+        await t.cmd("volume_up", 300);
+        r = t.results().pop();
+        check("volume up while muted: 5%, not a jump back to 80%", Math.abs(t.vol - 0.05) < 1e-9 && r.volume === 5 && r.muted === false && t.calls.mute === clicks, `${t.vol} ${JSON.stringify(r)}`);
     }
     // --- авто-HUD при смене трека
     {

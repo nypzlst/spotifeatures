@@ -998,7 +998,7 @@
         } else if (action === "wave_dislike") {
             await handleDislikeCommand();
         } else if (action === "volume_up" || action === "volume_down" || action === "toggle_mute") {
-            handleVolumeCommand(action);
+            await handleVolumeCommand(action);
         } else if (action === "open_settings") {
             openSettingsModal();
         } else if (action === "get_state") {
@@ -1047,31 +1047,41 @@
         });
     }
 
-    function handleVolumeCommand(action) {
+    // Spicetify считает «звук выключен» громкость 0, а Spotify применяет изменения с задержкой (~0,1–0,3 с):
+    // сразу после команды getVolume/getMute ещё отдают старое, и HUD показывал бы неправду.
+    async function handleVolumeCommand(action) {
         const P = Spicetify.Player;
         let vol = 0;
         try {
             vol = Number(P.getVolume()) || 0;
         } catch (_) {}
+        const isMuted = () => {
+            try {
+                return typeof P.getMute === "function" ? Boolean(P.getMute()) : (Number(P.getVolume()) || 0) === 0;
+            } catch (_) {
+                return false;
+            }
+        };
+        let muted;
         if (action === "toggle_mute") {
+            const before = isMuted();
             try {
                 P.toggleMute();
             } catch (_) {}
+            for (let i = 0; i < 14 && isMuted() === before; i++) await new Promise((r) => setTimeout(r, 50));
+            muted = isMuted();
+            if (!muted) vol = Number(P.getVolume()) || vol; // включили обратно — показываем вернувшуюся громкость
         } else {
             // во время плавного перехода Focus DJ громкость не трогаем
             if (!window.__sfVolumeCrossfading) {
                 const step = 0.05;
                 vol = Math.max(0, Math.min(1, Math.round((vol + (action === "volume_up" ? step : -step)) * 100) / 100));
                 try {
-                    P.setVolume(vol);
-                    if (vol > 0 && typeof P.getMute === "function" && P.getMute()) P.toggleMute();
+                    P.setVolume(vol); // громкость больше нуля сама включает звук; toggleMute здесь вернул бы прежнюю, громкую
                 } catch (_) {}
             }
+            muted = vol === 0;
         }
-        let muted = false;
-        try {
-            muted = typeof P.getMute === "function" ? Boolean(P.getMute()) : vol === 0;
-        } catch (_) {}
         sendResultToHelper({
             status: "volume",
             kind: "volume",

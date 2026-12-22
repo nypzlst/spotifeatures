@@ -272,6 +272,31 @@
     }
 
     // ------------------------------------------------------------------
+    // Выключение звука. Spicetify (2.46.7) делает setMute/toggleMute кликом по .volume-bar__icon-button,
+    // а в Spotify 1.3.14 такого элемента нет: вызов молча ничего не делал (Ctrl+Alt+End, кнопка звука
+    // в Моей волне, mute в Volume Saver). Кликаем по нынешней кнопке, а без неё — через громкость.
+    // ------------------------------------------------------------------
+    (function fixMute() {
+        const P = Spicetify.Player;
+        if (!P || typeof P.setMute !== "function" || typeof P.getMute !== "function") return;
+        const nativeSetMute = P.setMute;
+        let volumeBeforeMute = 0;
+        P.setMute = function (on) {
+            const want = Boolean(on);
+            if (want === Boolean(P.getMute())) return;
+            if (document.querySelector(".volume-bar__icon-button")) return nativeSetMute.call(P, want);
+            const btn = document.querySelector('button[data-testid="volume-bar-toggle-mute-button"]');
+            if (btn && !btn.disabled) return btn.click();
+            if (want) {
+                volumeBeforeMute = Number(P.getVolume()) || 0;
+                P.setVolume(0);
+            } else {
+                P.setVolume(volumeBeforeMute || window.__sfVolumeSaver?.getSaved?.()?.volume || 0.5);
+            }
+        };
+    })();
+
+    // ------------------------------------------------------------------
     // Самопроверка совместимости. После обновления Spotify внутренние API, хэши поиска
     // и вёрстка могут поменяться — вместо тихой поломки показываем, что именно отвалилось.
     // ------------------------------------------------------------------
