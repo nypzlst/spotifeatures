@@ -29,6 +29,7 @@ $allExtensionFiles = @(
     "volumeSaver.js",
     "uiTweaks.js",
     "settingsCenter.js",
+    "waveBrain.js",
     "myWave.js",
     "listeningStats.js",
     "autoSkip.js",

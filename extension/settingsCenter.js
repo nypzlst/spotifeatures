@@ -32,6 +32,7 @@
         "ge:rowEnabled_v2",
         "sf:myWaveSettings_v1",
         "sf:myWaveTaste_v1",
+        "sf:myWaveBrain_v1",
         "sf:myWavePresets_v1",
         "spotifeatures:searchDropdownHistory",
         "sf:autoSkip_v1",

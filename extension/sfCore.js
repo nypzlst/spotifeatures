@@ -24,6 +24,18 @@
     }
 
     // Среднее модулей (на длинных массивах — с шагом, до ~60 точек)
+    // Ключи песни «артист|название» — одинаковые у сингла, альбомной версии и ремастера; ремиксы и live остаются разными
+    const RELEASE_NOISE = /(?:[([{]|-\s*)(?:\d{4}\s*)?(?:remaster(?:ed)?|single\s*version|album\s*version|deluxe(?:\s*edition)?|bonus\s*track|explicit|clean|original\s*version|mono|stereo)(?:\s*\d{4})?(?:\s*version)?[)\]}]?/gi;
+    function songKeys(track) {
+        const norm = (v) => String(v || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const title = norm(String(track?.name || "").toLowerCase()
+            .replace(/[([{]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]}]*[)\]}]/g, " ")
+            .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/g, " ")
+            .replace(RELEASE_NOISE, " "));
+        if (!title) return [];
+        return (track.artists || []).map((a) => norm(typeof a === "string" ? a : a?.name)).filter(Boolean).map((a) => `${a}|${title}`);
+    }
+
     function mean(arr) {
         if (!Array.isArray(arr) || arr.length === 0) return 0;
         let sum = 0;
@@ -738,7 +750,7 @@
     window.SFCore = {
         version: 1, // версия API ядра для расширений
         release: "1.8.1", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
-        utils: { shuffle, mean, collectStrings },
+        utils: { shuffle, mean, collectStrings, songKeys },
         gql: { hashes, def, defFrom, search, searchPlaylists, entity, relatedArtists, trackName, FALLBACK_HASHES },
         css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
         log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },

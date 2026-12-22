@@ -6,6 +6,8 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+const os = require("os");
+
 const root = path.join(__dirname, "..");
 const ext = (f) => path.join(root, "extension", f);
 const extDir = path.join(root, "extension");
@@ -55,6 +57,16 @@ const TESTS = {
     "ytm_inbox": [ext("ytmInbox.js")],
 };
 
+// У волны два подбора, обычный и «Супер-волна»: все обещания волны (очередь, фильтры, вокал, новые артисты…)
+// проверяем и с ней. Тест получает один файл, где ядро waveBrain.js стоит перед myWave.js
+const superDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-super-"));
+const superWave = path.join(superDir, "myWave.js");
+fs.writeFileSync(superWave, fs.readFileSync(ext("waveBrain.js"), "utf8") + "\n" + fs.readFileSync(ext("myWave.js"), "utf8"));
+process.on("exit", () => { try { fs.unlinkSync(superWave); fs.rmdirSync(superDir); } catch (_) {} });
+for (const [n, args] of Object.entries(TESTS)) if (n === "mywave" || n.startsWith("mywave_")) TESTS[`super:${n}`] = [superWave, ...args.slice(1)];
+TESTS["wave_brain"] = [ext("waveBrain.js"), superWave];
+const fileOf = (n) => path.join(__dirname, `${n.replace("super:", "")}.test.js`);
+
 // --changed a.js b.js … : только тесты, которые читают эти файлы (для pre-commit).
 // sfCore.js грузят почти все тесты, поэтому его изменение запускает всё.
 const DIR_READS = { core: ["sfCore.js", "settingsCenter.js"], splitter_core: ["smartSplitter.js", "sfCore.js"] };
@@ -63,9 +75,10 @@ function testsForChanged(files) {
     if (base.includes("sfCore.js") || base.includes("run.js") || base.includes("package.json")) return Object.keys(TESTS);
     // Общие моки тестов (tests/*_mock.js): запускаем тесты, которые их подключают
     const mocks = base.filter((b) => b.endsWith("_mock.js")).map((b) => `./${b.slice(0, -3)}"`);
-    const usesMock = (n) => mocks.length > 0 && mocks.some((m) => fs.readFileSync(path.join(__dirname, `${n}.test.js`), "utf8").includes(m));
+    const usesMock = (n) => mocks.length > 0 && mocks.some((m) => fs.readFileSync(fileOf(n), "utf8").includes(m));
     return Object.keys(TESTS).filter((n) => {
-        if (base.includes(`${n}.test.js`) || usesMock(n)) return true;
+        if (base.includes(path.basename(fileOf(n))) || usesMock(n)) return true;
+        if (base.includes("waveBrain.js") && (n.startsWith("super:") || n === "wave_brain")) return true;
         const reads = DIR_READS[n] || TESTS[n].map((a) => path.basename(a));
         return reads.some((r) => base.includes(r));
     });
@@ -78,14 +91,14 @@ if (!names.length) { console.log("тестов для этих файлов не
 const PARALLEL = Number(process.env.SF_TEST_PARALLEL) || 4;
 // Тесты с реальными таймаутами анализа: под параллельной нагрузкой анализ не успевает, и тест флакает —
 // запускаем их по одному, после остальных
-const SERIAL = new Set(["mywave_exp"]);
+const SERIAL = new Set(["mywave_exp", "super:mywave_exp"]);
 const TIMEOUT_MS = 120000;
 
 function runOne(name) {
     return new Promise((resolve) => {
         const t0 = Date.now();
         let out = "";
-        const child = spawn(process.execPath, [path.join(__dirname, `${name}.test.js`), ...TESTS[name]], { cwd: root });
+        const child = spawn(process.execPath, [fileOf(name), ...TESTS[name]], { cwd: root });
         child.stdout.on("data", (d) => (out += d));
         child.stderr.on("data", (d) => (out += d));
         const timer = setTimeout(() => { out += "\n[таймаут]"; child.kill(); }, TIMEOUT_MS);
@@ -100,7 +113,7 @@ function runOne(name) {
     const results = [];
     const report = (r) => {
         results.push(r);
-        console.log(`${r.ok ? "ok  " : "FAIL"}  ${r.name.padEnd(18)} ${(r.ms / 1000).toFixed(1)}s`);
+        console.log(`${r.ok ? "ok  " : "FAIL"}  ${r.name.padEnd(24)} ${(r.ms / 1000).toFixed(1)}s`);
     };
     const queue = names.filter((n) => !SERIAL.has(n));
     const workers = Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
