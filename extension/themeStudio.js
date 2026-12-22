@@ -385,6 +385,12 @@
             html[data-sf-has-bg-blur="true"] #sf-wallpaper-video {
                 filter: blur(var(--sf-wp-blur, 0px));
             }
+            /* Запуск Spotify: пока нативные кнопки окна нельзя спрятать (см. syncWindowControls),
+               картинку не показываем — их чёрная плашка видна поверх обоев, но не на тёмном фоне */
+            html[data-sf-wc-wait="true"] #sf-wallpaper-img,
+            html[data-sf-wc-wait="true"] #sf-wallpaper-video {
+                visibility: hidden;
+            }
 
             #sf-wallpaper-dim {
                 position: absolute;
@@ -1600,6 +1606,18 @@
     // ------------------------------------------------------------------
     const WC_ID = "sf-window-controls";
     const WIN_STATE = { NORMAL: 1, MAXIMIZED: 2, MINIMIZED: 3 };
+    // Расширение стартует раньше, чем Spotify создаст платформу: до этого Spicetify.Platform пуст, а
+    // NativeAPI / FocusMainWindowAPI обёртка Spicetify переносит туда позже, опросом раз в 50 мс.
+    // Тема включается сразу, поэтому первые вызовы syncWindowControls приходят раньше API — ждём его
+    // тем же шагом. Через 2 минуты без API считаем, что в этой версии Spotify его нет.
+    const WC_RETRY_MS = 50;
+    const WC_WAIT_MS = 120000;
+    // Пока ждём, картинку обоев не показываем (data-sf-wc-wait): на почти чёрном фоне загрузки нативная
+    // полупрозрачная плашка не видна, а поверх обоев — тёмный прямоугольник в углу. Дольше 5 с обои
+    // не держим: на очень медленном старте лучше плашка, чем пустое окно.
+    const WC_HOLD_WALLPAPER_MS = 5000;
+    const wcLoadedAt = Date.now();
+    let wcRetryTimer = 0;
     const wcReasons = new Set();
     let wcShown = false;
     let wcPatched = false;
@@ -1622,6 +1640,17 @@
         const orig = native.setWindowButtonsVisibility.bind(native);
         native.__sfOrigSetVisibility = orig;
         native.setWindowButtonsVisibility = (visible) => orig(wcShown ? false : visible);
+        // Высоту заголовка Spotify задаёт и после запуска (эффект зума в интерфейсе). Теперь наше
+        // «спрятать» приходит раньше этого пересчёта, поэтому повторяем его после — на случай, если
+        // нативная часть вместе с новой высотой вернёт свои кнопки.
+        const cm = Spicetify.Platform?.ControlMessageAPI;
+        if (cm && typeof cm.setTitlebarHeight === "function") {
+            const setHeight = cm.setTitlebarHeight.bind(cm);
+            cm.setTitlebarHeight = (h) =>
+                Promise.resolve(setHeight(h)).finally(() => {
+                    if (wcShown) Promise.resolve(orig(false)).catch(() => {});
+                });
+        }
     }
 
     function ensureWcStyles() {
@@ -1722,11 +1751,32 @@
         if (box) box.style.display = document.fullscreenElement ? "none" : "";
     }
 
+    function holdWallpaper(on) {
+        if (on) document.documentElement.setAttribute("data-sf-wc-wait", "true");
+        else document.documentElement.removeAttribute("data-sf-wc-wait");
+    }
+
     function syncWindowControls() {
         const want = Boolean(settings.enabled) || wcReasons.size > 0;
-        if (want === wcShown) return;
+        if (want === wcShown) {
+            holdWallpaper(false);
+            return;
+        }
         const apis = getWindowApis();
-        if (!apis) return; // API недоступно в этой версии Spotify — остаются нативные кнопки
+        if (!apis) {
+            // Без этого ожидания при запуске оставались нативные кнопки на чёрной плашке поверх обоев —
+            // до первого вызова, который снова дёрнет синхронизацию («Моя волна», правка темы).
+            const waited = Date.now() - wcLoadedAt;
+            if (!wcRetryTimer && waited < WC_WAIT_MS) {
+                wcRetryTimer = setTimeout(() => {
+                    wcRetryTimer = 0;
+                    syncWindowControls();
+                }, WC_RETRY_MS);
+            }
+            holdWallpaper(Boolean(settings.enabled) && waited < WC_HOLD_WALLPAPER_MS);
+            return; // API так и не появилось (другая версия Spotify) — остаются нативные кнопки
+        }
+        holdWallpaper(false);
         patchNativeVisibility(apis.native);
         wcShown = want;
         const orig = apis.native.__sfOrigSetVisibility;
