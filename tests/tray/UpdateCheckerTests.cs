@@ -8,7 +8,10 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace SpotifyQuickAdd
 {
@@ -71,6 +74,9 @@ namespace SpotifyQuickAdd
 
             Console.WriteLine("Запуск установщика:");
             CheckInstallerLaunch();
+
+            Console.WriteLine("F7 — ответ сразу:");
+            HudTests();
 
             Console.WriteLine("Мост (зависшие соединения):");
             CheckBridgeTimeouts();
@@ -229,6 +235,67 @@ namespace SpotifyQuickAdd
                 if (ws != null) { try { ws.Close(); } catch { } }
                 srv.Dispose();
             }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr devmode, int flags, uint access, IntPtr attributes);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetThreadDesktop(IntPtr desktop);
+
+        private static void HudTests()
+        {
+            var state = new Dictionary<string, object> {
+                { "title", "Empathy" }, { "artist", "Crystal Castles" }, { "album", "(II)" },
+                { "currentTrack", "Crystal Castles — Empathy" }, { "cover", "https://i.scdn.co/image/x" } };
+            HudData d = TrayAppContext.BuildAddingHud(state, "Солянка");
+            Check(d.Header == "Добавляю в «Солянка»…" && d.Title == "Empathy" && d.Artist == "Crystal Castles" && d.CoverUrl.EndsWith("/x"), "на карточке — трек и плейлист");
+            state.Remove("title"); state.Remove("artist");
+            d = TrayAppContext.BuildAddingHud(state, "");
+            Check(d.Header == "Добавляю…" && d.Title == "Crystal Castles — Empathy", "расширение старой версии: хватает и строки «Артист — Трек»");
+            d = TrayAppContext.BuildAddingHud(null, null);
+            Check(d.Title == "Текущий трек", "ещё не знаем, что играет");
+
+            var msg = new Dictionary<string, object> { { "waitMs", 12 }, { "checkMs", 3 }, { "addMs", 340.4m } };
+            Check(TrayAppContext.FormatTimings(msg) == " waitMs=12 checkMs=3 addMs=340", "время шагов в журнале:" + TrayAppContext.FormatTimings(msg));
+            Check(TrayAppContext.FormatTimings(new Dictionary<string, object> { { "waitMs", -1 } }) == "", "нет замеров — строка журнала прежняя");
+
+            // «Добавлено» приходит, пока «Добавляю…» ещё проявляется. Окно — на отдельном невидимом рабочем столе.
+            double alpha = -1, held = -1;
+            string error = "";
+            var th = new Thread(() =>
+            {
+                IntPtr desk = CreateDesktop("sfHudTest" + Process.GetCurrentProcess().Id, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+                if (desk == IntPtr.Zero || !SetThreadDesktop(desk)) { error = "нет отдельного рабочего стола"; return; }
+                try
+                {
+                    using (var hud = new NowPlayingHudForm())
+                    {
+                        FieldInfo f = typeof(NowPlayingHudForm).GetField("_alpha", BindingFlags.NonPublic | BindingFlags.Instance);
+                        hud.ShowHud(new HudData(), 8000);
+                        // Ровно середина появления: первый показ окна сам занимает разное время
+                        f.SetValue(hud, 0.4);
+                        typeof(NowPlayingHudForm).GetField("_phase", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(hud, 1);
+                        typeof(NowPlayingHudForm).GetField("_phaseStart", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(hud, DateTime.UtcNow.AddMilliseconds(-72));
+                        hud.ShowHud(new HudData(), 900);
+                        Pump(500);
+                        alpha = (double)f.GetValue(hud);
+                        Pump(2500);
+                        held = (double)f.GetValue(hud);
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; }
+            });
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+            th.Join(15000);
+            Check(error == "" && alpha == 1.0, "карточка не застывает полупрозрачной (" + (error == "" ? alpha.ToString("0.00") : error) + ")");
+            Check(error == "" && held == 0.0, "и уходит с экрана вовремя");
+        }
+
+        private static void Pump(int ms)
+        {
+            DateTime until = DateTime.UtcNow.AddMilliseconds(ms);
+            while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
         }
 
         private static void ServicePointManagerTls()

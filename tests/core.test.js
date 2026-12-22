@@ -71,7 +71,7 @@ function makeWorld(opts = {}) {
                     metaCalls.push(reqs);
                     if (opts.metaRejectFull && reqs[0].length > 3) throw new Error("unsupported ext");
                     const out = {};
-                    for (const r of reqs) out[r[0]] = { 222: { bpm: 128 }, 237: { lows: [1], mids: [1], highs: [1] } };
+                    for (const r of reqs) out[r[0]] = { 222: { bpm: 128 }, 237: { lows: [1], mids: [1], highs: [1] }, ...opts.metaExtra };
                     return out;
                 },
             },
@@ -103,6 +103,41 @@ function makeWorld(opts = {}) {
         t.w.Spicetify.GraphQL.Definitions.searchTracks = { name: "native" };
         check("native definition preferred", (await C.gql.def("searchTracks")).name === "native");
     }
+    // --- «есть ли трек в плейлисте»
+    {
+        const P = "spotify:playlist:p";
+        const uri = (i) => "spotify:track:t" + i;
+        const run = async (over = {}, size = 3000) => {
+            const t = makeWorld();
+            const rows = Array.from({ length: size }, (_, i) => ({ uri: uri(i) }));
+            const calls = { full: 0, small: 0, item: 0 };
+            t.w.Spicetify.Platform.PlaylistAPI = {
+                getContents: async (_, o) => { if (o?.limit) calls.small++; else calls.full++; return { items: rows.slice(0, o?.limit || size) }; },
+                getItem: async (_, u) => { calls.item++; return rows.find((r) => r.uri === u) || null; },
+                ...over,
+            };
+            return { has: (u) => t.w.SFCore.playlist.has(P, u), warm: () => t.w.SFCore.playlist.warm(P), calls, rows };
+        };
+        const a = await run();
+        check("playlist.has: finds a track in the middle, misses a foreign one", (await a.has(uri(2500))) === true && (await a.has(uri(9999))) === false);
+        check("…and never loads the whole playlist", a.calls.full === 0 && a.calls.small === 1, JSON.stringify(a.calls));
+        a.rows.push({ uri: uri(9999) });
+        check("…a track added a moment ago is seen", (await a.has(uri(9999))) === true);
+        const w = await run();
+        await w.warm();
+        const before = w.calls.item;
+        await w.has(uri(1));
+        check("warmed up: one lookup per question", w.calls.item === before + 1 && w.calls.small === 1, JSON.stringify(w.calls));
+        const old = await run({ getItem: undefined });
+        check("no getItem in Spotify: reads the playlist", (await old.has(uri(7))) === true && (await old.has(uri(9999))) === false && old.calls.full === 2);
+        const liar = await run({ getItem: async () => null });
+        check("getItem finds nothing at all: isn't trusted", (await liar.has(uri(7))) === true && liar.calls.full === 1);
+        let n = 0;
+        const broken = await run({ getItem: async (_, u) => { if (++n > 1) throw new Error("boom"); return { uri: u }; } });
+        check("getItem breaks later: reads the playlist", (await broken.has(uri(7))) === true && broken.calls.full === 1);
+        const empty = await run({}, 0);
+        check("empty playlist", (await empty.has(uri(1))) === false);
+    }
     // --- метаданные
     {
         const t = makeWorld({ metaRejectFull: true });
@@ -116,6 +151,28 @@ function makeWorld(opts = {}) {
         const wm = C.meta.waveformMetrics({ lows: [100, 100], mids: [50], highs: [50] });
         check("waveformMetrics 0..255 scale", wm && Math.abs(wm.energy - 200 / 765) < 1e-9 && Math.abs(wm.bassRatio - 0.5) < 1e-9);
         check("waveformMetrics empty -> null", C.meta.waveformMetrics({ lows: [] }) === null && C.meta.waveformMetrics(null) === null);
+        // Настоящие ответы Spotify 1.3.14: Future — Mask Off и лоу-фай трек
+        const rawTags = (b64) => ({ typeUrl: "type.googleapis.com/spotify.descriptorextension.ExtensionDescriptorData", value: Uint8Array.from(Buffer.from(b64, "base64")) });
+        const maskOff = C.meta.descriptors(rawTags("Cj0KA3JhcBUp7W0/GgEBIiZzcG90aWZ5OmNvbmNlcHQ6NGJyYjZubnNIS0hFanlUSmhHWDRmSSoG0KDRjdC/CkAKBHRyYXAVWMpiPxoBASImc3BvdGlmeTpjb25jZXB0OjFGOFQ4WExiSDkzUXNXMkNjc0NlTTkqCNCi0YDRjdC/CkkKB2hpcCBob3AVqDVdPxoCAQciJnNwb3RpZnk6Y29uY2VwdDowOFE5aGh0UmFmVXhzWFd5SDJCbzlWKg3QpdC40L8t0YXQvtC/CkgKB3BvcCByYXAV0gBOPxoBASImc3BvdGlmeTpjb25jZXB0OjFOZ0lzazlROUVmVXR5WUc2aE5QdGcqDdCf0L7Qvy3RgNGN0L8KXgoQc291dGhlcm4gaGlwIGhvcBUE5zw/GgMBCQoiJnNwb3RpZnk6Y29uY2VwdDozdzc4UEhlb0YwUmhmc0V0SVhjckdLKhjQrtC20L3Ri9C5INGF0LjQvy3RhdC+0L8KRQoHcHVtcCB1cBXgnDE/GgECIiZzcG90aWZ5OmNvbmNlcHQ6NnRBRzVmUHJOcFIxQkxCdXpyWUVseSoK0JTRgNCw0LnQsgpJCgZnYW1pbmcV78kjPxoCAw0iJnNwb3RpZnk6Y29uY2VwdDo2Y3lXd2pnWmNWSmJ2aXRNbU1lVGpsKg7Qk9C10LnQvNC40L3QswpDCgVjcnVuaxXnHRc/GgEBIiZzcG90aWZ5OmNvbmNlcHQ6NDB1RkVneE9nTllzc01GenNUNDVydSoK0JrRgNCw0L3QugpQCgptb3RpdmF0aW9uFYC3ED8aAQIiJnNwb3RpZnk6Y29uY2VwdDo0a2lWT3lCN1RoQUg2U0Y2NU1XamVOKhLQnNC+0YLQuNCy0LDRhtC40Y8KQwoFYmVhdHMVjEoKPxoBECImc3BvdGlmeTpjb25jZXB0OjU3U2JEQUFwWmJlYW1UNmpSdGs0OGIqCtCg0LjRgtC80YsKVAoEZmFzdBU4ZwQ/GgICECImc3BvdGlmeTpjb25jZXB0OjU3bGpTa2N0ZnRTbTJVb2R6dGtZb24qG9CR0YvRgdGC0YDQsNGPINC80YPQt9GL0LrQsApWCgxnYW5nc3RlciByYXAVNxoAPxoCAQkiJnNwb3RpZnk6Y29uY2VwdDo3bUFBVHQ0OVNrczFTQlowUVJ1YzNGKhXQk9Cw0L3Qs9GB0YLQsC3RgNGN0L8="));
+        const lofi = C.meta.descriptors(rawTags("CkMKBWJlYXRzFXzyQD8aARAiJnNwb3RpZnk6Y29uY2VwdDo1N1NiREFBcFpiZWFtVDZqUnRrNDhiKgrQoNC40YLQvNGLCkgKCHJlbGF4aW5nFTnWFT8aAQIiJnNwb3RpZnk6Y29uY2VwdDo0cHloVkFkRVdSdXU3dXh3MjJJU095KgzQoNC10LvQsNC60YEKWQoFY2hpbGwVguIHPxoDAgMQIiZzcG90aWZ5OmNvbmNlcHQ6MFpUeDlLR05TUVQ5dTlPQ05OODZOYioe0KDQsNGB0YHQu9Cw0LHQu9C10L3QvdC+0YHRgtGMClIKC2NoaWxsIGJlYXRzFXNoAT8aAQEiJnNwb3RpZnk6Y29uY2VwdDo3Z2RIeVgwdlprMnJTNlJRcWlWcVJwKhPQp9C40LvQuy3RgNC40YLQvNGL"));
+        check("descriptors: real Spotify bytes", maskOff.length === 12 && maskOff[0].text === "rap" && Math.abs(maskOff[0].weight - 0.93) < 0.01 && maskOff[4].text === "southern hip hop", JSON.stringify(maskOff.slice(0, 3)));
+        check("descriptors: lo-fi track", lofi.map((d) => d.text).join() === "beats,relaxing,chill,chill beats", JSON.stringify(lofi));
+        check("descriptors: ready list, junk and nothing", C.meta.descriptors({ descriptors: [{ text: "Phonk", weight: 0.9 }] })[0].text === "phonk"
+            && [null, undefined, {}, { value: null }, { value: Uint8Array.from([10, 200, 1, 2]) }, { value: Uint8Array.from([255, 255]) }, "x"].every((x) => C.meta.descriptors(x).length === 0));
+        // Кривая вокала: заголовок настоящий (22050 Гц, шаг 315), дальше — точки: 13–14 — тихо, от 64 — голос
+        const rawVoice = (points) => { const len = [(points.length & 127) | 128, points.length >> 7]; return { typeUrl: "type.googleapis.com/spotify.playlistmixing.extensions.mixvocalactivity.VocalActivity", value: Uint8Array.from([0x0d, 0x00, 0x44, 0xac, 0x46, 0x10, 0x01, 0x20, 0xbb, 0x02, 0x2a, ...len, ...points]) }; };
+        const curve = (voiced) => Array.from({ length: 1000 }, (_, i) => (i < voiced * 1000 ? 100 : 14));
+        check("vocalShare: song, instrumental", C.meta.vocalShare(rawVoice(curve(0.55))) === 0.55 && C.meta.vocalShare(rawVoice(curve(0))) === 0, String(C.meta.vocalShare(rawVoice(curve(0.55)))));
+        check("vocalShare: junk and nothing -> null", [null, undefined, {}, { hasVocals: true }, { value: Uint8Array.from([255, 255]) }, { value: Uint8Array.from([0x2a, 200, 1, 5]) }].every((x) => C.meta.vocalShare(x) === null));
+        const metaCheck = async (kinds) => {
+            const h = makeWorld({ metaExtra: kinds });
+            await h.w.SFCore.health.run();
+            return h.w.SFCore.health.list().find((x) => x.id === "meta");
+        };
+        const good = await metaCheck({ 6: rawTags("CkMKBWJlYXRzFXzyQD8aARAiJnNwb3RpZnk6Y29uY2VwdDo1N1NiREFBcFpiZWFtVDZqUnRrNDhiKgrQoNC40YLQvNGL"), 218: rawVoice(curve(0.5)) });
+        const odd = await metaCheck({ 6: { typeUrl: "x", value: Uint8Array.from([255, 255]) }, 218: { typeUrl: "x", value: Uint8Array.from([255, 255]) } });
+        check("health: genres and vocals are read", good.status === "ok", JSON.stringify(good));
+        check("health: unknown format is reported", odd.status === "warn" && /жанры и настроение, вокал/.test(odd.detail), JSON.stringify(odd));
         check("collectStrings filters uris/urls", C.utils.collectStrings({ a: ["Phonk", "spotify:x", "http://y", "x"], b: { c: "Drift" } }).join() === "phonk,drift");
     }
     // --- аудио-анализ

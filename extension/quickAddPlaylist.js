@@ -70,6 +70,7 @@
         Spicetify.LocalStorage.set(STORAGE_KEYS.TARGET_NAME, name);
         updatePlaybarButtonState();
         broadcastStateToHelper();
+        warmTarget();
     }
 
     function isBridgeActive() {
@@ -273,6 +274,7 @@
         }
 
         try {
+            if (window.SFCore?.playlist) return await window.SFCore.playlist.has(playlistUri, trackUri);
             if (typeof Spicetify.Platform.PlaylistAPI.getContents === "function") {
                 const contents = await Spicetify.Platform.PlaylistAPI.getContents(playlistUri);
                 const items = contents?.items;
@@ -390,9 +392,14 @@
         }
 
         isAddingNow = true;
+        // Сколько заняли проверка и запись — в журнал трея: иначе по «F7 тормозит» не понять, на каком шаге
+        const startedAt = Date.now();
+        let checkedAt = startedAt;
+        const timing = () => ({ checkMs: checkedAt - startedAt, addMs: Date.now() - checkedAt });
         try {
             if (getPreventDuplicates()) {
                 const exists = await isTrackAlreadyInPlaylist(targetUri, track.uri);
+                checkedAt = Date.now();
                 if (exists) {
                     const msg = `Уже есть в «${targetName}»: ${track.label}`;
                     Spicetify.showNotification(`⚡ ${msg}`);
@@ -406,11 +413,13 @@
                         cover: track.cover,
                         playlist: targetName,
                         message: msg,
+                        checkMs: checkedAt - startedAt,
                     };
                 }
             }
 
             await insertTrackIntoTarget(targetUri, track.uri);
+            const spent = timing();
 
             if (!recentSessionAdds.has(targetUri)) {
                 recentSessionAdds.set(targetUri, new Set());
@@ -430,6 +439,7 @@
                 cover: track.cover,
                 playlist: targetName,
                 message: msg,
+                ...spent,
             };
         } catch (err) {
             console.error("[QuickAdd] Ошибка добавления трека:", err);
@@ -440,6 +450,7 @@
                 track: track.label,
                 playlist: targetName,
                 message: `${msg}: ${err?.message || err}`,
+                ...timing(),
             };
         } finally {
             isAddingNow = false;
@@ -880,6 +891,9 @@
             playlist: getTargetName() || "",
             playlistUri: getTargetUri() || "",
             currentTrack: track && !track.isUnsupported ? track.label : "",
+            title: track && !track.isUnsupported ? track.title : "",
+            artist: track && !track.isUnsupported ? track.artist : "",
+            album: track && !track.isUnsupported ? track.album : "",
             cover: track && !track.isUnsupported ? track.cover : "",
             prefetchCovers: getUpcomingCoverUrls(4),
         };
@@ -969,7 +983,9 @@
         const action = msg.action;
         if (["next_track", "prev_track", "wave_dislike"].includes(action)) suppressNowPlayingUntil = Date.now() + 2500;
         if (action === "quick_add") {
-            const result = await quickAddCurrentTrack("hotkey");
+            // Сколько нажатие шло от трея (часы одни и те же): окно Spotify за игрой могло спать
+            const waitMs = Number(msg.sentAt) > 0 ? Math.max(0, Date.now() - Number(msg.sentAt)) : -1;
+            const result = { ...(await quickAddCurrentTrack("hotkey")), waitMs };
             if (result && (result.status === "added" || result.status === "duplicate")) {
                 const p = hudTrackPayload(getCurrentTrackInfo());
                 sendResultToHelper({ ...p, ...result, kind: result.status === "added" ? "add" : "dup" });
@@ -1234,6 +1250,13 @@
         bridge: () => ({ websocket: wsConnected, http: httpBridgeConnected, active: isBridgeActive() }),
         target: () => ({ uri: Spicetify.LocalStorage.get(STORAGE_KEYS.TARGET_URI) || "", name: Spicetify.LocalStorage.get(STORAGE_KEYS.TARGET_NAME) || "" }),
     };
+
+    // Первое F7 после запуска Spotify не должно ждать: проверяем быстрый запрос к плейлисту заранее
+    function warmTarget() {
+        const uri = getTargetUri();
+        if (uri && uri !== LIKED_SONGS_URI) window.SFCore?.playlist?.warm(uri);
+    }
+    setTimeout(warmTarget, 6000);
 
     connectWebSocketBridge();
     console.log("[QuickAdd] Расширение Quick Add to Playlist успешно загружено.");

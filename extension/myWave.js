@@ -139,6 +139,7 @@
     const SPARE_COUNT = 4;       // столько непроверенных берём из запаса, если очередь вот-вот кончится
     const ANALYSIS_TIMEOUT_MS = 6000; // один зависший запрос не должен держать всю волну
     const VERIFY_LIMIT_MS = 10000;    // дольше не проверяем: добираем треками, у которых темп известен без анализа
+    const QUICK_STRICT_MS = 3000;     // на старте точных попаданий ждём не дольше, потом годятся и «почти»
     const SPEED_VERSION_RE = /(^|[^a-zа-яё0-9])(sped\s*up|speed\s*up|slowed|nightcore|daycore|reverb(ed)?)([^a-zа-яё0-9]|$)/i;
     const NON_ORIGINAL_RE = /(^|[^a-zа-яё0-9])(remix|rmx|live|cover|karaoke|acoustic|mashup|bootleg|8d|bass\s*boosted|instrumental|acapella|a\s*cappella|hardtekk?|tekk|hardtechno)([^a-zа-яё0-9]|$)/i;
     // Жанровые пометки пересборки — только в скобках или после « - » («Song (Hardstyle)», «Song - Techno Version»),
@@ -220,7 +221,7 @@
         inTargetUris: new Set(),   // треки, которые уже лежали в целевом плейлисте
         targetCheckedFor: "",      // uri плейлиста, для которого заполнен inTargetUris
         addBusy: false,
-        artistScores: new Map(), // artistLower -> delta (-100 .. +100)
+        artistScores: new Map(), // artistLower -> delta (-100 .. +100); минус одного пресета лежит отдельно, в tasteByMood[…].artists
         dislikes: new Map(),     // artistLower -> сколько раз нажал «Не то» на его треках (лайк обнуляет)
         nearScores: new Map(),   // artistLower -> слабая поправка от похожих на него артистов (-20 .. +20)
         relatedUsed: new Set(),  // от каких похожих артистов уже брали треки в этой сессии
@@ -242,6 +243,30 @@
         bpmByUri: new Map(),      // uri -> BPM (для пульсации визуалайзера)
         statusText: "Настрой волну и жми на сферу",
     };
+
+    // Строка под сферой: сообщение («Запомнил!…») или живой счётчик, который считается заново при каждом показе.
+    // Сообщение держится до первой смены трека, но не меньше STATUS_HOLD_MS.
+    const STATUS_HOLD_MS = 8000;
+    let statusMessage = waveState.statusText;
+    let statusAt = 0;
+    let statusLive = false;
+    Object.defineProperty(waveState, "statusText", {
+        get: () => (statusLive ? liveStatus() : statusMessage),
+        set: (text) => { statusMessage = text; statusAt = Date.now(); statusLive = false; },
+        enumerable: true, configurable: true,
+    });
+    function liveStatus() {
+        const ref = waveState.settings.expRef;
+        const label = ref?.here ? `от «${ref.label}»` : (MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0]).label;
+        const list = waveState.queuedUris;
+        let idx = list.lastIndexOf(Spicetify.Player.data?.item?.uri || "");
+        if (idx < 0) idx = list.lastIndexOf(waveState.lastTrackUri);
+        const ahead = list.length - 1 - Math.max(0, idx);
+        const parts = [];
+        if (ahead > 0) parts.push(`впереди ${ahead} ${plural(ahead, "трек", "трека", "треков")}`);
+        if (waveState.refillInFlight || ahead <= 0) parts.push("подбираю ещё…");
+        return `Волна запущена • ${label} • ${parts.join(", ")}`;
+    }
 
     let overlayRefreshFn = null;
     let orbAnimId = null;
@@ -316,6 +341,7 @@
             danceability: null,
             acousticness: null,
             isInstrumental: null,
+            vocalShare: null,
             isExplicit: t.isExplicit === true || row?.isExplicit === true,
             isPlayable: t.isPlayable !== false && row?.isPlayable !== false,
         };
@@ -425,8 +451,9 @@
     const ARTIST_BONUS_MAX = 30;
     function artistTaste(artists, settings) {
         let own = 0, history = 0;
+        const local = moodTaste(tasteKey(settings)).artists;
         for (const a of artists) {
-            own += waveState.artistScores.get(a.toLowerCase()) || 0;
+            own += (waveState.artistScores.get(a.toLowerCase()) || 0) + (local.get(a.toLowerCase()) || 0);
             history += heard.artists.get(a.toLowerCase()) || 0;
         }
         if (settings.source === "none") history = 0;
@@ -599,6 +626,9 @@
         }
         if (tg.energy) misfit += tr.energy !== null ? out(tr.energy, tg.energy, 0.15) : 0.7;
         if (tg.valence) misfit += tr.valence !== null ? out(tr.valence, tg.valence, 0.2) : 0.3;
+        if (tg.prof.calmGenres && isRapTrack(tr)) misfit += 3; // радио от рэпа — это рэп, и весь он отсеется
+        if (!vocalFits(tr, tg.vocal) || isWordy(tr, tg.vocal)) misfit += 3;
+        if (againstVibe(tr, tg.vibe)) misfit += 1.5;
         return misfit;
     }
 
@@ -652,7 +682,7 @@
         }
 
         const tg = expTargets(settings);
-        const targeted = Boolean(tg.bpm || tg.energy || tg.valence);
+        const targeted = Boolean(tg.bpm || tg.energy || tg.valence || tg.vocal !== "any" || VIBE_AXIS[tg.vibe]);
         if (targeted && sample.length) {
             try { await expEnrichTracks(sample); } catch (_) {}
             calibrateWaveEnergy(sample);
@@ -762,7 +792,8 @@
             if (tr.isInstrumental === true) score += 45;
             else if (tr.isInstrumental === false) score -= 45;
         } else if (settings.vocal === "lessVocal") {
-            if (tr.isInstrumental === true) score += 22;
+            if (tr.vocalShare !== null) score += 15 - 60 * Math.max(0, Math.min(0.7, tr.vocalShare) - 0.2); // немного голоса — тоже хорошо
+            else if (tr.isInstrumental === true) score += 22;
             else if (tr.isInstrumental === false) score -= 8;
         } else if (settings.vocal === "vocal") {
             if (tr.isInstrumental === false) score += 25;
@@ -857,7 +888,7 @@
         mix: { bpm: null, energy: null, valence: null, terms: [] },
         energy: { bpm: [112, 185], energy: [0.6, 1], valence: null,
             terms: ["workout hits", "high energy", "electro house", "pop punk", "drum and bass", "power workout"] },
-        chill: { bpm: [60, 112], energy: [0, 0.55], valence: null,
+        chill: { bpm: [60, 112], energy: [0, 0.55], valence: null, calmGenres: true,
             terms: ["chill vibes", "lofi beats", "chillhop", "indie chill", "chill electronic", "bedroom pop"] },
         gaming: { bpm: [128, 200], energy: [0.68, 1], valence: null,
             terms: ["ultrakill", "geometry dash", "breakcore", "phonk", "dubstep", "drum and bass", "hardstyle", "industrial metal", "gaming music", "electro house"] },
@@ -870,6 +901,54 @@
         rave: { bpm: [134, 210], energy: [0.75, 1], valence: null,
             terms: ["rave", "hard techno", "hardstyle", "drum and bass", "gabber", "breakcore", "frenchcore"] },
     };
+
+    // «Чилл» (calmGenres): темп и громкость у рэп-хита бывают как у лоу-фая, поэтому смотрим ещё и на жанры Spotify.
+    // Рэпу здесь не место, если лоу-фай/эмбиент в треке не выражен примерно так же сильно (у инструментальных битов
+    // часто есть и то, и другое). Поп- и танцевальные хиты, где спокойные метки слабее, — в конец списка
+    const RAP_TAG = /\b(rap|trap|hip hop|crunk|drill|grime|phonk)\b/;
+    const CALM_GENRE_TAG = /^(chill beats|lo-?fi.*|chillhop|chillwave|downtempo|ambient|trip hop)$/;
+    const CALM_TAG = /^(chill|calm|relaxing|soothing|peaceful|tranquil|quiet|mellow|gentle|cozy)$/;
+    const HIT_TAG = /^(pop|dance|dance pop|club|edm|reggaeton|latin pop|metal|punk|hard rock)$/;
+    const tagWeight = (tr, re) => (tr.tags || []).reduce((max, t) => (re.test(t.text) ? Math.max(max, t.weight) : max), 0);
+    function isRapTrack(tr) {
+        const rap = tagWeight(tr, RAP_TAG);
+        return rap > 0 && rap > tagWeight(tr, CALM_GENRE_TAG) + 0.1;
+    }
+    function isHitTrack(tr) {
+        return tagWeight(tr, HIT_TAG) >= Math.max(tagWeight(tr, CALM_GENRE_TAG), tagWeight(tr, CALM_TAG)) + 0.2;
+    }
+
+    // Настроение, танцевальность и «живость»: своих чисел для них Spotify больше не присылает, поэтому считаем
+    // по меткам: 0.5 — поровну, ближе к 1 — перевешивает первое, ближе к 0 — второе, null — меток нет
+    const HAPPY_TAG = /^(happy|upbeat|funny|happy hardcore|bubblegum pop)$/;
+    const SAD_TAG = /^(sad|melancholy|dark|spooky|angst|angry|moody)$/;
+    const DANCE_TAG = /^(dance|dance pop|club|disco|edm|house|.* house|techno|reggaeton|dancehall|afrobeats)$/;
+    const STILL_TAG = /^(calm|relaxing|soothing|peaceful|tranquil|quiet|gentle|slow|ambient|lullaby)$/;
+    const LIVE_TAG = /^(acoustic|singer-songwriter|folk|.* folk|folk (rock|pop)|classical|classical piano|orchestral|symphony|jazz|smooth jazz|bossa nova|bluegrass|country|americana|a cappella)$/;
+    const SYNTH_TAG = /^(electronic|electronica|electro|electropop|edm|house|.* house|techno|minimal techno|trance|dubstep|drum and bass|synthwave|synthpop|hardstyle|happy hardcore|chillstep)$/;
+    function tagBalance(tr, plus, minus) {
+        const a = tagWeight(tr, plus), b = tagWeight(tr, minus);
+        return a || b ? 0.5 + (a - b) / 2 : null;
+    }
+    // Вайб, которому трек прямо противоречит: грустный — «Весёлому» (злой и тёмный лишь теряет очки: «Энергия» тоже
+    // «Весёлая», а бодрое часто злое), весёлый — «Мрачному», спокойный — «Танцевальному»
+    const VIBE_AXIS = {
+        happy: (tr) => tagWeight(tr, /^(sad|melancholy)$/) > tagWeight(tr, HAPPY_TAG),
+        dark: (tr) => tr.valence !== null && tr.valence > 0.65,
+        dance: (tr) => tr.danceability !== null && tr.danceability < 0.35,
+    };
+    const againstVibe = (tr, vibe) => Boolean(VIBE_AXIS[vibe]?.(tr));
+
+    // Вокал. Доля времени с голосом: у инструментала — до 5% (сэмплы, вздохи), в обычной песне — около половины
+    const WORDLESS_SHARE = 0.05;
+    const SUNG_SHARE = 0.12;
+    const WORDY_SHARE = 0.35;
+    function vocalFits(tr, vocal) {
+        if (vocal === "instrumental") return tr.isInstrumental !== false;
+        if (vocal === "vocal") return tr.isInstrumental !== true;
+        return true;
+    }
+    const isWordy = (tr, vocal) => vocal === "lessVocal" && tr.vocalShare !== null && tr.vocalShare > WORDY_SHARE;
 
     // «Быстрый/медленный» — открытые диапазоны: «Быстрый» = от 130 и выше
     const TEMPO_RANGES = {
@@ -885,11 +964,17 @@
     const BLOCK_DAYS = 180;  // столько дней не ставим трек после «Не то»
     const NOTICEABLE = 15;   // слабые косвенные сигналы в карточке «Память вкуса» не считаем
     const tasteByMood = {};
+    // У «Волны отсюда» своя память настроек: она не подмешивает прошлые лайки «Микса» и не портит их
+    const tasteKey = (settings) => (settings?.expRef?.here ? "here" : settings?.mood) || "mix";
     function moodTaste(mood) {
-        // У «Волны отсюда» своя память настроек: она не подмешивает прошлые лайки «Микса» и не портит их
-        const m = mood || (waveState.settings?.expRef?.here ? "here" : waveState.settings?.mood) || "mix";
-        if (!tasteByMood[m]) tasteByMood[m] = { bpmShift: 0, energyShift: 0, valenceShift: 0, liked: [], disliked: [], seeds: [] };
+        const m = mood || tasteKey(waveState.settings);
+        if (!tasteByMood[m]) tasteByMood[m] = { bpmShift: 0, energyShift: 0, valenceShift: 0, liked: [], disliked: [], seeds: [], artists: new Map() };
         return tasteByMood[m];
+    }
+    // Самая низкая оценка артиста: общая вместе с минусом того пресета, где он не подошёл сильнее всего
+    function worstScore(key) {
+        const local = Object.values(tasteByMood).map((t) => t.artists.get(key) || 0);
+        return (waveState.artistScores.get(key) || 0) + Math.min(0, ...local);
     }
     const expTuning = { skips: [] };
     for (const key of ["bpmShift", "energyShift", "valenceShift", "liked", "disliked"]) {
@@ -914,7 +999,7 @@
         if (days < 0) tasteAt = now; // часы перевели назад
         if (days < 1 / 24) return;
         const decay = Math.pow(0.97, days);
-        for (const scores of [waveState.artistScores, waveState.nearScores]) {
+        for (const scores of [waveState.artistScores, waveState.nearScores, ...Object.values(tasteByMood).map((t) => t.artists)]) {
             for (const [k, v] of scores) {
                 if (Math.abs(v * decay) < 1) scores.delete(k);
                 else scores.set(k, v * decay);
@@ -925,7 +1010,7 @@
             t.energyShift *= decay;
             t.valenceShift *= decay;
         }
-        for (const k of waveState.dislikes.keys()) if (!((waveState.artistScores.get(k) || 0) <= -5)) waveState.dislikes.delete(k);
+        for (const k of waveState.dislikes.keys()) if (worstScore(k) > -5) waveState.dislikes.delete(k);
         for (const [u, ts] of waveState.blockedUris) if (now - ts > BLOCK_DAYS * DAY_MS) waveState.blockedUris.delete(u);
         tasteAt = now;
     }
@@ -933,15 +1018,15 @@
         if (waveState.settings.tasteMemory === "off") return;
         try {
             decayTaste();
+            const strongest = (scores) => Array.from(scores.entries()).filter(([, v]) => Math.abs(v) >= 1)
+                .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 400).map(([k, v]) => [k, Number(v.toFixed(4))]);
             const moods = {};
             for (const [m, t] of Object.entries(tasteByMood)) {
                 moods[m] = {
                     bpmShift: t.bpmShift, energyShift: t.energyShift, valenceShift: t.valenceShift,
-                    liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10),
+                    liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10), artists: strongest(t.artists),
                 };
             }
-            const strongest = (scores) => Array.from(scores.entries()).filter(([, v]) => Math.abs(v) >= 1)
-                .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 400).map(([k, v]) => [k, Number(v.toFixed(4))]);
             const artists = strongest(waveState.artistScores);
             const near = strongest(waveState.nearScores);
             const blocked = Array.from(waveState.blockedUris.entries()).slice(-500);
@@ -968,6 +1053,7 @@
                 cur.liked = Array.isArray(t.liked) ? t.liked : [];
                 cur.disliked = Array.isArray(t.disliked) ? t.disliked : [];
                 cur.seeds = Array.isArray(t.seeds) ? t.seeds.filter((u) => typeof u === "string") : [];
+                for (const [k, v] of Array.isArray(t.artists) ? t.artists : []) if (Number.isFinite(v)) cur.artists.set(k, v);
             }
             tasteAt = Number(d.savedAt) || Date.now();
             decayTaste();
@@ -1008,8 +1094,10 @@
             disliked += t.disliked.length;
             if (t.bpmShift || t.energyShift || t.valenceShift) tuned++;
         }
-        const artists = Array.from(waveState.artistScores.values());
-        return { liked, disliked, tuned, up: artists.filter((v) => v >= NOTICEABLE).length, down: artists.filter((v) => v <= -NOTICEABLE).length, near: waveState.nearScores.size, history: heard.tracks.size };
+        const names = new Set(waveState.artistScores.keys());
+        for (const t of Object.values(tasteByMood)) for (const k of t.artists.keys()) names.add(k);
+        const down = Array.from(names).filter((k) => worstScore(k) <= -NOTICEABLE).length;
+        return { liked, disliked, tuned, up: Array.from(waveState.artistScores.values()).filter((v) => v >= NOTICEABLE).length, down, near: waveState.nearScores.size, history: heard.tracks.size };
     }
     loadTaste();
 
@@ -1124,6 +1212,7 @@
         let terms = prof.terms.slice();
         if (settings.tempo === "veryFast" && !terms.length) terms = ["drum and bass", "breakcore", "speed metal"];
         if (settings.tempo === "verySlow" && !terms.length) terms = ["slow jams", "ambient", "downtempo"];
+        const wordless = settings.vocal === "instrumental" ? shuffleArray(["instrumental beats", "instrumental electronic", "instrumental rock", "ambient instrumental"]) : [];
         if (noTaste) {
             // Без вкуса: добавляем запросы по выбранному звучанию/вайбу, а для «Микса» — общие подборки
             const AXIS_TERMS = {
@@ -1133,10 +1222,11 @@
                 calm: ["calm", "peaceful"], epic: ["epic music", "epic"],
             };
             for (const k of [settings.sound, settings.vibe]) for (const t of AXIS_TERMS[k] || []) if (!terms.includes(t)) terms.push(t);
-            if (!terms.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
+            if (!terms.length && !wordless.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
         }
-        if (!terms.length) return [];
+        if (!terms.length && !wordless.length) return [];
         const picked = shuffleArray(terms).slice(0, noTaste ? 5 : 3);
+        if (wordless.length) picked.push(...wordless.slice(0, picked.length ? 1 : 3)); // «Без слов»: в обычных плейлистах такого мало
         const lists = await Promise.all(picked.map((t) => expSearchPlaylists(t, 8)));
         const playlistUris = [];
         for (const l of lists) for (const u of shuffleArray(l.slice(0, 5)).slice(0, noTaste ? 3 : 2)) playlistUris.push(u);
@@ -1184,10 +1274,18 @@
                         tr.highRatio = wm.highRatio;
                     }
                     if (voc && typeof voc === "object" && tr.isInstrumental === null) {
-                        if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
+                        const share = Core.meta.vocalShare(voc);
+                        if (share !== null) {
+                            tr.vocalShare = share;
+                            tr.isInstrumental = share < WORDLESS_SHARE ? true : share >= SUNG_SHARE ? false : null;
+                        } else if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
                         else if (Array.isArray(voc.segments)) tr.isInstrumental = voc.segments.length === 0;
                     }
-                    if (desc && typeof desc === "object") tr.tags = Core.utils.collectStrings(desc);
+                    const tags = Core.meta.descriptors(desc);
+                    if (tags.length) tr.tags = tags;
+                    tr.valence = tr.valence ?? tagBalance(tr, HAPPY_TAG, SAD_TAG);
+                    tr.danceability = tr.danceability ?? tagBalance(tr, DANCE_TAG, STILL_TAG);
+                    tr.acousticness = tr.acousticness ?? tagBalance(tr, LIVE_TAG, SYNTH_TAG);
                 }
             }
         }
@@ -1208,9 +1306,25 @@
         const opts = [b];
         if (b < 105 && (tr.energy === null || tr.energy >= 0.6)) opts.push(b * 2);
         if (b > 165 && tr.energy !== null && tr.energy < 0.45) opts.push(b / 2);
+        if (tr.bpmAlt > 0) opts.push(tr.bpmAlt);
         if (!range) return b;
         const dist = (x) => (x < range[0] ? range[0] - x : x > range[1] ? x - range[1] : 0);
         return opts.sort((a, c) => dist(a) - dist(c))[0];
+    }
+
+    // Метаданные и анализ нередко расходятся ровно вдвое: 72 и 144 — та же песня, посчитанная по-разному.
+    // Решает звук: тихая ощущается медленной, громкая и плотная — быстрой, а посередине годятся оба числа.
+    const CALM_ENERGY = 0.5;
+    const DENSE_ENERGY = 0.62;
+    function settleTempo(tr, tempo) {
+        const meta = tr.bpm;
+        tr.bpm = Math.round(tempo);
+        if (!(meta > 0) || tr.energy === null) return;
+        const slow = Math.min(meta, tempo), fast = Math.max(meta, tempo);
+        if (Math.abs(fast / slow - 2) > 0.1) return;
+        if (tr.energy < CALM_ENERGY) tr.bpm = Math.round(slow);
+        else if (tr.energy > DENSE_ENERGY) tr.bpm = Math.round(fast);
+        else tr.bpmAlt = Math.round(tr.bpm === Math.round(slow) ? fast : slow);
     }
 
     // Музыки медленнее 60 и быстрее 200 BPM почти нет. Середину «до 100» считаем как 80, а не 50: от 50 любой
@@ -1229,11 +1343,12 @@
         else if (expTuning.energyShift > 0) energy = [Math.min(0.9, 0.3 + expTuning.energyShift), 1];
         else if (expTuning.energyShift < 0) energy = [0, Math.max(0.3, 0.8 + expTuning.energyShift)];
         let valence = prof.valence ? prof.valence.slice() : null;
-        if (valence) valence = [clamp01(valence[0] + expTuning.valenceShift), clamp01(valence[1] + expTuning.valenceShift)];
+        // Нижний край «от нуля» не двигаем: иначе несколько «Не то» в «Ночном вайбе» выгнали бы оттуда всё мрачное
+        if (valence) valence = [valence[0] > 0 ? clamp01(valence[0] + expTuning.valenceShift) : 0, clamp01(Math.max(0.2, valence[1] + expTuning.valenceShift))];
         if (settings.sound === "loud") energy = [Math.max(energy ? energy[0] : 0, 0.6), 1];
         if (settings.sound === "soft") energy = [0, Math.min(energy ? energy[1] : 1, 0.55)];
         if (settings.vibe === "calm") energy = [0, Math.min(energy ? energy[1] : 1, 0.5)];
-        return { prof, bpm, energy, valence };
+        return { prof, bpm, energy, valence, vocal: settings.vocal || "any", vibe: settings.vibe };
     }
 
     function expRejectReason(tr, tg, level) {
@@ -1243,14 +1358,16 @@
         return "valence";
     }
 
-    // level 0 — строго, 1 — диапазоны шире на 15%, 2 — плюс треки без данных
+    // level 0 — строго, 1 — диапазоны шире на 15%, 2 — плюс треки без данных.
+    // 15% — от настоящей ширины (60–100, а не 0–100): иначе «до 100» пропускало 121 BPM
     function expPasses(tr, tg, level) {
         const widen = level >= 1 ? 0.15 : 0;
         const allowUnknown = level >= 2;
         if (tg.bpm) {
             const eb = effectiveBpm(tr, tg.bpm);
             if (eb > 0) {
-                const span = (tg.bpm[1] - tg.bpm[0]) * widen + 6;
+                const [slow, fast] = tempoSpan(tg.bpm);
+                const span = (fast - slow) * widen + 6;
                 if (eb < tg.bpm[0] - span || eb > tg.bpm[1] + span) return false;
             } else if (!allowUnknown) return false;
         }
@@ -1303,10 +1420,6 @@
             if (nearB && nearE) score -= 20;
             else if (nearB || nearE) score -= 6;
         }
-        const terms = tg.prof.terms || [];
-        if (tr.tags?.length && terms.length) {
-            for (const tag of tr.tags) if (terms.some((t) => tag.includes(t) || t.includes(tag))) { score += 14; break; }
-        }
         return score;
     }
 
@@ -1341,18 +1454,31 @@
     }
 
     // Идём по рейтингу сверху вниз, проверяем аудио-анализом, отбрасываем то, что не подходит.
-    async function verifyByAnalysis(ordered, tg, need) {
-        const result = { accepted: [], unchecked: [], checked: 0, rejected: 0, rejectedUris: new Set() };
+    // После анализа темп и громкость уже точные, поэтому accepted — только настоящие попадания. near — чуть мимо цели:
+    // пригодятся, если за strictMs попаданий не набралось.
+    async function verifyByAnalysis(ordered, tg, need, strictMs = VERIFY_LIMIT_MS) {
+        const result = { accepted: [], near: [], unchecked: [], checked: 0, rejected: 0, rejectedUris: new Set() };
         if (!tg.bpm && !tg.energy) {
             result.accepted = ordered.slice();
             return result;
         }
-        const budget = Math.min(ordered.length, Math.max(40, need * 3), 120);
-        const until = Date.now() + VERIFY_LIMIT_MS;
+        const sort = (tr) => {
+            if (expPasses(tr, tg, 0)) result.accepted.push(tr);
+            else if (expPasses(tr, tg, 1)) result.near.push(tr);
+            else { result.rejected++; result.rejectedUris.add(tr.uri); }
+        };
+        const fresh = [];
+        for (const tr of ordered) if (tr.analysed) sort(tr); else fresh.push(tr); // проверены в прошлой порции
+        const budget = Math.min(fresh.length, Math.max(40, need * 3), 120);
+        const start = Date.now();
+        const enough = () => {
+            const exact = result.accepted.length;
+            return exact >= need + 6 || (exact + result.near.length >= need + 6 && (exact >= need || Date.now() - start > strictMs));
+        };
         let i = 0;
         const worker = async () => {
-            while (i < budget && result.accepted.length < need + 6 && Date.now() < until) {
-                const tr = ordered[i++];
+            while (i < budget && !enough() && Date.now() - start < VERIFY_LIMIT_MS) {
+                const tr = fresh[i++];
                 let timer;
                 const f = await Promise.race([
                     fetchAnalysisFeatures(tr.uri),
@@ -1360,19 +1486,19 @@
                 ]);
                 clearTimeout(timer);
                 if (!f) { result.unchecked.push(tr); continue; }
-                if (!tr.analysed) result.checked++;
-                if (f.tempo > 0) tr.bpm = Math.round(f.tempo);
+                result.checked++;
                 if (f.energy !== null) { tr.energy = f.energy; tr.energySrc = "analysis"; }
+                if (f.tempo > 0) settleTempo(tr, f.tempo);
                 tr.analysed = true;
-                if (expPasses(tr, tg, 1)) result.accepted.push(tr);
-                else { result.rejected++; result.rejectedUris.add(tr.uri); }
+                sort(tr);
             }
         };
         await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
         // сохраняем порядок рейтинга
         const rank = new Map(ordered.map((t, k) => [t.uri, k]));
         result.accepted.sort((a, b) => rank.get(a.uri) - rank.get(b.uri));
-        result.unchecked.push(...ordered.slice(i));
+        result.near = result.near.map((tr) => ({ tr, miss: seedMisfit(tr, tg) })).sort((a, b) => a.miss - b.miss).map((x) => x.tr); // ближайшие первыми
+        result.unchecked.push(...fresh.slice(i));
         return result;
     }
 
@@ -1386,7 +1512,7 @@
     // Финальный отбор: не больше maxPerArtist треков одного артиста — считаем всех артистов трека,
     // включая фиты (artistCount продолжается между пачками и заранее учитывает треки, что уже в волне)
     function pickVerified(verified, desiredCount, maxPerArtist, artistCount) {
-        const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.unchecked);
+        const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.near.concat(verified.unchecked));
         const picked = [];
         for (const tr of finalOrder) {
             if (picked.length >= desiredCount) break;
@@ -1535,7 +1661,7 @@
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
         // Сколько тянуть из жанровых плейлистов: «Любимое» — меньше, «Незнакомое» — больше
-        const wantGenre = !ref && (noTaste || prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow");
+        const wantGenre = !ref && (noTaste || prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow" || settings.vocal === "instrumental");
         const radiosReady = Promise.all(seeds.map(fetchRadioPlaylistForSeed));
         const noRelated = { artists: [], tracks: [] };
         const relatedCount = ref ? RELATED_RADIOS_REF : noTaste || !seeds.length ? 0 : RELATED_RADIOS[settings.familiarity] ?? RELATED_RADIOS.balanced;
@@ -1558,7 +1684,7 @@
         }
 
         const seen = new Set(waveState.playedUris);
-        const candidates = [];
+        let candidates = [];
         const heardOnly = []; // «Незнакомое»: уже слышал, но не в лайках — пригодится, если нового мало
         let heardDropped = 0;
         const pushAll = (list) => {
@@ -1583,6 +1709,7 @@
         if (candidates.length < Math.min(desiredCount, 12)) candidates.push(...heardOnly);
         if (!candidates.length) throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку».");
 
+        for (const t of candidates) t.analysed = false; // отметка живёт только внутри одной подборки
         await expEnrichTracks(candidates);
 
         const waveE = calibrateWaveEnergy(candidates);
@@ -1590,7 +1717,16 @@
 
         const tg = expTargets(settings);
         // Почему треки отсеиваются (для диагностики)
-        const reasons = { bpm: 0, energy: 0, valence: 0 };
+        const reasons = { bpm: 0, energy: 0, valence: 0, genre: 0, vocal: 0 };
+        // Убираем совсем, если есть из чего играть: пустая волна хуже рэпа в «Чилле» или пары слов
+        const keepOnly = (reason, fits) => {
+            const left = candidates.filter(fits);
+            if (left.length < Math.min(desiredCount, 5)) return;
+            reasons[reason] = candidates.length - left.length;
+            candidates = left;
+        };
+        if (tg.prof.calmGenres && !ref) keepOnly("genre", (t) => !isRapTrack(t)); // «Похоже на…» с рэпером — просьба прямая
+        keepOnly("vocal", (t) => vocalFits(t, tg.vocal));
         for (const t of candidates) {
             const r = expRejectReason(t, tg, 0);
             if (r) reasons[r]++;
@@ -1616,10 +1752,16 @@
             preArtist.set(a, c + 1);
             ranked.push(x);
         }
-        const ordered = weaveNewArtists(ranked, NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced);
+        // После всех остальных, даже если артист любимый (очками их не сдвинуть, места любимых артистов идут отдельно):
+        // хиты в «Чилле», сплошной вокал в «Поменьше вокала», грустное в «Весёлом» и так далее
+        const isLast = ({ tr }) => Boolean((tg.prof.calmGenres && !ref && isHitTrack(tr)) || isWordy(tr, tg.vocal) || againstVibe(tr, tg.vibe));
+        const ordered = weaveNewArtists(ranked.filter((x) => !isLast(x)), NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced)
+            .concat(ranked.filter(isLast).map((x) => x.tr));
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
         const firstNeed = quickCount || desiredCount;
-        const verified = await verifyByAnalysis(ordered, tg, firstNeed);
+        const verified = await verifyByAnalysis(ordered, tg, firstNeed, quickCount ? QUICK_STRICT_MS : VERIFY_LIMIT_MS);
+        const exact = (t) => t.analysed && expPasses(t, tg, 0);
+        const countNear = (list) => (tg.bpm || tg.energy ? list.filter((t) => t.analysed && !exact(t)).length : 0);
         let artistCount = seedArtistCount(opts.recentUris);
         let picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
         if (!picked.length && artistCount.size) {
@@ -1638,6 +1780,7 @@
             fromRelated: candidates.filter((t) => t.fromRelated).length,
             relatedNames: related.artists.map((a) => a.name),
             picked: picked.length,
+            near: countNear(picked),
             newArtists: picked.filter(isNewArtist).length,
             heardDropped,
             history: heard.tracks.size,
@@ -1655,6 +1798,7 @@
             level,
             bpm: tg.bpm,
             energy: tg.energy,
+            vocal: tg.vocal,
             ref: ref ? ref.label : "",
             noTaste,
         };
@@ -1672,22 +1816,23 @@
             const take = (from, count) => {
                 const free = new Set(rest); // пока шла проверка, часть мог забрать запас
                 const only = (list) => list.filter((t) => free.has(t));
-                const part = pickVerified({ accepted: only(from.accepted), unchecked: only(from.unchecked) }, count, maxPerArtist, artistCount);
+                const part = pickVerified({ accepted: only(from.accepted), near: only(from.near), unchecked: only(from.unchecked) }, count, maxPerArtist, artistCount);
                 left -= part.length;
                 shrink(part, from.rejectedUris);
                 rememberPicked(part, tg);
                 stats.picked += part.length;
+                stats.near += countNear(part);
                 stats.newArtists += part.filter(isNewArtist).length;
                 stats.analysed += from.checked;
                 stats.analysisRejected += from.rejected;
                 return orderBatch(part, settings);
             };
-            const none = { checked: 0, rejected: 0, rejectedUris: new Set() };
+            const none = { near: [], unchecked: [], checked: 0, rejected: 0, rejectedUris: new Set() };
             shrink(picked, verified.rejectedUris);
             // deliver(треки) вызывается на каждую порцию; вернёт false — дальше не нужно (волну перезапустили)
             batch.continueInBackground = async (deliver) => {
                 // Проверенные, но не вошедшие в быстрый старт — сразу, без единого запроса
-                const ready = take({ ...none, accepted: rest.filter((t) => t.analysed), unchecked: [] }, left);
+                const ready = take({ ...none, accepted: rest.filter(exact) }, left);
                 if (ready.length && (await deliver(ready)) === false) return;
                 while (left > 0 && rest.length) {
                     const need = Math.min(BACKGROUND_CHUNK, left);
@@ -1696,7 +1841,7 @@
                 }
             };
             // Очередь кончается, а проверка не успела: лучше трек без проверки, чем волна по кругу
-            batch.takeSpare = (count) => take({ ...none, accepted: rest.slice(), unchecked: [] }, count);
+            batch.takeSpare = (count) => take({ ...none, accepted: rest.filter(exact).concat(rest.filter((t) => !exact(t))) }, count);
         }
         return batch;
     }
@@ -1718,14 +1863,17 @@
         if (s.nearest) parts.push("под фильтры не прошёл никто — взяты самые близкие");
         else if (s.level === 1) parts.push("фильтры ослаблены");
         else if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
-        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence)) {
+        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence || s.reasons.genre || s.reasons.vocal)) {
             const r = [];
+            if (s.reasons.vocal) r.push(`${s.vocal === "vocal" ? "без слов" : "с вокалом"} ${s.reasons.vocal}`);
+            if (s.reasons.genre) r.push(`рэп ${s.reasons.genre}`);
             if (s.reasons.bpm) r.push(`темп ${s.reasons.bpm}`);
             if (s.reasons.energy) r.push(`энергия ${s.reasons.energy}`);
             if (s.reasons.valence) r.push(`настроение ${s.reasons.valence}`);
             parts.push("отсеяно: " + r.join(", "));
         }
         if (s.analysed) parts.push(`проверено аудио-анализом ${s.analysed}, отбраковано ${s.analysisRejected}`);
+        if (s.near) parts.push(`чуть мимо цели взято ${s.near}`);
         if (s.medBpm) parts.push(`медиана пула ${s.medBpm} BPM`);
         if (s.energyFromWave) parts.push(`энергия по волновой форме у ${s.energyFromWave}${s.rawWaveMedian !== null ? ` (сырая медиана ${s.rawWaveMedian.toFixed(2)})` : ""}`);
         if (expTuning.liked.length || expTuning.disliked.length) parts.push(`учтено: ${expTuning.liked.length} «больше такого», ${expTuning.disliked.length} «не то»`);
@@ -1744,7 +1892,7 @@
         if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
         const cached = waveState.expTrackInfo.get(uri);
         if (cached && (cached.bpm > 0 || cached.energy !== null)) return cached;
-        const tr = cached || { uri, artists: [], bpm: 0, energy: null, valence: null, isInstrumental: null };
+        const tr = cached || { uri, artists: [], bpm: 0, energy: null, valence: null, danceability: null, acousticness: null, isInstrumental: null, vocalShare: null };
         try { await expEnrichTracks([tr]); } catch (_) {}
         waveState.expTrackInfo.set(uri, tr);
         return tr;
@@ -1819,13 +1967,34 @@
     const DISLIKE_STEPS = [-20, -30, -50]; // «Не то»: первый раз — про трек, а не про артиста; повторы бьют сильнее
     const SIGNAL_DISLIKE_GUEST = -8; // гостю на чужом треке
     const IMPLICIT_LIMIT = [-40, 30]; // косвенные сигналы не должны перевешивать кнопки
+    // Артист, который не подошёл «Чиллу», в «Рейве» может быть к месту. Поэтому минус в основном остаётся в том
+    // пресете, где ты его поставил. Общим он становится, если это «Микс» (там настроения нет) или артист заметно
+    // не подошёл уже в другом пресете: значит, дело не в настроении.
+    const MOOD_SHARE = 0.75;
+    const MOOD_CONFIRMED = -10;
+    function dependsOnMood(key) {
+        const mood = tasteKey(waveState.settings);
+        return mood !== "mix" && !Object.entries(tasteByMood).some(([m, t]) => m !== mood && (t.artists.get(key) || 0) <= MOOD_CONFIRMED);
+    }
     function nudgeArtists(artists, delta, implicit) {
+        const local = moodTaste().artists;
         for (const a of artists || []) {
             const key = String(a).toLowerCase();
-            const cur = waveState.artistScores.get(key) || 0;
-            let next = Math.max(-100, Math.min(100, cur + delta));
-            if (implicit) next = delta > 0 ? Math.min(next, Math.max(cur, IMPLICIT_LIMIT[1])) : Math.max(next, Math.min(cur, IMPLICIT_LIMIT[0]));
-            waveState.artistScores.set(key, next);
+            const general = waveState.artistScores.get(key) || 0;
+            const here = local.get(key) || 0;
+            if (delta > 0) {
+                const next = Math.min(100, general + delta);
+                waveState.artistScores.set(key, implicit ? Math.min(next, Math.max(general, IMPLICIT_LIMIT[1])) : next);
+                if (here + delta < 0) local.set(key, here + delta); else local.delete(key);
+                continue;
+            }
+            const cur = general + here;
+            let next = Math.max(-100, cur + delta);
+            if (implicit) next = Math.max(next, Math.min(cur, IMPLICIT_LIMIT[0]));
+            const change = Math.min(0, next - cur);
+            const share = dependsOnMood(key) ? MOOD_SHARE : 0;
+            waveState.artistScores.set(key, general + change * (1 - share));
+            if (share && change) local.set(key, here + change * share);
         }
         scheduleTasteSave();
     }
@@ -1845,7 +2014,7 @@
     // Собственная оценка артиста: кнопки и сигналы волны + «Моя статистика»
     function ownTaste(name) {
         const key = String(name).toLowerCase();
-        return (waveState.artistScores.get(key) || 0) + (heard.artists.get(key) || 0);
+        return (waveState.artistScores.get(key) || 0) + (moodTaste().artists.get(key) || 0) + (heard.artists.get(key) || 0);
     }
     // ♥, «Больше такого» и повторное «Не то» тому же артисту немного сдвигают и похожих на него. Поправка слабая:
     // она никого не убирает, а твоя собственная оценка артиста всегда важнее.
@@ -2039,15 +2208,39 @@
         }
     }
 
+    // Пока Spotify принимает новую очередь, «Далее» и «Назад» ждут: иначе очередь ложится поверх нажатия
+    // и возвращает на трек, с которого только что ушли
+    let queueSwap = null; // { uri, done, release }, пока идёт замена
+    const SWAP_WAIT_MS = 1500; // Spotify не ответил — нажатие всё равно выполняем
+    // Новая очередь уже играет — ждать нечего, даже если Spotify ещё не ответил на сам запрос
+    function queueSwapping() {
+        if (queueSwap && currentContextUri() === queueSwap.uri) queueSwap.release();
+        return !!queueSwap;
+    }
+    function beginQueueSwap(uri) {
+        const swap = { uri };
+        swap.done = new Promise((r) => {
+            swap.release = () => { if (queueSwap === swap) queueSwap = null; r(); };
+        });
+        queueSwap = swap;
+        return swap;
+    }
+    function afterQueueSwap(run) {
+        const limit = new Promise((r) => setTimeout(r, SWAP_WAIT_MS));
+        return Promise.race([queueSwap.done, limit]).then(run);
+    }
+
     async function playWaveContext(uris, index, seekMs) {
         const playerApi = Spicetify.Platform.PlayerAPI;
         if (!playerApi || typeof playerApi.play !== "function") return false;
         const opts = { skipTo: { index }, shuffle: false };
         if (seekMs > 1500) opts.seekTo = Math.round(seekMs);
+        const uri = `spotify:internal:spotifeatures-wave:${Date.now()}`;
+        const swap = beginQueueSwap(uri);
         try {
             await playerApi.play(
                 {
-                    uri: `spotify:internal:spotifeatures-wave:${Date.now()}`,
+                    uri,
                     pages: [{ items: uris.map((uri) => ({ uri })) }],
                 },
                 { featureIdentifier: "spotifeatures-my-wave" },
@@ -2060,6 +2253,8 @@
         } catch (err) {
             console.warn("[MyWave] ContextPlayer play failed:", err);
             return false;
+        } finally {
+            swap.release();
         }
     }
 
@@ -2125,7 +2320,10 @@
         if (started) {
             for (let i = 0; i < 6; i++) {
                 await new Promise((r) => setTimeout(r, 250));
-                if ((Spicetify.Player.data?.item?.uri || "") === uris[0]) return;
+                const cur = Spicetify.Player.data?.item?.uri || "";
+                // Не первый, но из нашей очереди — его уже успели перелистнуть
+                const ours = currentContextUri().startsWith("spotify:internal:spotifeatures-wave");
+                if (cur === uris[0] || (ours && uris.includes(cur))) return;
             }
         }
 
@@ -2230,27 +2428,20 @@
             const hereRef = waveState.settings.expRef?.here ? waveState.settings.expRef : null;
             const moodObj = hereRef ? { label: `от «${hereRef.label}»` } : MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
             waveState.takeSpare = batch.takeSpare || null;
-            const showCount = (loading) => {
-                const n = waveState.queuedUris.length;
-                waveState.statusText = `Волна запущена • ${moodObj.label} • ${n} ${plural(n, "трек", "трека", "треков")}${loading ? ", подбираю ещё…" : " в потоке"}`;
-                if (overlayRefreshFn) overlayRefreshFn();
-            };
-            showCount(typeof batch.continueInBackground === "function");
+            statusLive = true;
             if (typeof batch.continueInBackground === "function") {
                 const mine = () => startToken === waveState.startToken && waveState.active;
-                let shown = waveState.statusText; // отзыв тоже пишет в эту строку — его не затираем
                 waveState.refillInFlight = true; // обычная подгрузка подождёт, пока дочищаем первую пачку
                 batch.continueInBackground(async (more) => {
                     if (!mine()) return false;
                     await addWaveTracks(more);
-                    if (waveState.statusText === shown) { showCount(true); shown = waveState.statusText; }
                     return true;
                 })
                     .catch((err) => console.warn("[MyWave] background batch failed:", err))
                     .finally(() => {
                         if (startToken !== waveState.startToken) return;
                         waveState.refillInFlight = false;
-                        if (waveState.active && waveState.statusText === shown) showCount(false);
+                        if (overlayRefreshFn) overlayRefreshFn();
                     });
             }
             Spicetify.showNotification?.(`Моя волна: ${moodObj.label}`);
@@ -2274,6 +2465,7 @@
         waveState.queuedUris.push(...fresh.map((t) => t.uri));
         for (const t of fresh) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
         saveWaveSession(); // Spotify могут закрыть до смены трека — подобранное не должно пропасть
+        if (overlayRefreshFn) overlayRefreshFn(); // счётчик под сферой
         // Если впереди почти ничего не осталось — применяем сразу, чтобы волна не оборвалась
         const curUri = Spicetify.Player.data?.item?.uri || "";
         const idx = waveState.contextUris.lastIndexOf(curUri);
@@ -2291,6 +2483,7 @@
             await Spicetify.Platform.PlayerAPI.addToQueue(batch.map((t) => ({ uri: t.uri })));
             waveState.queuedUris.push(...batch.map((t) => t.uri));
             for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
+            if (overlayRefreshFn) overlayRefreshFn();
         }
     }
 
@@ -2533,11 +2726,7 @@
             if (targetUri && targetUri.includes(":playlist:")) {
                 const playlistApi = Spicetify.Platform.PlaylistAPI;
                 try {
-                    const contents = await playlistApi.getContents(targetUri);
-                    const exists = (contents?.items || []).some(
-                        (r) => r?.uri === item.uri || r?.track?.uri === item.uri
-                    );
-                    if (exists) {
+                    if (await Core.playlist.has(targetUri, item.uri)) {
                         waveState.inTargetUris.add(item.uri);
                         Spicetify.showNotification?.(`Уже есть в «${targetName}»`);
                         return;
@@ -2676,7 +2865,10 @@
         } else if (waveState.active && waveState.pendingUris.length && prevUri !== curUri && !waveState.needsReattach) {
             applyPendingWaveTracks(0).then((ok) => { if (!ok) keepWaveGoing(); });
         } else if (waveState.active && prevUri !== curUri) keepWaveGoing();
-        if (waveState.active && prevUri !== curUri) saveWaveSession();
+        if (waveState.active && prevUri !== curUri) {
+            saveWaveSession();
+            if (Date.now() - statusAt > STATUS_HOLD_MS) statusLive = true;
+        }
         if (overlayRefreshFn) overlayRefreshFn();
     });
 
@@ -2697,11 +2889,13 @@
                 if (refuseSkip()) return undefined;
                 if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(1, 0);
+                if (queueSwapping()) return void afterQueueSwap(() => origNext.apply(this, args));
                 return origNext.apply(this, args);
             };
             const wrappedBack = function (...args) {
                 if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(-1, 0);
+                if (queueSwapping()) return void afterQueueSwap(() => origBack.apply(this, args));
                 return origBack.apply(this, args);
             };
             wrappedNext.__sfWave = wrappedBack.__sfWave = true;
@@ -2717,10 +2911,20 @@
         if (typeof origSkip === "function" && !origSkip.__sfWave) {
             const guardedSkip = function (...args) {
                 if (!args[0] && refuseSkip()) return Promise.resolve();
+                if (!args[0] && queueSwapping()) return afterQueueSwap(() => origSkip.apply(this, args));
                 return origSkip.apply(this, args);
             };
             guardedSkip.__sfWave = true;
             api.skipToNext = guardedSkip;
+        }
+        const origPrev = api?.skipToPrevious;
+        if (typeof origPrev === "function" && !origPrev.__sfWave) {
+            const patientPrev = function (...args) {
+                if (queueSwapping()) return afterQueueSwap(() => origPrev.apply(this, args));
+                return origPrev.apply(this, args);
+            };
+            patientPrev.__sfWave = true;
+            api.skipToPrevious = patientPrev;
         }
     } catch (_) {}
 
@@ -4762,5 +4966,5 @@
         return true;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { saveTaste, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText } };
+    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText } };
 })();

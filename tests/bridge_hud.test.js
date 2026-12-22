@@ -3,6 +3,7 @@
 const fs = require("fs");
 const { JSDOM } = require("jsdom");
 const src = fs.readFileSync(process.argv[2], "utf8");
+const coreSrc = fs.readFileSync(require("path").join(__dirname, "..", "extension", "sfCore.js"), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
@@ -83,9 +84,10 @@ function world(opts = {}) {
             skipGuardLeft: () => opts.guardLeft || 0,
         };
     }
+    if (opts.core) w.eval(coreSrc);
     w.eval(src);
-    const cmd = async (action, wait = 60) => {
-        sock.onmessage({ data: JSON.stringify({ seq: 1, action }) });
+    const cmd = async (action, wait = 60, extra = {}) => {
+        sock.onmessage({ data: JSON.stringify({ seq: 1, action, ...extra }) });
         await sleep(wait);
     };
     const results = () => sent.filter((m) => m.type === "result");
@@ -214,6 +216,34 @@ function world(opts = {}) {
         check("F7 announces sf:quickadd «added» with track and playlist", events.length === 1 && events[0].status === "added" && events[0].trackUri === "spotify:track:1" && events[0].targetUri === "spotify:playlist:target", JSON.stringify(events));
         await t.cmd("quick_add");
         check("F7 on a track already there announces «duplicate»", events.length === 2 && events[1].status === "duplicate" && events[1].trackUri === "spotify:track:1", JSON.stringify(events[1]));
+    }
+    // --- F7 на большом плейлисте под нагрузкой: полное чтение длится секунды, точечный запрос — нет
+    {
+        const playlist = Array.from({ length: 3000 }, (_, i) => "spotify:track:old" + i);
+        let full = 0;
+        const t = world({
+            core: true,
+            store: { "sqa:targetPlaylistUri": "spotify:playlist:target", "sqa:targetPlaylistName": "Солянка" },
+            playlistApi: {
+                getContents: async (_, o) => { if (!o?.limit) { full++; await sleep(3000); } return { items: playlist.slice(0, o?.limit || playlist.length).map((uri) => ({ uri })) }; },
+                getItem: async (_, u) => (playlist.includes(u) ? { uri: u } : null),
+                add: async (pl, uris) => { await sleep(60); playlist.push(...uris); },
+            },
+        });
+        await sleep(20);
+        const state = t.sent.filter((m) => m.type === "state").pop();
+        check("state tells the tray what is playing", state.title === "Song 1" && state.artist === "Artist" && state.album === "Album 1", JSON.stringify(state));
+        t.cmd("quick_add", 0, { sentAt: Date.now() - 500 });
+        await sleep(10);
+        await t.cmd("quick_add", 250);
+        const r = t.results();
+        const added = r.find((m) => m.status === "added");
+        check("F7 doesn't wait for the whole playlist", Boolean(added) && full === 0, JSON.stringify(r.map((m) => m.status)) + " full " + full);
+        check("a second press meanwhile is «busy», not a second copy", r.some((m) => m.status === "busy") && playlist.filter((u) => u === "spotify:track:1").length === 1);
+        check("the log gets the time of every step", added?.waitMs >= 500 && added.waitMs < 1500 && added.checkMs >= 0 && added.addMs >= 50, JSON.stringify([added?.waitMs, added?.checkMs, added?.addMs]));
+        t.w.Spicetify.Player.data.item = t.track("old2500");
+        await t.cmd("quick_add");
+        check("a duplicate in the middle of the playlist is found", t.results().pop().status === "duplicate" && full === 0, JSON.stringify(t.results().pop()));
     }
     console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
     process.exit(failures ? 1 : 0);
