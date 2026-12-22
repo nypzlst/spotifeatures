@@ -1144,6 +1144,8 @@
             query = search.value.trim().toLowerCase();
             if (!query) {
                 matches = null;
+                suggItems = []; // иначе Enter в пустом поле открывал жанр из прошлого поиска
+                suggIdx = 0;
                 sugg.classList.remove("show");
                 requestDraw();
                 return;
