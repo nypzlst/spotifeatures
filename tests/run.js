@@ -26,6 +26,7 @@ const TESTS = {
     "mywave": [ext("myWave.js")],
     "mywave_add": [ext("myWave.js")],
     "mywave_card": [ext("myWave.js")],
+    "mywave_queue": [ext("myWave.js")],
     "mywave_reload": [ext("myWave.js")],
     "mywave_versions": [ext("myWave.js")],
     "mywave_axes": [ext("myWave.js")],
