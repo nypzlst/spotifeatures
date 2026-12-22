@@ -28,6 +28,10 @@
     const ALTS_KEEP = 200;                       // варианты замены храним у новых и у 200 последних решённых
     const RETRY_EMPTY_MS = 24 * 60 * 60 * 1000;  // поиск не дал ни одного варианта — повторим через сутки
     const TARGET_TTL_MS = 60 * 1000;
+    const SAME_SONG_MS = 8000;                   // издания одной песни (ремастер, сингл) почти одной длины; дальше — скорее другая песня
+    const LIKED_PAGE = 500;
+    const LIKED_MAX = 10000;
+    const LIKED_TTL_MS = 10 * 60 * 1000;         // всю медиатеку (для поиска других изданий) перечитываем не чаще
     const SYNC_EVERY_MS = 30 * 60 * 1000;
     const FIRST_SYNC_MS = 20 * 1000;
     const ICON_PHONE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 0A1.5 1.5 0 0 0 3 1.5v13A1.5 1.5 0 0 0 4.5 16h7a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 11.5 0h-7zM4 2h8v10.5H4V2zm4 11.2a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z"/><path d="M9.6 4.1v3.7a1.3 1.3 0 1 1-.8-1.2V4.6L7 5v3.6a1.3 1.3 0 1 1-.8-1.2V4.5l3.4-.6v.2z"/></svg>`;
@@ -403,47 +407,141 @@
         return out;
     }
 
-    // Какие треки уже есть в целевом плейлисте
-    let targetSet = { uri: "", uris: new Set(), at: 0 };
+    // Что уже есть в целевом плейлисте: сами треки (uris) и песни (songs) — чтобы узнать ту же песню
+    // в другом издании: сингл вместо альбомной, ремастер, explicit
+    let targetSet = { uri: "", uris: new Set(), songs: new Map(), at: 0 };
+
+    // Название песни без пометок издания и гостей — как в чистке дубликатов.
+    // remix, live, sped up и т. п. остаются в названии: это уже другая запись.
+    const RELEASE_NOISE = /(?:[([{]|-\s*)(?:\d{4}\s*)?(?:remaster(?:ed)?|single\s*version|album\s*version|deluxe(?:\s*edition)?|bonus\s*track|explicit|clean|original\s*version|mono|stereo)(?:\s*\d{4})?(?:\s*version)?[)\]}]?/gi;
+    function songTitle(name) {
+        return norm(String(name || "").toLowerCase()
+            .replace(/[([{]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]}]*[)\]}]/g, " ")
+            .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/g, " ")
+            .replace(RELEASE_NOISE, " "));
+    }
+    // «артист|песня» для каждого артиста трека: порядок и гости у изданий бывают разными
+    function songKeys(track) {
+        const title = songTitle(track?.name);
+        if (!title) return [];
+        return (track.artists || []).map((a) => norm(typeof a === "string" ? a : a?.name)).filter(Boolean).map((a) => a + "|" + title);
+    }
+    function remember(set, track) {
+        if (!track?.uri) return;
+        set.uris.add(track.uri);
+        for (const k of songKeys(track)) {
+            if (!set.songs.has(k)) set.songs.set(k, []);
+            set.songs.get(k).push({ name: track.name, durationMs: track.durationMs || 0 });
+        }
+    }
+
+    // Есть ли совпадение в целевом плейлисте: { same: true } — этот самый трек; { same: false, name } — та же
+    // песня в другом издании; null — нет или плейлист ещё не прочитан
+    function presence(match, set = targetSet) {
+        if (!match?.uri || set.uri !== target().uri) return null;
+        if (set.uris.has(match.uri)) return { same: true, name: match.name };
+        for (const k of songKeys(match)) {
+            const hit = (set.songs.get(k) || []).find((s) => !s.durationMs || !match.durationMs || Math.abs(s.durationMs - match.durationMs) <= SAME_SONG_MS);
+            if (hit) return { same: false, name: hit.name };
+        }
+        return null;
+    }
+
+    // Что «Добавить уверенные» правда добавит: новые точные совпадения, которых в плейлисте нет — ни этого
+    // трека, ни другого издания той же песни (такие решает человек). Из нескольких роликов одной песни — первый.
+    function confident(items, set = targetSet) {
+        const taken = { uri: set.uri, uris: new Set(), songs: new Map() };
+        return items.filter((x) => {
+            if (x.status !== "new" || !x.match || x.confidence !== "ok") return false;
+            if (presence(x.match, set) || presence(x.match, taken)) return false;
+            remember(taken, x.match);
+            return true;
+        });
+    }
+
+    // Строка плейлиста или медиатеки → { uri, name, artists, durationMs }
+    function rowTrack(r) {
+        const t = r?.track || r;
+        const uri = t?.uri || r?.uri;
+        if (typeof uri !== "string" || !uri) return null;
+        const artists = (Array.isArray(t?.artists) ? t.artists : []).map((a) => (typeof a === "string" ? a : a?.name)).filter(Boolean);
+        const durationMs = typeof t?.duration === "number" ? t.duration : Number(t?.duration?.milliseconds) || 0;
+        return { uri, name: String(t?.name || ""), artists, durationMs };
+    }
+
+    let likedLib = { at: 0, rows: [] };
+    async function likedLibrary() {
+        if (likedLib.at && Date.now() - likedLib.at < LIKED_TTL_MS) return likedLib.rows;
+        const api = Spicetify.Platform.LibraryAPI;
+        if (!api?.getTracks) return [];
+        const rows = [];
+        for (let offset = 0; offset < LIKED_MAX;) {
+            const page = await api.getTracks({ offset, limit: LIKED_PAGE });
+            const items = Array.isArray(page?.items) ? page.items : [];
+            for (const r of items) {
+                const tr = rowTrack(r);
+                if (tr) rows.push(tr);
+            }
+            offset += items.length;
+            const total = Number(page?.totalLength ?? page?.unfilteredTotalLength);
+            if (!items.length || (Number.isFinite(total) ? offset >= total : items.length < LIKED_PAGE)) break;
+        }
+        likedLib = { at: Date.now(), rows };
+        return rows;
+    }
+
     async function loadTargetSet({ force = false, strict = false } = {}) {
         const t = target();
-        if (!force && targetSet.uri === t.uri && Date.now() - targetSet.at < TARGET_TTL_MS) return targetSet.uris;
-        const uris = new Set();
+        if (!force && targetSet.uri === t.uri && Date.now() - targetSet.at < TARGET_TTL_MS) return targetSet;
+        const set = { uri: t.uri, uris: new Set(), songs: new Map(), at: 0 };
         try {
             if (t.uri === LIKED_SONGS_URI) {
+                // другие издания ищем по всей медиатеке; не прочиталась — остаётся точная проверка ниже
+                try {
+                    for (const tr of await likedLibrary()) remember(set, tr);
+                } catch (_) {}
                 const cands = pool.items.map((x) => x.match?.uri).filter(Boolean);
                 const api = Spicetify.Platform.LibraryAPI;
                 if (cands.length && api?.contains) {
                     const res = await api.contains(...cands);
-                    if (Array.isArray(res)) cands.forEach((u, i) => res[i] && uris.add(u));
+                    if (Array.isArray(res)) cands.forEach((u, i) => res[i] && set.uris.add(u));
                 }
             } else {
                 // Spotify отдаёт плейлист одним запросом; если вдруг частями — дочитаем
                 for (let offset = 0; ;) {
                     const page = await Spicetify.Platform.PlaylistAPI.getContents(t.uri, { offset, limit: 10000 });
                     const rows = page?.items || [];
-                    const before = uris.size;
-                    for (const r of rows) {
-                        const u = r?.uri || r?.track?.uri;
-                        if (u) uris.add(u);
-                    }
+                    const before = set.uris.size;
+                    for (const r of rows) remember(set, rowTrack(r));
                     offset += rows.length;
-                    if (uris.size === before || !(offset < Number(page?.totalLength))) break;
+                    if (set.uris.size === before || !(offset < Number(page?.totalLength))) break;
                 }
             }
         } catch (e) {
             // Не знаем, что в плейлисте, — лучше не добавить, чем добавить второй раз
             if (strict) throw e;
-            return targetSet.uri === t.uri ? targetSet.uris : uris;
+            return targetSet.uri === t.uri ? targetSet : set;
         }
-        targetSet = { uri: t.uri, uris, at: Date.now() };
-        return uris;
+        set.at = Date.now();
+        if (target().uri === t.uri) targetSet = set; // пока читали, могли выбрать другой плейлист
+        return set;
     }
 
-    async function addToTarget(t, uris) {
-        if (!uris.length) return;
+    // F7 / кнопка Quick Add положили трек в тот же плейлист: отмечаем сразу, не дожидаясь перечитывания
+    window.addEventListener("sf:quickadd", (e) => {
+        const d = e?.detail || {};
+        if (!d.trackUri || (d.status !== "added" && d.status !== "duplicate") || d.targetUri !== targetSet.uri) return;
+        const known = pool.items.find((x) => x.match?.uri === d.trackUri)?.match; // название и артисты — для других изданий
+        remember(targetSet, known || { uri: d.trackUri });
+        emit(); // окно перерисуется, если в нём сейчас ничего не печатают и не выбирают
+    });
+
+    async function addToTarget(t, tracks) {
+        if (!tracks.length) return;
+        const uris = tracks.map((m) => m.uri);
         if (t.uri === LIKED_SONGS_URI) {
             await Spicetify.Platform.LibraryAPI.add({ uris });
+            if (likedLib.at) likedLib.rows.push(...tracks);
         } else {
             const api = Spicetify.Platform.PlaylistAPI;
             try {
@@ -452,7 +550,7 @@
                 await api.add(t.uri, uris, {});
             }
         }
-        if (targetSet.uri === t.uri) uris.forEach((u) => targetSet.uris.add(u));
+        if (targetSet.uri === t.uri) tracks.forEach((m) => remember(targetSet, m));
     }
 
     function setStatus(item, status) {
@@ -463,20 +561,27 @@
         emit();
     }
 
-    // По очереди: два быстрых нажатия не должны добавить один трек дважды
+    // По очереди: два быстрых нажатия не должны добавить один трек дважды.
+    // onlyMissing — для «Добавить уверенные»: что уже есть в плейлисте (сам трек или другое издание), не трогаем.
+    // Возвращает, сколько треков правда отправлено в плейлист.
     let adding = Promise.resolve();
-    function addItems(items) {
-        const run = adding.then(() => runAdd(items));
+    function addItems(items, { onlyMissing = false } = {}) {
+        const run = adding.then(() => runAdd(items, onlyMissing));
         adding = run.catch(() => {});
         return run;
     }
-    async function runAdd(items) {
-        const list = items.filter((x) => x.match?.uri);
-        if (!list.length) return 0;
+    async function runAdd(items, onlyMissing) {
+        if (!items.some((x) => x.match?.uri)) return 0;
         const t = target();
-        const already = await loadTargetSet({ strict: true });
-        const uris = Array.from(new Set(list.map((x) => x.match.uri).filter((u) => !already.has(u))));
-        await addToTarget(t, uris);
+        // кэш на минуту, а не свежее чтение: в нём то, что мы сами только что добавили, даже если Spotify
+        // ещё не успел отдать это в getContents; добавленное через F7 приходит событием sf:quickadd
+        const set = await loadTargetSet({ strict: true });
+        const list = onlyMissing ? confident(items, set) : items.filter((x) => x.match?.uri);
+        const send = [];
+        for (const x of list) {
+            if (!set.uris.has(x.match.uri) && !send.some((m) => m.uri === x.match.uri)) send.push(x.match);
+        }
+        await addToTarget(t, send);
         const now = Date.now();
         for (const x of list) {
             x.status = "added";
@@ -485,7 +590,7 @@
         }
         savePool();
         emit();
-        return uris.length;
+        return send.length;
     }
 
     // ------------------------------------------------------------------
@@ -517,11 +622,13 @@
             .sf-yi-row.dim { opacity: .55; }
             .sf-yi-cover { flex: none; width: 44px; height: 44px; border-radius: 6px; background: rgba(255,255,255,0.08) center/cover no-repeat; }
             .sf-yi-txt { flex: 1; min-width: 0; }
-            .sf-yi-txt b, .sf-yi-txt span, .sf-yi-txt i { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .sf-yi-txt b { font-size: 13px; }
-            .sf-yi-txt span { font-size: 12px; color: rgba(255,255,255,0.65); }
+            .sf-yi-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+            .sf-yi-head b, .sf-yi-txt > b, .sf-yi-sub, .sf-yi-txt i { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .sf-yi-txt > b, .sf-yi-sub, .sf-yi-txt i { display: block; }
+            .sf-yi-head b, .sf-yi-txt > b { font-size: 13px; }
+            .sf-yi-sub { font-size: 12px; color: rgba(255,255,255,0.65); }
             .sf-yi-txt i { font-style: normal; font-size: 11px; color: rgba(255,255,255,0.4); margin-top: 1px; }
-            .sf-yi-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-left: 6px; vertical-align: 1px; }
+            .sf-yi-tag { flex: none; font-size: 10px; font-weight: 700; line-height: 14px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
             .sf-yi-tag.maybe { background: rgba(255,193,7,0.18); color: #ffd54f; }
             .sf-yi-tag.none { background: rgba(255,82,82,0.18); color: #ff8a80; }
             .sf-yi-tag.have { background: rgba(30,215,96,0.16); color: #1ed760; }
@@ -581,12 +688,27 @@
         { id: "skipped", label: "Пропущены" },
         { id: "all", label: "Все" },
     ];
-    let view = { tab: "new", expanded: "", setup: false };
+    let view = { tab: "new", expanded: "", setup: false, drafts: new Map() };
     let renderFn = null;
-    // Фоновое обновление не должно стирать то, что печатаешь: настройку не трогаем, ручной поиск — пока поле в фокусе
+    let renderQueued = false;
+    // Перерисовываем только отложенно, никогда внутри обработчика клика. Окно Spicetify (PopupModal)
+    // закрывается, когда клик всплывает до оверлея, а его цели нет внутри .GenericModal. Если пересобрать
+    // список прямо в обработчике, нажатая кнопка уже выкинута из DOM — и окно считает клик «мимо».
+    // Микрозадача (Promise.then) не годится: при настоящем клике она выполняется до проверки оверлея.
+    function requestRender() {
+        if (!renderFn || renderQueued) return;
+        renderQueued = true;
+        setTimeout(() => {
+            renderQueued = false;
+            if (renderFn) renderFn();
+        }, 0);
+    }
+    // Фоновое обновление не должно мешать: настройку не трогаем, ручной поиск — пока поле в фокусе,
+    // список плейлистов — пока он открыт (иначе он захлопнется)
     listeners.add(() => {
-        if (!renderFn || view.setup || document.activeElement?.classList?.contains("sf-yi-in")) return;
-        renderFn();
+        const a = document.activeElement;
+        if (!renderFn || view.setup || a?.classList?.contains("sf-yi-in") || a?.classList?.contains("sf-yi-sel")) return;
+        requestRender();
     });
 
     function setupView(root, rerender, onReady) {
@@ -669,27 +791,32 @@
 
     function itemRow(item, rerender) {
         const frag = document.createDocumentFragment();
-        const have = item.match && targetSet.uris.has(item.match.uri);
+        const inTarget = item.status === "new" ? presence(item.match) : null;
         const row = el("div", "sf-yi-row" + (item.status !== "new" && view.tab === "all" ? " dim" : ""));
         row.append(cover(item.match?.cover || item.thumb));
 
         const txt = el("div", "sf-yi-txt");
-        const b = el("b", null, item.match ? item.match.name : item.title);
+        const head = el("div", "sf-yi-head");
+        head.append(el("b", null, item.match ? item.match.name : item.title));
         if (item.status === "new") {
-            if (!item.matchedAt) b.append(el("span", "sf-yi-tag maybe", "ищу…"));
-            else if (!item.match) b.append(el("span", "sf-yi-tag none", "нет в Spotify"));
-            else if (item.confidence === "maybe") b.append(el("span", "sf-yi-tag maybe", "проверь"));
+            if (!item.matchedAt) head.append(el("span", "sf-yi-tag maybe", "ищу…"));
+            else if (!item.match) head.append(el("span", "sf-yi-tag none", "нет в Spotify"));
+            else if (item.confidence === "maybe") head.append(el("span", "sf-yi-tag maybe", "проверь"));
         }
-        if (have && item.status === "new") b.append(el("span", "sf-yi-tag have", "уже в плейлисте"));
-        if (item.status === "added") b.append(el("span", "sf-yi-tag have", "→ " + (item.addedTo || "добавлен")));
-        txt.append(b);
-        txt.append(el("span", null, item.match ? item.match.artists.join(", ") : item.artist || "—"));
+        if (inTarget) {
+            const tag = el("span", "sf-yi-tag have", inTarget.same ? "уже в плейлисте" : "в плейлисте другая версия");
+            tag.title = inTarget.same ? `Этот трек уже есть в «${target().name}»` : `В «${target().name}» уже есть «${inTarget.name}»`;
+            head.append(tag);
+        }
+        if (item.status === "added") head.append(el("span", "sf-yi-tag have", "→ " + (item.addedTo || "добавлен")));
+        txt.append(head);
+        txt.append(el("span", "sf-yi-sub", item.match ? item.match.artists.join(", ") : item.artist || "—"));
         txt.append(el("i", null, "YouTube: " + item.rawTitle + (item.channel ? " · " + item.channel.replace(/ - Topic$/i, "") : "")));
         row.append(txt);
 
         const acts = el("div", "sf-yi-acts");
         const play = btn("sf-yi-ic", "▶", "Включить в Spotify", () => {
-            if (item.match) Spicetify.Player.playUri(item.match.uri).catch?.(() => {});
+            if (item.match) Promise.resolve().then(() => Spicetify.Player.playUri(item.match.uri)).catch(() => {});
         });
         play.disabled = !item.match;
         acts.append(play);
@@ -698,11 +825,13 @@
             rerender();
         }));
         if (item.status !== "added") {
-            const add = btn("sf-yi-ic add", "＋", "Добавить в «" + target().name + "»", async () => {
+            const addTitle = inTarget?.same ? `Уже есть в «${target().name}» — второй раз не добавлю, только отмечу` : `Добавить в «${target().name}»`;
+            const add = btn("sf-yi-ic add", "＋", addTitle, async () => {
                 add.disabled = true;
                 try {
-                    await addItems([item]);
-                    Spicetify.showNotification?.(`Добавлено в «${target().name}»: ${item.match.name}`);
+                    const n = await addItems([item]);
+                    rerender();
+                    Spicetify.showNotification?.(`${n ? "Добавлено в" : "Уже есть в"} «${target().name}»: ${item.match.name}`);
                 } catch (e) {
                     add.disabled = false;
                     Spicetify.showNotification?.("Не удалось добавить трек", true);
@@ -711,8 +840,8 @@
             add.disabled = !item.match;
             acts.append(add);
         }
-        if (item.status === "new") acts.append(btn("sf-yi-ic", "✕", "Пропустить", () => setStatus(item, "skipped")));
-        else acts.append(btn("sf-yi-ic", "↺", "Вернуть в новые", () => setStatus(item, "new")));
+        if (item.status === "new") acts.append(btn("sf-yi-ic", "✕", "Пропустить", () => { setStatus(item, "skipped"); rerender(); }));
+        else acts.append(btn("sf-yi-ic", "↺", "Вернуть в новые", () => { setStatus(item, "new"); rerender(); }));
         row.append(acts);
         frag.append(row);
 
@@ -733,14 +862,15 @@
             if (item.match && c.uri === item.match.uri) continue;
             const a = btn("sf-yi-alt", "", "Выбрать этот трек", () => choose(c));
             const t = el("div", "sf-yi-txt");
-            t.append(el("b", null, c.name), el("span", null, c.artists.join(", ") + (c.album ? " · " + c.album : "")));
+            t.append(el("b", null, c.name), el("span", "sf-yi-sub", c.artists.join(", ") + (c.album ? " · " + c.album : "")));
             a.append(cover(c.cover), t);
             box.append(a);
         }
         const bar = el("div", "sf-yi-bar");
         const q = el("input", "sf-yi-in");
         q.placeholder = "Найти вручную: артист и название";
-        q.value = `${item.artist} ${item.title}`.trim();
+        q.value = view.drafts.has(item.videoId) ? view.drafts.get(item.videoId) : `${item.artist} ${item.title}`.trim();
+        q.addEventListener("input", () => view.drafts.set(item.videoId, q.value));
         const go = btn("sf-yi-btn", "Искать", "", async () => {
             go.disabled = true;
             const r = await findOnSpotify(item, q.value).catch(() => null);
@@ -774,16 +904,17 @@
         view.setup = !apiKey() || !settings.playlistId;
         let playlists = null;
         const loadLists = () => {
-            userPlaylists().then((p) => { playlists = p; if (renderFn === render && !view.setup) render(); });
-            loadTargetSet({ force: true }).then(() => { if (renderFn === render && !view.setup) render(); });
+            userPlaylists().then((p) => { playlists = p; if (renderFn === render && !view.setup) requestRender(); });
+            loadTargetSet({ force: true }).then(() => { if (renderFn === render && !view.setup) requestRender(); });
         };
 
         const render = () => {
-            if (!root.isConnected && renderFn === render && root.dataset.mounted) { renderFn = null; return; }
+            if (!root.isConnected && renderFn === render && root.dataset.mounted) { renderFn = null; return; } // окно закрыли
             const old = root.querySelector(".sf-yi-list");
             const scroll = old && old.dataset.tab === view.tab ? old.scrollTop : 0;
+            root.dataset.mounted = "1";
             root.textContent = "";
-            if (view.setup) { setupView(root, render, loadLists); return; }
+            if (view.setup) { setupView(root, requestRender, loadLists); return; }
 
             const t = target();
             const bar = el("div", "sf-yi-bar");
@@ -802,17 +933,21 @@
                 settings.targetUri = sel.value;
                 settings.targetName = o ? o.name.replace(/^❤ /, "") : "";
                 saveSettings();
+                sel.blur(); // выбор сделан — фоновые обновления снова можно показывать
                 await loadTargetSet({ force: true });
-                render();
+                requestRender();
             });
             bar.append(sel, el("div", "sp"));
             const newCount = pool.items.filter((x) => x.status === "new").length;
-            const ready = pool.items.filter((x) => x.status === "new" && x.match && x.confidence === "ok");
-            const all = btn("sf-yi-btn main", `＋ Добавить уверенные (${ready.length})`, "Все новые треки с точным совпадением", async () => {
+            // плейлист ещё не прочитан — число не показываем (при нажатии всё равно сверимся с ним)
+            const known = targetSet.uri === t.uri && targetSet.at > 0;
+            const ready = confident(pool.items);
+            const all = btn("sf-yi-btn main", "＋ Добавить уверенные" + (known ? ` (${ready.length})` : ""), "Новые треки с точным совпадением, которых ещё нет в плейлисте — ни их самих, ни другой версии", async () => {
                 all.disabled = true;
                 try {
-                    const n = await addItems(ready);
-                    Spicetify.showNotification?.(`Добавлено в «${target().name}»: ${n}`);
+                    const n = await addItems(ready, { onlyMissing: true });
+                    requestRender();
+                    Spicetify.showNotification?.(n ? `Добавлено в «${target().name}»: ${n}` : `Всё это уже есть в «${target().name}»`);
                 } catch (_) {
                     Spicetify.showNotification?.("Не удалось добавить треки", true);
                     all.disabled = false;
@@ -821,13 +956,13 @@
             all.disabled = !ready.length;
             const refresh = btn("sf-yi-btn", syncing ? "Обновляю…" : "⟳ Обновить", "Забрать новые треки из YouTube", () => sync().catch(() => {}));
             refresh.disabled = Boolean(syncing);
-            bar.append(all, refresh, btn("sf-yi-btn", "⚙", "Настройки", () => { view.setup = true; render(); }));
+            bar.append(all, refresh, btn("sf-yi-btn", "⚙", "Настройки", () => { view.setup = true; requestRender(); }));
             root.append(bar);
 
             const tabs = el("div", "sf-yi-tabs");
             for (const tb of TABS) {
                 const n = tb.id === "all" ? pool.items.length : pool.items.filter((x) => x.status === tb.id).length;
-                tabs.append(btn(view.tab === tb.id ? "on" : "", `${tb.label} ${n}`, "", () => { view.tab = tb.id; view.expanded = ""; render(); }));
+                tabs.append(btn(view.tab === tb.id ? "on" : "", `${tb.label} ${n}`, "", () => { view.tab = tb.id; view.expanded = ""; requestRender(); }));
             }
             root.append(tabs);
 
@@ -842,14 +977,13 @@
                     ? "Новых треков нет. Сохрани трек на телефоне в свой плейлист YouTube Music — он появится здесь."
                     : "Здесь пока пусто"));
             }
-            for (const it of items.slice(0, 300)) list.append(itemRow(it, render));
+            for (const it of items.slice(0, 300)) list.append(itemRow(it, requestRender));
             if (items.length > 300) list.append(el("div", "sf-yi-empty", `Показаны первые 300 из ${items.length}`));
             root.append(list);
             list.scrollTop = scroll;
-            root.dataset.mounted = "1";
         };
         renderFn = render;
-        render();
+        render(); // первый раз — сразу: окно ещё не показано, клик (по кнопке хаба) идёт не по нему
         Spicetify.PopupModal.display({ title: "📱 С телефона — YouTube Music", content: root, isLarge: true });
 
         if (!view.setup) {
@@ -880,7 +1014,7 @@
         sync,
         list: () => JSON.parse(JSON.stringify(pool.items)),
         newCount: () => pool.items.filter((x) => x.status === "new").length,
-        _debug: { parsePlaylistId, parseYt, cleanTitle, scoreCandidate, findOnSpotify, addItems, setStatus, matchPending, reload() { settings = loadSettings(); pool = loadPool(); } },
+        _debug: { parsePlaylistId, parseYt, cleanTitle, scoreCandidate, songTitle, findOnSpotify, addItems, setStatus, matchPending, reload() { settings = loadSettings(); pool = loadPool(); } },
     };
 
     const button = Spicetify.Topbar?.Button ? new Spicetify.Topbar.Button("📱 С телефона", ICON_PHONE_SVG, () => open(), false) : undefined;

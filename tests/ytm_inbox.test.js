@@ -14,25 +14,30 @@ const CATALOG = [
     { uri: "spotify:track:kukla", name: "Кукла колдуна", artists: ["Король и Шут"] },
     { uri: "spotify:track:other", name: "Some Other Song", artists: ["Nobody"] },
 ];
-function searchResp(term) {
+function searchResp(term, catalog = CATALOG) {
     const words = term.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = CATALOG.filter((t) => words.some((w) => `${t.name} ${t.artists.join(" ")}`.toLowerCase().includes(w)));
+    const hits = catalog.filter((t) => words.some((w) => `${t.name} ${t.artists.join(" ")}`.toLowerCase().includes(w)));
     return {
         data: { searchV2: { tracksV2: { items: hits.map((t) => ({ item: { data: {
             uri: t.uri, name: t.name,
             artists: { items: t.artists.map((a) => ({ profile: { name: a } })) },
             albumOfTrack: { name: "Album", coverArt: { sources: [{ url: "https://i.scdn.co/image/" + t.uri.split(":").pop(), width: 64 }] } },
-            duration: { totalMilliseconds: 200000 },
+            duration: { totalMilliseconds: t.ms || 200000 },
         } } })) } } },
     };
 }
 
 const yt = (videoId, title, channel) => ({ snippet: { title, videoOwnerChannelTitle: channel, publishedAt: "2026-12-20T10:00:00Z", thumbnails: {} }, contentDetails: { videoId } });
 
-function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
+// строка плейлиста/медиатеки Spotify: просто uri или { uri, name, artists, ms }
+const spRow = (x) => (typeof x === "string" ? { uri: x } : { uri: x.uri, name: x.name, artists: (x.artists || []).map((name) => ({ name })), duration: { milliseconds: x.ms || 0 } });
+
+function boot({ store = {}, ytPages, ytError, targetContents = [], catalog = CATALOG, liked = null } = {}) {
     const dom = new JSDOM("<!doctype html><head></head><body></body>", { runScripts: "outside-only", pretendToBeVisual: true });
     const w = dom.window;
-    const st = { adds: [], likedAdds: [], notes: [], modal: null, fetches: [], plays: [], searches: 0 };
+    const st = { adds: [], likedAdds: [], notes: [], modal: null, open: false, hides: 0, fetches: [], plays: [], searches: 0, libPages: 0 };
+    const lib = liked || [];
+    const libUri = (x) => (typeof x === "string" ? x : x.uri);
     w.fetch = async (url) => {
         st.fetches.push(url);
         if (ytError) return { ok: false, status: ytError.status, json: async () => ytError.body };
@@ -44,21 +49,46 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
         Player: { data: {}, playUri: async (u) => { st.plays.push(u); } },
         Platform: {
             PlaylistAPI: {
-                getContents: async () => ({ items: targetContents.map((uri) => ({ uri })) }),
-                add: async (uri, uris) => { st.adds.push({ uri, uris }); },
+                getContents: async () => ({ items: targetContents.map(spRow) }),
+                add: async (uri, uris) => { st.adds.push({ uri, uris }); targetContents.push(...uris); },
             },
             RootlistAPI: { getContents: async () => ({ items: [{ type: "playlist", uri: "spotify:playlist:soljanka", name: "Солянка" }, { type: "folder", name: "Папка", items: [{ type: "playlist", uri: "spotify:playlist:deep", name: "Глубоко" }] }] }) },
-            LibraryAPI: { add: async ({ uris }) => { st.likedAdds.push(uris); }, contains: async (...u) => u.map(() => false) },
+            LibraryAPI: {
+                add: async ({ uris }) => { st.likedAdds.push(uris); lib.push(...uris); },
+                contains: async (...u) => u.map((x) => lib.some((l) => libUri(l) === x)),
+                // getTracks есть, только если тесту дали медиатеку: без него — проверка лишь по точным трекам
+                ...(liked ? { getTracks: async ({ offset = 0, limit = 50 } = {}) => { st.libPages++; return { items: lib.slice(offset, offset + limit).map(spRow), totalLength: lib.length }; } } : {}),
+            },
         },
         LocalStorage: { get: (k) => (k in store ? store[k] : null), set: (k, v) => { store[k] = v; } },
-        PopupModal: { display: (o) => { st.modal = o; w.document.body.append(o.content); }, hide() {} },
+        // Как в Spicetify 2.46 (helper/spicetifyWrapper.js): клик, всплывший до оверлея, закрывает окно,
+        // если его цели нет внутри .GenericModal — в том числе если цель уже выкинута из DOM перерисовкой.
+        PopupModal: {
+            display(o) {
+                if (st.overlay) st.overlay.remove();
+                const overlay = w.document.createElement("div");
+                overlay.className = "GenericModal__overlay";
+                const modal = w.document.createElement("div");
+                modal.className = "GenericModal";
+                const main = w.document.createElement("main");
+                modal.append(main);
+                overlay.append(modal);
+                overlay.addEventListener("click", (f) => { if (!modal.contains(f.target)) w.Spicetify.PopupModal.hide(); });
+                main.append(o.content);
+                w.document.body.append(overlay);
+                st.modal = o;
+                st.overlay = overlay;
+                st.open = true;
+            },
+            hide() { st.open = false; st.hides++; if (st.overlay) st.overlay.remove(); st.overlay = null; },
+        },
         Topbar: { Button: function (label) { this.label = label; this.element = w.document.createElement("button"); } },
         showNotification: (t) => st.notes.push(t),
     };
     w.SFCore = {
         gql: {
             entity: (e) => e?.item?.data || e?.data || e || null,
-            search: async (op, term) => { st.searches++; return searchResp(term); },
+            search: async (op, term) => { st.searches++; return searchResp(term, catalog); },
         },
     };
     w.eval(src);
@@ -79,6 +109,11 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
     check("клип «Артист - Трек (Official Video)»", Y("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO") === JSON.stringify({ title: "Blinding Lights", artist: "The Weeknd" }), Y("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO"));
     check("кириллица и [Клип]", Y("Король и Шут — Кукла колдуна [Клип]", "КиШ") === JSON.stringify({ title: "Кукла колдуна", artist: "Король и Шут" }), Y("Король и Шут — Кукла колдуна [Клип]", "КиШ"));
     check("(Remix) в скобках остаётся", A.dbg.cleanTitle("Song (Remix)") === "Song (Remix)" && A.dbg.cleanTitle("Song (Lyrics) | HD") === "Song");
+
+    const T = A.dbg.songTitle;
+    const sameSong = ["Song - Remastered 2011", "Song (2015 Remaster)", "Song - 2009 Remastered Version", "Song - Single Version", "Song (Explicit)", "Song (feat. Guest)", "Song feat. Guest"];
+    check("издание и гости не меняют песню: ремастер, сингл, explicit, feat.", sameSong.every((x) => T(x) === T("Song")), sameSong.map(T).join("|"));
+    check("live, remix, sped up — другая запись", ["Song - Live", "Song (Remix)", "Song - Sped Up", "Song 2"].every((x) => T(x) !== T("Song")));
 
     const S = A.dbg.scoreCandidate;
     const exact = S({ title: "Blinding Lights", artist: "The Weeknd" }, { name: "Blinding Lights", artists: ["The Weeknd"] });
@@ -121,63 +156,101 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
     await B.api.open();
     await sleep(50);
     const doc = B.w.document;
+    const tick = () => sleep(20); // перерисовка окна — отложенная (setTimeout 0)
     const rows = () => Array.from(doc.querySelectorAll(".sf-yi-row"));
-    check("окно открыто, 3 строки", B.st.modal && rows().length === 3, String(rows().length));
-    const kRow = rows().find((x) => x.textContent.includes("Кукла колдуна"));
+    const rowWith = (t) => rows().find((x) => x.textContent.includes(t));
+    const tabBtn = (name) => Array.from(doc.querySelectorAll(".sf-yi-tabs button")).find((b) => b.textContent.startsWith(name));
+    const btnWith = (t) => Array.from(doc.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes(t));
+    check("окно открыто, 3 строки", B.st.open && rows().length === 3, String(rows().length));
+    const kRow = rowWith("Кукла колдуна");
     check("метка «уже в плейлисте» для трека из целевого плейлиста", kRow && kRow.textContent.includes("уже в плейлисте"));
-    const nRow = rows().find((x) => x.textContent.includes("нет в Spotify"));
+    check("метка — плашка в строке названия, а не полоса на всю ширину", Boolean(kRow && kRow.querySelector(".sf-yi-head .sf-yi-tag.have")));
+    const nRow = rowWith("нет в Spotify");
     check("ненайденный: кнопка ＋ выключена", nRow && nRow.querySelector(".sf-yi-ic.add").disabled);
     const target = doc.querySelector(".sf-yi-sel");
     check("выбор плейлиста: Любимые + плейлисты из папок, выбрана Солянка", target && target.options.length === 3 && target.value === "spotify:playlist:soljanka", target && Array.from(target.options).map((o) => o.textContent).join("|"));
 
+    // «⋯» перерисовывал окно прямо в клике: нажатая кнопка выпадала из DOM, и оверлей Spicetify закрывал окно
+    rowWith("Blinding Lights").querySelector('[title^="Другой вариант"]').click();
+    await tick();
+    check("⋯ не закрывает окно", B.st.open && B.st.hides === 0, `hides=${B.st.hides}`);
+    check("⋯ раскрыл варианты", Boolean(doc.querySelector(".sf-yi-alts")));
+    rowWith("Blinding Lights").querySelector('[title^="Другой вариант"]').click();
+    await tick();
+    check("повторный ⋯ сворачивает варианты", B.st.open && !doc.querySelector(".sf-yi-alts"));
+
+    // открытый список плейлистов фоновое обновление не захлопывает
+    const sel0 = doc.querySelector(".sf-yi-sel");
+    sel0.focus();
+    await B.api.sync();
+    await tick();
+    check("пока выбираешь плейлист, список не пересобирается", doc.querySelector(".sf-yi-sel") === sel0);
+    sel0.blur();
+
     // ＋ по одному треку
-    const bRow = rows().find((x) => x.textContent.includes("Blinding Lights"));
-    bRow.querySelector(".sf-yi-ic.add").click();
+    rowWith("Blinding Lights").querySelector(".sf-yi-ic.add").click();
     await sleep(30);
     check("＋ добавил трек в Солянку", B.st.adds.length === 1 && B.st.adds[0].uri === "spotify:playlist:soljanka" && B.st.adds[0].uris[0] === "spotify:track:blinding", JSON.stringify(B.st.adds));
     check("статус added", B.api.list().find((x) => x.videoId === "v1").status === "added");
     check("во вкладке «Новые» осталось 2", rows().length === 2, String(rows().length));
 
     // ✕ пропуск
-    rows().find((x) => x.textContent.includes("нет в Spotify")).querySelector('[title="Пропустить"]').click();
-    await sleep(10);
-    check("✕ пропустил трек", B.api.list().find((x) => x.videoId === "v4").status === "skipped" && rows().length === 1);
+    rowWith("нет в Spotify").querySelector('[title="Пропустить"]').click();
+    await tick();
+    check("✕ пропустил трек, окно открыто", B.api.list().find((x) => x.videoId === "v4").status === "skipped" && rows().length === 1 && B.st.open);
 
-    // «Добавить уверенные» — Кукла уже в плейлисте: статус added, но повторно не добавляем
-    const allBtn = Array.from(doc.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes("Добавить уверенные"));
-    check("кнопка «Добавить уверенные (1)»", allBtn && allBtn.textContent.includes("(1)"), allBtn && allBtn.textContent);
-    allBtn.click();
-    await sleep(30);
-    check("дубль в плейлист не отправлен", B.st.adds.length === 1 || B.st.adds[1].uris.length === 0, JSON.stringify(B.st.adds));
-    check("новых не осталось", B.api.newCount() === 0);
+    // «Добавить уверенные»: Кукла уже в плейлисте — это не «уверенный» трек, решать тебе
+    const allBtn = btnWith("Добавить уверенные");
+    check("трек из плейлиста не в счёт: «Добавить уверенные (0)», кнопка выключена", allBtn && allBtn.textContent.includes("(0)") && allBtn.disabled, allBtn && allBtn.textContent);
+    check("Кукла остаётся в новых с меткой", B.api.newCount() === 1 && rowWith("Кукла колдуна")?.textContent.includes("уже в плейлисте"));
 
     // вкладка «Пропущены» → вернуть
-    Array.from(doc.querySelectorAll(".sf-yi-tabs button")).find((b) => b.textContent.startsWith("Пропущены")).click();
-    check("вкладка «Пропущены»: 1 строка", rows().length === 1);
+    tabBtn("Пропущены").click();
+    await tick();
+    check("вкладка «Пропущены»: 1 строка, окно открыто", rows().length === 1 && B.st.open);
     rows()[0].querySelector('[title="Вернуть в новые"]').click();
-    check("↺ вернул в новые", B.api.newCount() === 1);
+    await tick();
+    check("↺ вернул в новые, окно открыто", B.api.newCount() === 2 && B.st.open);
 
     // ручной поиск через «⋯»
-    Array.from(doc.querySelectorAll(".sf-yi-tabs button")).find((b) => b.textContent.startsWith("Новые")).click();
-    rows()[0].querySelector('[title^="Другой вариант"]').click();
+    tabBtn("Новые").click();
+    await tick();
+    rowWith("Совсем неизвестная").querySelector('[title^="Другой вариант"]').click();
+    await tick();
     const q = doc.querySelector(".sf-yi-alts .sf-yi-in");
     q.value = "Some Other Song";
+    q.dispatchEvent(new B.w.Event("input"));
     Array.from(doc.querySelectorAll(".sf-yi-alts .sf-yi-btn")).find((b) => b.textContent === "Искать").click();
     await sleep(30);
     const alt = Array.from(doc.querySelectorAll(".sf-yi-alt")).find((a) => a.textContent.includes("Some Other Song"));
     check("ручной поиск показал варианты", Boolean(alt));
+    check("набранный запрос остаётся в поле после поиска", doc.querySelector(".sf-yi-alts .sf-yi-in")?.value === "Some Other Song");
     alt.click();
+    await tick();
     const v4b = B.api.list().find((x) => x.videoId === "v4");
-    check("выбор варианта ставит совпадение", v4b.match?.uri === "spotify:track:other" && v4b.confidence === "ok");
-    rows()[0].querySelector(".sf-yi-ic.add").click();
+    check("выбор варианта ставит совпадение, окно открыто", v4b.match?.uri === "spotify:track:other" && v4b.confidence === "ok" && B.st.open);
+    rowWith("Some Other Song").querySelector(".sf-yi-ic.add").click();
     await sleep(30);
     check("после выбора трек добавляется", B.st.adds.some((a) => a.uris.includes("spotify:track:other")));
 
+    // ⟳, ⚙ и «Отмена» тоже перерисовывают окно
+    btnWith("Обновить").click();
+    await sleep(30);
+    check("⟳ не закрывает окно", B.st.open);
+    btnWith("⚙").click();
+    await tick();
+    check("⚙ открывает настройки, окно на месте", B.st.open && Boolean(doc.querySelector(".sf-yi-setup")));
+    btnWith("Отмена").click();
+    await tick();
+    check("«Отмена» возвращает к списку", B.st.open && !doc.querySelector(".sf-yi-setup") && Boolean(doc.querySelector(".sf-yi-list")));
+
     // смена целевого плейлиста на Любимые
-    target.value = "spotify:collection:tracks";
-    target.dispatchEvent(new B.w.Event("change"));
+    const sel = doc.querySelector(".sf-yi-sel");
+    sel.value = "spotify:collection:tracks";
+    sel.dispatchEvent(new B.w.Event("change"));
     await sleep(20);
     check("целевой — Любимые, сохранён в настройках", JSON.parse(store["sf:ytmInbox_v1"]).targetUri === "spotify:collection:tracks");
+    check("за весь сценарий окно ни разу не закрылось само", B.st.hides === 0, `hides=${B.st.hides}`);
 
     // ---------- ошибки ----------
     const E = boot({ store: { "sf:ytmInbox_v1": JSON.stringify({ playlistId: "PLtest12345678" }), "sf:ytmInboxApiKey_v1": "bad" }, ytError: { status: 400, body: { error: { message: "API key not valid", errors: [{ reason: "keyInvalid" }] } } } });
@@ -207,7 +280,8 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
     // ---------- после первой настройки ----------
     check("после первой настройки сразу виден выбор плейлистов", cd.querySelector(".sf-yi-sel").options.length === 3, String(cd.querySelector(".sf-yi-sel").options.length));
     Array.from(cd.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent === "⚙").click();
-    C.st.modal.content.remove();
+    await sleep(20);
+    C.w.Spicetify.PopupModal.hide();
     await C.api.open();
     check("закрыл окно на настройках — снова открывается список", !cd.querySelector(".sf-yi-setup"));
 
@@ -249,6 +323,93 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
     await H.dbg.addItems(H.api.list());
     check("плейлист частями дочитывается до конца: дубля нет", !H.st.adds.length, JSON.stringify(H.st.adds));
 
+    // ---------- уже в плейлисте: не «уверенные», а решать тебе ----------
+    const WCAT = [
+        { uri: "spotify:track:love", name: "Another Love", artists: ["Tom Odell"], ms: 244000 },
+        { uri: "spotify:track:dimk", name: "Do I Wanna Know?", artists: ["Arctic Monkeys"], ms: 272000 },
+        { uri: "spotify:track:falling", name: "Falling", artists: ["Hospital"], ms: 210000 },
+        { uri: "spotify:track:wmh", name: "Washing Machine Heart", artists: ["Mitski"], ms: 128000 },
+        { uri: "spotify:track:intro", name: "Intro", artists: ["Hospital"], ms: 60000 },
+    ];
+    const wPages = [{ items: [
+        yt("w1", "Another Love", "Tom Odell - Topic"),
+        yt("w2", "Arctic Monkeys - Do I Wanna Know? (Official Video)", "ArcticMonkeysVEVO"),
+        yt("w3", "Falling", "Hospital - Topic"),
+        yt("w4", "Washing Machine Heart", "Mitski - Topic"),
+        yt("w5", "Mitski - Washing Machine Heart (Official Video)", "Mitski"),
+        yt("w6", "Hospital - Intro", "HospitalVEVO"),
+    ] }];
+    const soljanka = [
+        "spotify:track:love",                                                                                                    // тот же трек
+        { uri: "spotify:track:dimk-rm", name: "Do I Wanna Know? - Remastered 2023", artists: ["Arctic Monkeys"], ms: 273000 },    // та же песня, другое издание
+        { uri: "spotify:track:falling-live", name: "Falling - Live", artists: ["Hospital"], ms: 230000 },                         // live — другая запись
+        { uri: "spotify:track:wmh-other", name: "Washing Machine Heart", artists: ["Someone Else"], ms: 128000 },                 // другой артист
+        { uri: "spotify:track:intro-old", name: "Intro", artists: ["Hospital"], ms: 95000 },                                      // одноимённая, другой длины
+    ];
+    const W = boot({ store: cfg(), ytPages: wPages, targetContents: soljanka, catalog: WCAT });
+    await W.api.sync();
+    check("все шесть роликов найдены уверенно", W.api.list().every((x) => x.confidence === "ok"), W.api.list().map((x) => x.videoId + ":" + x.confidence + ":" + x.match?.uri).join(" "));
+    await W.api.open();
+    await sleep(30);
+    const wd = W.w.document;
+    const wRow = (v) => Array.from(wd.querySelectorAll(".sf-yi-row")).find((x) => x.textContent.includes(v));
+    const wAll = () => Array.from(wd.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes("Добавить уверенные"));
+    const wTag = (v) => wRow(v)?.querySelector(".sf-yi-tag.have");
+    check("уверенных 3: тот же трек, другое издание и второй ролик той же песни не в счёт", wAll().textContent.includes("(3)"), wAll().textContent);
+    check("тот же трек — «уже в плейлисте»", wTag("YouTube: Another Love")?.textContent === "уже в плейлисте");
+    check("другое издание — «в плейлисте другая версия», в подсказке какая", wTag("Do I Wanna Know")?.textContent === "в плейлисте другая версия" && /Remastered 2023/.test(wTag("Do I Wanna Know").title), wTag("Do I Wanna Know")?.title);
+    check("live, другой артист, одноимённая другой длины — не дубли", !wTag("YouTube: Falling") && !wTag("YouTube: Washing Machine Heart · Mitski") && !wTag("YouTube: Hospital - Intro"));
+
+    // F7 положил трек в тот же плейлист — окно узнаёт сразу; про чужой плейлист — не его дело
+    W.w.dispatchEvent(new W.w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: "spotify:track:wmh", targetUri: "spotify:playlist:other" } }));
+    W.w.dispatchEvent(new W.w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: "spotify:track:falling", targetUri: "spotify:playlist:soljanka" } }));
+    await sleep(20);
+    check("F7 в этот плейлист: трек получил метку, уверенных 2", wTag("YouTube: Falling")?.textContent === "уже в плейлисте" && wAll().textContent.includes("(2)"), wAll().textContent);
+
+    wAll().click();
+    await sleep(30);
+    check("«Добавить уверенные» отправил только то, чего в плейлисте нет", W.st.adds.length === 1 && W.st.adds[0].uris.join() === "spotify:track:wmh,spotify:track:intro", JSON.stringify(W.st.adds));
+    check("уведомление — сколько правда добавлено", W.st.notes.includes("Добавлено в «Плейлист Quick Add»: 2"), W.st.notes.join(" | "));
+    const wNew = () => W.api.list().filter((x) => x.status === "new").map((x) => x.videoId).sort().join();
+    check("что уже было в плейлисте — осталось в новых, решать тебе", wNew() === "w1,w2,w3,w5", wNew());
+    check("второй ролик той же песни теперь с меткой, кнопка (0) выключена", wTag("Mitski - Washing Machine Heart (Official Video)")?.textContent === "уже в плейлисте" && wAll().textContent.includes("(0)") && wAll().disabled, wAll().textContent);
+
+    wRow("YouTube: Another Love").querySelector(".sf-yi-ic.add").click();
+    await sleep(30);
+    check("＋ на треке из плейлиста: второй раз не отправлен, честное уведомление", W.st.adds.length === 1 && W.st.notes.includes("Уже есть в «Плейлист Quick Add»: Another Love") && W.api.list().find((x) => x.videoId === "w1").status === "added", W.st.notes.join(" | "));
+    wRow("Do I Wanna Know").querySelector(".sf-yi-ic.add").click();
+    await sleep(30);
+    check("＋ на другом издании — твой выбор: добавляет его", W.st.adds.length === 2 && W.st.adds[1].uris.join() === "spotify:track:dimk", JSON.stringify(W.st.adds));
+    check("и тут окно ни разу не закрылось само", W.st.open && W.st.hides === 0);
+
+    // ---------- то же для «Любимых треков» ----------
+    const likedCfg = () => cfg({ "sf:ytmInbox_v1": JSON.stringify({ playlistId: "PLtest12345678", targetUri: "spotify:collection:tracks", targetName: "Любимые треки" }) }); // у каждого запуска своё хранилище
+    const threeW = [{ items: wPages[0].items.slice(0, 3) }];
+    const Z = boot({ store: likedCfg(), ytPages: threeW, catalog: WCAT, liked: ["spotify:track:love", soljanka[1]] });
+    await Z.api.sync(); await Z.api.open(); await sleep(30);
+    const zAll = Array.from(Z.w.document.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes("Добавить уверенные"));
+    check("Любимые: и лайкнутый трек, и лайкнутое другое издание не в счёт", zAll.textContent.includes("(1)"), zAll.textContent);
+    zAll.click();
+    await sleep(30);
+    check("Любимые: лайкнут только недостающий", Z.st.likedAdds.length === 1 && Z.st.likedAdds[0].join() === "spotify:track:falling", JSON.stringify(Z.st.likedAdds));
+    check("медиатека читается постранично один раз, а не на каждое нажатие", Z.st.libPages === 1, String(Z.st.libPages));
+    const Z2 = boot({ store: likedCfg(), ytPages: threeW, catalog: WCAT });
+    Z2.w.Spicetify.Platform.LibraryAPI.contains = async (...u) => u.map((x) => x === "spotify:track:love");
+    await Z2.api.sync(); await Z2.api.open(); await sleep(30);
+    const z2All = Array.from(Z2.w.document.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes("Добавить уверенные"));
+    check("медиатека не читается — точная проверка всё равно работает", z2All.textContent.includes("(2)"), z2All.textContent);
+
+    // ---------- пока плейлист читается, число не врёт ----------
+    const K = boot({ store: cfg(), ytPages: one });
+    await K.api.sync();
+    let releaseList;
+    K.w.Spicetify.Platform.PlaylistAPI.getContents = () => new Promise((res) => { releaseList = () => res({ items: [] }); });
+    await K.api.open(); await sleep(20);
+    const kAll = () => Array.from(K.w.document.querySelectorAll(".sf-yi-btn")).find((b) => b.textContent.includes("Добавить уверенные"));
+    check("плейлист ещё не прочитан — без числа, но нажать можно", !kAll().textContent.includes("(") && !kAll().disabled, kAll().textContent);
+    releaseList(); await sleep(30);
+    check("прочитался — число появилось", kAll().textContent.includes("(1)"), kAll().textContent);
+
     // ---------- большие плейлисты ----------
     const page = (from, n, next) => ({ items: Array.from({ length: n }, (_, i) => yt("b" + (from + i), "Blinding Lights", "The Weeknd - Topic")), ...(next ? { nextPageToken: String(next) } : {}) });
     const big = Array.from({ length: 25 }, (_, i) => page(i * 50, 50, i < 24 ? i + 1 : 0));
@@ -283,13 +444,18 @@ function boot({ store = {}, ytPages, ytError, targetContents = [] } = {}) {
     await U.api.sync(); await U.api.open(); await sleep(30);
     const ud = U.w.document;
     ud.querySelector(".sf-yi-list").scrollTop = 500;
+    const listBefore = ud.querySelector(".sf-yi-list");
     ud.querySelectorAll('[title="Пропустить"]')[20].click();
-    check("после ✕ список не прыгает в начало", ud.querySelector(".sf-yi-list").scrollTop === 500);
+    await sleep(20);
+    check("после ✕ список не прыгает в начало", ud.querySelector(".sf-yi-list") !== listBefore && ud.querySelector(".sf-yi-list").scrollTop === 500);
     ud.querySelector('[title^="Другой вариант"]').click();
+    await sleep(20);
     const typed = ud.querySelector(".sf-yi-alts .sf-yi-in");
     typed.focus(); typed.value = "печатаю";
     await U.api.sync();
+    await sleep(20);
     check("обновление не стирает то, что печатаешь", ud.querySelector(".sf-yi-alts .sf-yi-in")?.value === "печатаю");
+    check("и окно при этом не закрывалось", U.st.open && U.st.hides === 0);
 
     // ---------- переполненное хранилище ----------
     const Q = boot({ store: cfg(), ytPages: one });
