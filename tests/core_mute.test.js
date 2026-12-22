@@ -52,10 +52,33 @@ t.w.__sfVolumeSaver = { getSaved: () => ({ volume: 0.35 }) };
 t.P.setMute(false);
 check("запустились без звука → громкость из Volume Saver", t.p.volume === 0.35, String(t.p.volume));
 
+// Кнопки нет, а громкость только что поменяли: Spotify ещё отдаёт старую (100%), но MuteHelper узнает новую
+t = world("", 1);
+const jobs = [];
+const mh = {
+    behind: 0.35, muted: false,
+    onVolumeChange(v) { if (v) mh.behind = v; mh.muted = v === 0; },
+    mute() { if (!mh.muted) { mh.muted = true; mh.behind = t.p.volume; t.P.setVolume(0); } },
+    unmute() { if (mh.muted) { mh.muted = false; t.P.setVolume(mh.behind); } },
+};
+const flush = () => { while (jobs.length) jobs.shift()(); };
+t.P.setVolume = (v) => jobs.push(() => { t.p.volume = v; mh.onVolumeChange(v); });
+t.w.Spicetify.Platform = { PlaybackAPI: { getMuteHelper: () => mh } };
+t.P.setVolume(0.8);
+t.P.setMute(true);
+flush();
+const quiet = t.p.volume;
+t.P.setMute(false);
+flush();
+check("кнопки нет, громкость только что изменилась → возвращаются 80%, а не 100%", quiet === 0 && t.p.volume === 0.8, `${quiet} → ${t.p.volume}`);
+
 const xpui = process.env.APPDATA ? path.join(process.env.APPDATA, "Spotify", "Apps", "xpui") : "";
 if (xpui && fs.existsSync(path.join(xpui, "xpui-snapshot.js"))) {
     const has = fs.readdirSync(xpui).some((f) => f.endsWith(".js") && /volume-bar-toggle-mute-button|volume-bar__icon-button/.test(fs.readFileSync(path.join(xpui, f), "utf8")));
     check("кнопка звука есть в установленном Spotify", has);
+    const mod = path.join(xpui, "xpui-modules.js");
+    const js = fs.existsSync(mod) ? fs.readFileSync(mod, "utf8") : "";
+    check("MuteHelper есть в установленном Spotify", /getMuteHelper\(\)\{/.test(js) && /onVolumeChange\(\w+\)\{0!==/.test(js) && /async unmute\(\)\{/.test(js));
 } else {
     console.log("SKIP  сверка с установленным Spotify — нет %APPDATA%\\Spotify\\Apps\\xpui");
 }

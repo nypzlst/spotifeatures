@@ -10,7 +10,7 @@ const check = (n, c, x = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ?
 const until = async (fn, ms = 8000) => { const t0 = Date.now(); while (!fn() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 10)); return Boolean(fn()); };
 const KEY = "sf:savedVolume_v1";
 
-function world({ saved = null, raw = null, volume = 1, before = volume || 1, idb = new IDBFactory() } = {}) {
+function world({ saved = null, raw = null, volume = 1, before = volume || 1, idb = new IDBFactory(), helper = false } = {}) {
     const dom = new JSDOM('<!doctype html><body><div data-testid="volume-bar"><button id="v"></button></div><button id="other"></button></body>',
         { runScripts: "outside-only", url: "https://xpui.app.spotify.com/" });
     const w = dom.window;
@@ -57,6 +57,13 @@ function world({ saved = null, raw = null, volume = 1, before = volume || 1, idb
             setMute: (on) => { if (on !== (p.volume === 0)) later(() => { if (p.volume) { p.before = p.volume; p.volume = 0; } else p.volume = p.before; }); },
         },
     };
+    // MuteHelper из xpui-modules.js: помнит последнюю громкость больше нуля, а без неё — 35%
+    const heard = [];
+    if (helper) {
+        p.before = 0.35;
+        const mh = { onVolumeChange: (v) => { heard.push(p.volume); if (v !== 0) p.before = v; } };
+        w.Spicetify.Platform = { PlaybackAPI: { getMuteHelper: () => mh } };
+    }
     w.console.info = () => {};
     w.eval(src);
     const stored = () => { try { return JSON.parse(store[KEY] || "null"); } catch (_) { return null; } };
@@ -65,7 +72,7 @@ function world({ saved = null, raw = null, volume = 1, before = volume || 1, idb
         p.volume = v;
         w.document.getElementById("v").dispatchEvent(new w.Event("pointerup", { bubbles: true }));
     };
-    return { w, p, store, stored, advance, slide, idb };
+    return { w, p, store, stored, advance, slide, idb, heard };
 }
 
 (async () => {
@@ -133,6 +140,18 @@ function world({ saved = null, raw = null, volume = 1, before = volume || 1, idb
     t.w.Spicetify.Player.setMute(false);
     t.advance(120);
     check("включил звук → прежние 40%, а не 100%", t.p.volume === 0.4, String(t.p.volume));
+
+    // Spotify сам запустился без звука и прежней громкости не помнит
+    t = world({ saved: { volume: 0.8, muted: true, ts: 1 }, volume: 0, helper: true });
+    let loud = 0;
+    for (let i = 0; i < 80; i++) { t.advance(50); loud = Math.max(loud, t.p.volume); }
+    check("запуск уже без звука → звук ни на миг не включился", loud === 0 && t.heard.length > 0 && t.heard.every((v) => v === 0), String(loud));
+    t.w.Spicetify.Player.setMute(false);
+    t.advance(120);
+    check("включил звук → сохранённые 80%, а не 35% от Spotify", t.p.volume === 0.8, String(t.p.volume));
+    t = world({ saved: { volume: 0.8, muted: true, ts: 1 }, volume: 0 });
+    t.advance(4000);
+    check("в Spotify нет MuteHelper → без ошибок, звук выключен", t.p.volume === 0 && t.stored().volume === 0.8, String(t.p.volume));
 
     // Наоборот: у нас 30% со звуком, а Spotify запустился с выключенным и помнит 100%
     t = world({ saved: { volume: 0.3, muted: false, ts: 1 }, volume: 0, before: 1 });

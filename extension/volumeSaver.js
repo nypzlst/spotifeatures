@@ -128,6 +128,15 @@
         return { volume: vol, muted };
     }
 
+    // Spotify запустился уже без звука: прежней громкости он не помнит и при включении дал бы свои 35%.
+    // Подсказываем ему нашу — только запись в памяти Spotify, сам звук не включается.
+    function rememberVolumeBehindMute(volume) {
+        const helper = Spicetify.Platform?.PlaybackAPI?.getMuteHelper?.();
+        if (!(volume > 0) || typeof helper?.onVolumeChange !== "function") return;
+        helper.onVolumeChange(volume);
+        helper.onVolumeChange(0);
+    }
+
     function applyVolumeState(target) {
         if (!target || typeof target.volume !== "number") return;
         try {
@@ -139,6 +148,8 @@
                         Spicetify.Player.setVolume(target.volume);
                     }
                     Spicetify.Player.setMute(true);
+                } else if (cur.muted) {
+                    rememberVolumeBehindMute(target.volume);
                 }
                 return;
             }
