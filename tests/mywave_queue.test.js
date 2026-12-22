@@ -49,7 +49,7 @@ function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm
     return { w, st, store, wave, ws: wave.state, next: () => w.Spicetify.Player.next(), saved: () => { const s = JSON.parse(store[SESSION] || "{}"); return (s.contextUris || []).length + (s.pendingUris || []).length; } };
 }
 // Анализ бракует три трека из пяти — примерно как в жизни («проверено 29, отбраковано 17»)
-const picky = (ms) => (n) => later(ms, sound(n % 5 < 2 ? 75 : 150));
+const picky = (ms) => (n) => later(ms, sound(n % 5 < 2 ? 75 : 125));
 
 const cases = {
     async chunks() {
@@ -60,9 +60,9 @@ const cases = {
         while (t.ws.refillInFlight && sizes.length < 400) { await sleep(20); if (sizes[sizes.length - 1] !== t.ws.queuedUris.length) sizes.push(t.ws.queuedUris.length); }
         check("the queue grows step by step, not all at the end", sizes.length >= 3 && Math.max(...sizes.slice(1).map((n, i) => n - sizes[i])) <= 16, sizes.join(" → "));
         check("the whole batch arrives", t.ws.queuedUris.length === 32 && new Set(t.ws.queuedUris).size === 32, String(t.ws.queuedUris.length));
-        check("the status shows the real number", /32 трека в потоке/.test(t.ws.statusText), t.ws.statusText);
+        check("the status shows the real number", /впереди 31 трек(?!.*подбираю)/.test(t.ws.statusText), t.ws.statusText);
         check("the queue is saved before the next track (restart keeps it)", t.saved() === 32, String(t.saved()));
-        const bad = t.ws.queuedUris.filter((u) => t.ws.expTrackInfo.get(u)?.analysed && t.ws.expTrackInfo.get(u).bpm === 150).length;
+        const bad = t.ws.queuedUris.filter((u) => t.ws.expTrackInfo.get(u)?.analysed && t.ws.expTrackInfo.get(u).bpm === 125).length;
         check("tracks rejected by the analysis don't get in", bad === 0, String(bad));
     },
     async slow() {
@@ -81,7 +81,7 @@ const cases = {
     },
     async browse() {
         // Листаем раз в полсекунды, а анализ отвечает по 3 секунды: раньше шесть треков шли по кругу
-        const t = boot({ audio: (n) => later(n < 40 ? 50 : 3000, sound(n % 5 < 1 ? 75 : 150)) });
+        const t = boot({ audio: (n) => later(n < 40 ? 50 : 3000, sound(n % 5 < 1 ? 75 : 125)) });
         await t.wave.start();
         for (let i = 0; i < 20; i++) { await sleep(500); t.next(); }
         const repeats = t.st.heard.filter((u, i, a) => a.indexOf(u) !== i && a[i - 1] !== u);
