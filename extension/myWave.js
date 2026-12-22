@@ -2208,15 +2208,39 @@
         }
     }
 
+    // Пока Spotify принимает новую очередь, «Далее» и «Назад» ждут: иначе очередь ложится поверх нажатия
+    // и возвращает на трек, с которого только что ушли
+    let queueSwap = null; // { uri, done, release }, пока идёт замена
+    const SWAP_WAIT_MS = 1500; // Spotify не ответил — нажатие всё равно выполняем
+    // Новая очередь уже играет — ждать нечего, даже если Spotify ещё не ответил на сам запрос
+    function queueSwapping() {
+        if (queueSwap && currentContextUri() === queueSwap.uri) queueSwap.release();
+        return !!queueSwap;
+    }
+    function beginQueueSwap(uri) {
+        const swap = { uri };
+        swap.done = new Promise((r) => {
+            swap.release = () => { if (queueSwap === swap) queueSwap = null; r(); };
+        });
+        queueSwap = swap;
+        return swap;
+    }
+    function afterQueueSwap(run) {
+        const limit = new Promise((r) => setTimeout(r, SWAP_WAIT_MS));
+        return Promise.race([queueSwap.done, limit]).then(run);
+    }
+
     async function playWaveContext(uris, index, seekMs) {
         const playerApi = Spicetify.Platform.PlayerAPI;
         if (!playerApi || typeof playerApi.play !== "function") return false;
         const opts = { skipTo: { index }, shuffle: false };
         if (seekMs > 1500) opts.seekTo = Math.round(seekMs);
+        const uri = `spotify:internal:spotifeatures-wave:${Date.now()}`;
+        const swap = beginQueueSwap(uri);
         try {
             await playerApi.play(
                 {
-                    uri: `spotify:internal:spotifeatures-wave:${Date.now()}`,
+                    uri,
                     pages: [{ items: uris.map((uri) => ({ uri })) }],
                 },
                 { featureIdentifier: "spotifeatures-my-wave" },
@@ -2229,6 +2253,8 @@
         } catch (err) {
             console.warn("[MyWave] ContextPlayer play failed:", err);
             return false;
+        } finally {
+            swap.release();
         }
     }
 
@@ -2294,7 +2320,10 @@
         if (started) {
             for (let i = 0; i < 6; i++) {
                 await new Promise((r) => setTimeout(r, 250));
-                if ((Spicetify.Player.data?.item?.uri || "") === uris[0]) return;
+                const cur = Spicetify.Player.data?.item?.uri || "";
+                // Не первый, но из нашей очереди — его уже успели перелистнуть
+                const ours = currentContextUri().startsWith("spotify:internal:spotifeatures-wave");
+                if (cur === uris[0] || (ours && uris.includes(cur))) return;
             }
         }
 
@@ -2860,11 +2889,13 @@
                 if (refuseSkip()) return undefined;
                 if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(1, 0);
+                if (queueSwapping()) return void afterQueueSwap(() => origNext.apply(this, args));
                 return origNext.apply(this, args);
             };
             const wrappedBack = function (...args) {
                 if (waveState.active && waveState.needsReattach && isUserContext()) detachWave();
                 if (waveState.active && waveState.needsReattach) return reattachWave(-1, 0);
+                if (queueSwapping()) return void afterQueueSwap(() => origBack.apply(this, args));
                 return origBack.apply(this, args);
             };
             wrappedNext.__sfWave = wrappedBack.__sfWave = true;
@@ -2880,10 +2911,20 @@
         if (typeof origSkip === "function" && !origSkip.__sfWave) {
             const guardedSkip = function (...args) {
                 if (!args[0] && refuseSkip()) return Promise.resolve();
+                if (!args[0] && queueSwapping()) return afterQueueSwap(() => origSkip.apply(this, args));
                 return origSkip.apply(this, args);
             };
             guardedSkip.__sfWave = true;
             api.skipToNext = guardedSkip;
+        }
+        const origPrev = api?.skipToPrevious;
+        if (typeof origPrev === "function" && !origPrev.__sfWave) {
+            const patientPrev = function (...args) {
+                if (queueSwapping()) return afterQueueSwap(() => origPrev.apply(this, args));
+                return origPrev.apply(this, args);
+            };
+            patientPrev.__sfWave = true;
+            api.skipToPrevious = patientPrev;
         }
     } catch (_) {}
 
