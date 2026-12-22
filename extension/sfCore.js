@@ -246,6 +246,58 @@
         return { energy: Math.min(1, total / scale), bassRatio: low / total, highRatio: high / total };
     }
 
+    // Жанры и настроения трека (TRACK_DESCRIPTOR). Сам Spotify их не расшифровывает и отдаёт байты protobuf
+    // { typeUrl, value }: список меток { 1: название, 2: вес 0..1, … }. Отсюда — [{ text, weight }]
+    function descriptors(raw) {
+        try {
+            const tag = (text, weight) => ({ text: String(text || "").trim().toLowerCase(), weight: Number(weight) || 0 });
+            if (Array.isArray(raw?.descriptors)) return raw.descriptors.map((d) => tag(d?.text, d?.weight)).filter((d) => d.text);
+            const bytes = raw?.value;
+            if (!bytes || typeof bytes !== "object" || !(bytes.length > 0)) return [];
+            const view = Uint8Array.from(bytes);
+            const varint = (p) => {
+                let v = 0, shift = 1;
+                for (;;) {
+                    if (p >= view.length) throw new Error("обрыв");
+                    const b = view[p++];
+                    v += (b & 127) * shift;
+                    if (b < 128) return [v, p];
+                    shift *= 128;
+                }
+            };
+            const fields = (p, end, onField) => {
+                while (p < end) {
+                    let key, len;
+                    [key, p] = varint(p);
+                    const type = key & 7;
+                    if (type === 0) [, p] = varint(p);
+                    else {
+                        if (type === 2) [len, p] = varint(p);
+                        else if (type === 5) len = 4;
+                        else if (type === 1) len = 8;
+                        else throw new Error("неизвестное поле");
+                        if (p + len > end) throw new Error("обрыв");
+                        onField(Math.floor(key / 8), type, p, p + len);
+                        p += len;
+                    }
+                }
+            };
+            const out = [];
+            fields(0, view.length, (no, type, from, to) => {
+                if (no !== 1 || type !== 2) return;
+                let text = "", weight = 0;
+                fields(from, to, (n, t, a, b) => {
+                    if (n === 1 && t === 2) text = String.fromCharCode(...view.subarray(a, b)); // названия — латиницей
+                    else if (n === 2 && t === 5) weight = new DataView(view.buffer, a, 4).getFloat32(0, true);
+                });
+                if (text) out.push(tag(text, weight));
+            });
+            return out;
+        } catch (_) {
+            return []; // формат поменялся — жанров просто нет
+        }
+    }
+
     // ------------------------------------------------------------------
     // Аудио-анализ (доли, такты, сегменты, темп, громкость) — общий кэш для всех расширений
     // ------------------------------------------------------------------
@@ -632,7 +684,7 @@
         gql: { hashes, def, defFrom, search, searchPlaylists, entity, relatedArtists, trackName, FALLBACK_HASHES },
         css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
         log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },
-        meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics },
+        meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics, descriptors },
         audio: { analysis },
         health: {
             run: runChecks,

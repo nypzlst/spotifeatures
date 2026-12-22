@@ -625,6 +625,7 @@
         }
         if (tg.energy) misfit += tr.energy !== null ? out(tr.energy, tg.energy, 0.15) : 0.7;
         if (tg.valence) misfit += tr.valence !== null ? out(tr.valence, tg.valence, 0.2) : 0.3;
+        if (tg.prof.calmGenres && isRapTrack(tr)) misfit += 3; // радио от рэпа — это рэп, и весь он отсеется
         return misfit;
     }
 
@@ -883,7 +884,7 @@
         mix: { bpm: null, energy: null, valence: null, terms: [] },
         energy: { bpm: [112, 185], energy: [0.6, 1], valence: null,
             terms: ["workout hits", "high energy", "electro house", "pop punk", "drum and bass", "power workout"] },
-        chill: { bpm: [60, 112], energy: [0, 0.55], valence: null,
+        chill: { bpm: [60, 112], energy: [0, 0.55], valence: null, calmGenres: true,
             terms: ["chill vibes", "lofi beats", "chillhop", "indie chill", "chill electronic", "bedroom pop"] },
         gaming: { bpm: [128, 200], energy: [0.68, 1], valence: null,
             terms: ["ultrakill", "geometry dash", "breakcore", "phonk", "dubstep", "drum and bass", "hardstyle", "industrial metal", "gaming music", "electro house"] },
@@ -896,6 +897,22 @@
         rave: { bpm: [134, 210], energy: [0.75, 1], valence: null,
             terms: ["rave", "hard techno", "hardstyle", "drum and bass", "gabber", "breakcore", "frenchcore"] },
     };
+
+    // «Чилл» (calmGenres): темп и громкость у рэп-хита бывают как у лоу-фая, поэтому смотрим ещё и на жанры Spotify.
+    // Рэпу здесь не место, если лоу-фай/эмбиент в треке не выражен примерно так же сильно (у инструментальных битов
+    // часто есть и то, и другое). Поп- и танцевальные хиты, где спокойные метки слабее, — в конец списка
+    const RAP_TAG = /\b(rap|trap|hip hop|crunk|drill|grime|phonk)\b/;
+    const CALM_GENRE_TAG = /^(chill beats|lo-?fi.*|chillhop|chillwave|downtempo|ambient|trip hop)$/;
+    const CALM_TAG = /^(chill|calm|relaxing|soothing|peaceful|tranquil|quiet|mellow|gentle|cozy)$/;
+    const HIT_TAG = /^(pop|dance|dance pop|club|edm|reggaeton|latin pop|metal|punk|hard rock)$/;
+    const tagWeight = (tr, re) => (tr.tags || []).reduce((max, t) => (re.test(t.text) ? Math.max(max, t.weight) : max), 0);
+    function isRapTrack(tr) {
+        const rap = tagWeight(tr, RAP_TAG);
+        return rap > 0 && rap > tagWeight(tr, CALM_GENRE_TAG) + 0.1;
+    }
+    function isHitTrack(tr) {
+        return tagWeight(tr, HIT_TAG) >= Math.max(tagWeight(tr, CALM_GENRE_TAG), tagWeight(tr, CALM_TAG)) + 0.2;
+    }
 
     // «Быстрый/медленный» — открытые диапазоны: «Быстрый» = от 130 и выше
     const TEMPO_RANGES = {
@@ -1222,7 +1239,8 @@
                         if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
                         else if (Array.isArray(voc.segments)) tr.isInstrumental = voc.segments.length === 0;
                     }
-                    if (desc && typeof desc === "object") tr.tags = Core.utils.collectStrings(desc);
+                    const tags = Core.meta.descriptors(desc);
+                    if (tags.length) tr.tags = tags;
                 }
             }
         }
@@ -1355,10 +1373,6 @@
             const nearE = d.energy !== null && tr.energy !== null ? Math.abs(tr.energy - d.energy) < 0.08 : false;
             if (nearB && nearE) score -= 20;
             else if (nearB || nearE) score -= 6;
-        }
-        const terms = tg.prof.terms || [];
-        if (tr.tags?.length && terms.length) {
-            for (const tag of tr.tags) if (terms.some((t) => tag.includes(t) || t.includes(tag))) { score += 14; break; }
         }
         return score;
     }
@@ -1624,7 +1638,7 @@
         }
 
         const seen = new Set(waveState.playedUris);
-        const candidates = [];
+        let candidates = [];
         const heardOnly = []; // «Незнакомое»: уже слышал, но не в лайках — пригодится, если нового мало
         let heardDropped = 0;
         const pushAll = (list) => {
@@ -1657,7 +1671,15 @@
 
         const tg = expTargets(settings);
         // Почему треки отсеиваются (для диагностики)
-        const reasons = { bpm: 0, energy: 0, valence: 0 };
+        const reasons = { bpm: 0, energy: 0, valence: 0, genre: 0 };
+        // «Похоже на…» с рэпером — просьба прямая, её жанром не режем. И пустая волна хуже рэпа
+        if (tg.prof.calmGenres && !ref) {
+            const calm = candidates.filter((t) => !isRapTrack(t));
+            if (calm.length >= Math.min(desiredCount, 5)) {
+                reasons.genre = candidates.length - calm.length;
+                candidates = calm;
+            }
+        }
         for (const t of candidates) {
             const r = expRejectReason(t, tg, 0);
             if (r) reasons[r]++;
@@ -1683,7 +1705,10 @@
             preArtist.set(a, c + 1);
             ranked.push(x);
         }
-        const ordered = weaveNewArtists(ranked, NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced);
+        // Хиты — после всех спокойных, даже если артист любимый: очками их не сдвинуть, места любимых артистов идут отдельно
+        const isLast = (x) => Boolean(tg.prof.calmGenres && !ref && isHitTrack(x.tr));
+        const ordered = weaveNewArtists(ranked.filter((x) => !isLast(x)), NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced)
+            .concat(ranked.filter(isLast).map((x) => x.tr));
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
         const firstNeed = quickCount || desiredCount;
         const verified = await verifyByAnalysis(ordered, tg, firstNeed, quickCount ? QUICK_STRICT_MS : VERIFY_LIMIT_MS);
@@ -1789,8 +1814,9 @@
         if (s.nearest) parts.push("под фильтры не прошёл никто — взяты самые близкие");
         else if (s.level === 1) parts.push("фильтры ослаблены");
         else if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
-        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence)) {
+        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence || s.reasons.genre)) {
             const r = [];
+            if (s.reasons.genre) r.push(`рэп ${s.reasons.genre}`);
             if (s.reasons.bpm) r.push(`темп ${s.reasons.bpm}`);
             if (s.reasons.energy) r.push(`энергия ${s.reasons.energy}`);
             if (s.reasons.valence) r.push(`настроение ${s.reasons.valence}`);

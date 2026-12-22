@@ -15,8 +15,15 @@ const sound = (tempo) => ({ track: { tempo, loudness: -14, duration: 200 }, segm
 const later = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
 const CHILL = { mood: "chill", tempo: "slow", sound: "soft", vibe: "calm", batchSize: "32", artistVariety: "1", order: "smart" };
 
-// bpm — темп по метаданным, audio(n, uri) — что скажет анализ
-function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm = () => 75, size = 90 } = {}) {
+// Жанры трека так, как их отдаёт Spotify: protobuf-байты, а не готовый список
+const genres = (list) => {
+    const part = (no, bytes) => Buffer.concat([Buffer.from([no * 8 + 2, bytes.length]), bytes]);
+    const weight = (v) => { const b = Buffer.alloc(5); b[0] = 21; b.writeFloatLE(v, 1); return b; };
+    return { typeUrl: "type.googleapis.com/spotify.descriptorextension.ExtensionDescriptorData", value: Uint8Array.from(Buffer.concat(list.map(([text, w]) => part(1, Buffer.concat([part(1, Buffer.from(text)), weight(w), part(3, Buffer.from([1]))]))))) };
+};
+
+// bpm — темп по метаданным, audio(n, uri) — что скажет анализ, tags(uri) — жанры [[название, вес], …]
+function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm = () => 75, size = 90, tags = () => null } = {}) {
     const w = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only", pretendToBeVisual: true }).window;
     w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (/^create/.test(k) ? () => ({ addColorStop() {} }) : () => {}) });
     const st = { ctx: [], idx: 0, ctxUri: "", ev: [], checks: 0, heard: [] };
@@ -34,7 +41,7 @@ function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm
             PlaylistAPI: { getContents: async () => ({ items: Array.from({ length: size }, (_, i) => song("t" + i)) }) },
             PlayerAPI: { play: async (ctx, _o, o) => { st.ctx = ctx.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; const same = st.ctxUri && st.heard[st.heard.length - 1] === st.ctx[st.idx]; st.ctxUri = ctx.uri; if (same) { w.Spicetify.Player.data.context.uri = ctx.uri; } else cur(); } },
             LibraryAPI: { getTracks: async () => ({ items: [song("lib")], totalLength: 1 }), contains: async () => [false] },
-            MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => [u, { 222: { bpm: bpm(u) }, 95: { energy: 0.3, valence: 0.5 } }])) },
+            MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => [u, { 222: { bpm: bpm(u) }, 95: { energy: 0.3, valence: 0.5 }, 6: tags(u) ? genres(tags(u)) : null }])) },
         },
         GraphQL: { Definitions: {}, Request: async () => ({ data: { artistUnion: { profile: { name: "x" }, relatedContent: { relatedArtists: { items: [] } } } } }) },
         CosmosAsync: { get: async (url) => ({ mediaItems: [{ uri: "spotify:playlist:" + encodeURIComponent(url) }] }) },
@@ -131,6 +138,42 @@ const cases = {
         dislikeArtists(["Back"]);
         nudgeArtists(["Back"], 35, false);
         check("«Больше такого» brings the artist back in this preset", s(t, "Back", "chill") === 30, String(s(t, "Back", "chill")));
+    },
+    async genre() {
+        // Рэп-хиты с тем же темпом и громкостью, что у лоу-фая, причём от любимых артистов; четверть — без меток
+        const KINDS = [
+            [["rap", 0.93], ["trap", 0.89], ["chill", 0.55]],
+            [["chill beats", 0.71], ["alternative hip hop", 0.52], ["relaxing", 0.72]],
+            null,
+            [["ambient", 0.96], ["electronic", 0.63]],
+            [["pop", 0.81], ["r&b", 0.63], ["chill", 0.54]],
+            [["chill beats", 0.55], ["chill", 0.62]],
+        ];
+        const tags = (uri) => KINDS[num(uri) % 6];
+        const kinds = (t) => { const c = [0, 0, 0, 0, 0, 0]; t.ws.queuedUris.forEach((u) => c[num(u) % 6]++); return c; };
+        const run = async (o = {}) => {
+            const t = boot({ tags, audio: () => later(5, loud(75, "calm")), ...o });
+            for (let i = 0; i < 90; i++) if (i % 6 === 0 || i % 6 === 4) t.wave._debug.nudgeArtists(["a-t" + i], 35, false);
+            await t.wave.start(); await settled(t);
+            return t;
+        };
+        const [chill, mix, similar, onlyRap] = await Promise.all([
+            run(), run({ settings: { ...CHILL, mood: "mix" } }),
+            run({ settings: { ...CHILL, expRef: { uri: T("t0"), label: "Rapper" } } }),
+            run({ tags: () => KINDS[0] }),
+        ]);
+        const c = kinds(chill);
+        check("no rap in «Чилл», even by a favourite artist", c[0] === 0 && chill.ws.queuedUris.length === 32, c.join());
+        check("lo-fi beats with a bit of hip hop stay", c[1] > 5, String(c[1]));
+        check("tracks without genres stay too", c[2] > 5, String(c[2]));
+        check("pop hits come only after the calm ones", c[4] === 0, String(c[4]));
+        check("the diagnostics say how much rap was dropped", /отсеяно: рэп 1\d/.test(chill.wave._debug.statsText()), chill.wave._debug.statsText().slice(0, 220));
+        for (let i = 0; i < 27; i++) chill.next();
+        await until(() => chill.ws.queuedUris.length > 34); await settled(chill);
+        check("a refill brings no rap either", chill.ws.queuedUris.length > 34 && kinds(chill)[0] === 0, `${chill.ws.queuedUris.length}: ${kinds(chill).join()}`);
+        check("«Микс» keeps rap", kinds(mix)[0] > 5, kinds(mix).join());
+        check("«Похоже на…» keeps rap: you asked for it", kinds(similar)[0] > 5, kinds(similar).join());
+        check("nothing but rap around: the wave still plays", onlyRap.ws.active && onlyRap.ws.queuedUris.length > 5, String(onlyRap.ws.queuedUris.length));
     },
     async counter() {
         const t = boot({ settings: { ...CHILL, batchSize: "10" }, audio: () => later(5, loud(75, "calm")) });
