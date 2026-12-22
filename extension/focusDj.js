@@ -624,6 +624,23 @@
         const heroControls = document.createElement("div");
         heroControls.className = "sf-fdj-controls";
 
+        // Кнопки таймера создаются один раз, renderHero только показывает нужные и меняет подписи.
+        // Пересоздавать их нельзя: renderHero вызывается из их же onclick, и кнопка пропала бы из окна
+        // раньше, чем клик дойдёт до оверлея Spicetify.PopupModal, а тот закрывает окно, если цель клика
+        // уже не внутри него. Заодно ежесекундный тик не подменяет кнопку под курсором.
+        const makeHeroBtn = (className, text, onClick) => {
+            const btn = document.createElement("button");
+            btn.className = className;
+            btn.textContent = text;
+            btn.onclick = onClick;
+            heroControls.appendChild(btn);
+            return btn;
+        };
+        const startBtn = makeHeroBtn("sf-fdj-btn", "▶ Начать фокус", () => startPomodoroSession("focus"));
+        const pauseBtn = makeHeroBtn("sf-fdj-btn", "⏸ Пауза", () => togglePausePomodoro());
+        const skipBtn = makeHeroBtn("sf-fdj-btn secondary", "☕ К перерыву", () => skipToNextPhase());
+        const stopBtn = makeHeroBtn("sf-fdj-btn danger", "⏹ Стоп", () => stopPomodoroSession());
+
         hero.appendChild(heroLeft);
         hero.appendChild(heroControls);
         container.appendChild(hero);
@@ -646,35 +663,15 @@
             }
 
             heroCycle.textContent = `Завершено сессий фокуса за запуск: ${timerState.completedFocusSessions}`;
-            heroControls.innerHTML = "";
 
-            if (!timerState.active) {
-                const startBtn = document.createElement("button");
-                startBtn.className = "sf-fdj-btn";
-                startBtn.textContent = "▶ Начать фокус";
-                startBtn.onclick = () => startPomodoroSession("focus");
-                heroControls.appendChild(startBtn);
-            } else {
-                const pauseBtn = document.createElement("button");
-                pauseBtn.className = "sf-fdj-btn";
-                pauseBtn.textContent = timerState.paused ? "▶ Продолжить" : "⏸ Пауза";
-                pauseBtn.onclick = () => togglePausePomodoro();
-
-                const skipBtn = document.createElement("button");
-                skipBtn.className = "sf-fdj-btn secondary";
-                skipBtn.textContent =
-                    timerState.phase === "focus" ? "☕ К перерыву" : "🎯 К фокусу";
-                skipBtn.onclick = () => skipToNextPhase();
-
-                const stopBtn = document.createElement("button");
-                stopBtn.className = "sf-fdj-btn danger";
-                stopBtn.textContent = "⏹ Стоп";
-                stopBtn.onclick = () => stopPomodoroSession();
-
-                heroControls.appendChild(pauseBtn);
-                heroControls.appendChild(skipBtn);
-                heroControls.appendChild(stopBtn);
+            startBtn.style.display = timerState.active ? "none" : "";
+            for (const btn of [pauseBtn, skipBtn, stopBtn]) {
+                btn.style.display = timerState.active ? "" : "none";
             }
+            const pauseText = timerState.paused ? "▶ Продолжить" : "⏸ Пауза";
+            if (pauseBtn.textContent !== pauseText) pauseBtn.textContent = pauseText;
+            const skipText = timerState.phase === "focus" ? "☕ К перерыву" : "🎯 К фокусу";
+            if (skipBtn.textContent !== skipText) skipBtn.textContent = skipText;
         }
 
         modalRefreshFn = renderHero;

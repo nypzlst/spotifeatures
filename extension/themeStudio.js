@@ -1432,22 +1432,28 @@
             renderColorChips();
         };
 
+        // Чипы создаются один раз, renderColorChips только переносит «active». Пересоздавать их
+        // по клику нельзя: кликнутый чип пропал бы из окна раньше, чем клик дойдёт до оверлея
+        // Spicetify.PopupModal, а тот закрывает окно, если цель клика уже не внутри него.
+        const colorChips = COLOR_PRESETS.map((pr) => {
+            const chip = document.createElement("button");
+            chip.className = "sf-ts-color-chip";
+            chip.textContent = pr.label;
+            chip.onclick = () => {
+                settings.colorPreset = pr.id;
+                saveSettings();
+                applyCssVariables();
+                renderColorChips();
+            };
+            colorsRow.appendChild(chip);
+            return chip;
+        });
+        colorsRow.appendChild(colorPicker);
+
         function renderColorChips() {
-            colorsRow.innerHTML = "";
-            for (const pr of COLOR_PRESETS) {
-                const chip = document.createElement("button");
-                chip.className =
-                    "sf-ts-color-chip" + (settings.colorPreset === pr.id ? " active" : "");
-                chip.textContent = pr.label;
-                chip.onclick = () => {
-                    settings.colorPreset = pr.id;
-                    saveSettings();
-                    applyCssVariables();
-                    renderColorChips();
-                };
-                colorsRow.appendChild(chip);
-            }
-            colorsRow.appendChild(colorPicker);
+            COLOR_PRESETS.forEach((pr, i) => {
+                colorChips[i].classList.toggle("active", settings.colorPreset === pr.id);
+            });
         }
 
         renderColorChips();

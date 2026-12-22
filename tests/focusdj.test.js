@@ -1,6 +1,9 @@
-// Harness: extracts fadeVolumeTo + switchMusicForPhase from focusDj.js and runs them with stubs.
+// Harness: extracts fadeVolumeTo + switchMusicForPhase from focusDj.js and runs them with stubs;
+// then loads the whole extension in jsdom and clicks the timer buttons inside its window.
 // Usage: node focusdj.test.js <path-to-focusDj.js>
 const fs = require("fs");
+const { JSDOM } = require("jsdom");
+const { createPopupModal } = require("./popup_modal_mock");
 const src = fs.readFileSync(process.argv[2], "utf8");
 const start = src.indexOf("    async function fadeVolumeTo(");
 const end = src.indexOf("    function startPomodoroSession(");
@@ -47,6 +50,67 @@ async function scenario(userVolume, source) {
     return { max: Math.max(...log), final: vol };
 }
 
+// Окно фокус-диджея (Spicetify.PopupModal, мок как настоящий): кнопки таймера внутри окна не должны его закрывать
+async function modalScenario() {
+    const dom = new JSDOM("<!doctype html><head></head><body></body>", { runScripts: "outside-only" });
+    const w = dom.window;
+    const modal = createPopupModal(w);
+    const played = [];
+    const store = {
+        "sf:focusDjSettings_v1": JSON.stringify({
+            focusMinutes: 25, breakMinutes: 5, focusSource: "spotify:playlist:F", breakSource: "spotify:playlist:B",
+            smoothFade: false, soundChime: false, enableShuffle: false,
+        }),
+    };
+    w.SFCore = { gql: { searchPlaylists: async () => [] } };
+    w.Spicetify = {
+        Player: {
+            data: {}, getVolume: () => 0.5, setVolume() {}, isPlaying: () => true, pause() {}, setShuffle() {},
+            getProgress: () => 0, playUri: async (uri) => { played.push(uri); },
+        },
+        Platform: { RootlistAPI: { getContents: async () => ({ items: [] }) }, PlayerAPI: {} },
+        PopupModal: modal.api,
+        LocalStorage: { get: (k) => store[k] ?? null, set: (k, v) => { store[k] = v; } },
+        GraphQL: {},
+        Topbar: { Button: function () {} },
+        showNotification() {},
+    };
+    w.eval(src);
+    await (w.__sfHub || []).find((x) => x.id === "focus").open();
+    const root = modal.main();
+    check("Focus DJ: окно открыто", modal.isOpen() && /Фокус-диджей/.test(modal.title));
+    const shown = () => [...root.querySelectorAll(".sf-fdj-controls button")].filter((b) => b.style.display !== "none");
+    const labels = () => shown().map((b) => b.textContent).join(" | ");
+    const press = async (text) => {
+        const b = shown().find((x) => x.textContent.includes(text));
+        if (!b) return false;
+        b.click();
+        await modal.settle();
+        return true;
+    };
+    const clock = () => root.querySelector(".sf-fdj-clock").textContent;
+
+    check("до запуска: одна кнопка «Начать фокус»", labels() === "▶ Начать фокус", labels());
+    await press("Начать фокус");
+    check("«Начать фокус» не закрывает окно", modal.isOpen() && modal.hidden === 0, `hidden=${modal.hidden}`);
+    check("фокус запущен: пауза / к перерыву / стоп, музыка фокуса", labels() === "⏸ Пауза | ☕ К перерыву | ⏹ Стоп" && clock() === "25:00" && played.join() === "spotify:playlist:F", `${labels()} · ${clock()} · ${played.join()}`);
+    await press("Пауза");
+    check("«Пауза» не закрывает окно", modal.isOpen() && modal.hidden === 0, `hidden=${modal.hidden}`);
+    check("на паузе: кнопка «Продолжить»", labels().startsWith("▶ Продолжить") && /На паузе/.test(root.textContent), labels());
+    await press("Продолжить");
+    check("«Продолжить» не закрывает окно, снова «Пауза»", modal.isOpen() && modal.hidden === 0 && labels().startsWith("⏸ Пауза"), labels());
+    await press("К перерыву");
+    check("«К перерыву» не закрывает окно", modal.isOpen() && modal.hidden === 0, `hidden=${modal.hidden}`);
+    check("перерыв: часы 05:00, кнопка «К фокусу», музыка перерыва", clock() === "05:00" && labels().includes("🎯 К фокусу") && played[1] === "spotify:playlist:B", `${labels()} · ${clock()} · ${played.join()}`);
+    await press("Стоп");
+    check("«Стоп» не закрывает окно", modal.isOpen() && modal.hidden === 0, `hidden=${modal.hidden}`);
+    check("остановлен: снова только «Начать фокус»", labels() === "▶ Начать фокус" && clock() === "25:00", `${labels()} · ${clock()}`);
+    const before = { open: modal.isOpen(), hidden: modal.hidden };
+    root.querySelector(".sf-fdj-presets button").click(); // 25 / 5: перерисовывает часы, сам чип остаётся
+    await modal.settle();
+    check("пресет времени не закрывает окно", modal.isOpen() === before.open && modal.hidden === before.hidden);
+}
+
 (async () => {
     for (const v of [0.05, 0.02, 0.0, 0.3]) {
         const r = await scenario(v, "spotify:playlist:X");
@@ -54,6 +118,7 @@ async function scenario(userVolume, source) {
         const p = await scenario(v, "__pause__");
         check(`pause-on-break @ ${v * 100}%: never louder than user, ends at user volume`, p.max <= v + 1e-9 && Math.abs(p.final - v) < 1e-9, `max=${p.max.toFixed(3)} final=${p.final.toFixed(3)}`);
     }
+    await modalScenario();
     console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
     process.exit(failures ? 1 : 0);
 })();

@@ -2,6 +2,7 @@
 // Usage: node dedup.test.js <path-to-smartDeduplicator.js>
 const fs = require("fs");
 const { JSDOM } = require("jsdom");
+const { createPopupModal } = require("./popup_modal_mock");
 
 const src = fs.readFileSync(process.argv[2], "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -18,7 +19,7 @@ function track(id, name, dur, uid) {
 function setup({ playlists, getContents, remove, add }) {
     const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
     const w = dom.window;
-    const ctx = { menuCb: null, removeCalls: [], addCalls: [] };
+    const ctx = { menuCb: null, removeCalls: [], addCalls: [], modal: createPopupModal(w) };
     w.Spicetify = {
         Platform: {
             PlaylistAPI: {
@@ -29,7 +30,7 @@ function setup({ playlists, getContents, remove, add }) {
             RootlistAPI: { getContents: async () => ({ items: playlists.map((p) => ({ type: "playlist", uri: p.uri, name: p.name })) }) },
             LibraryAPI: { getTracks: async () => ({ items: [], totalLength: 0 }), remove: async (o) => ctx.removeCalls.push({ uri: "liked", chunk: o.uris }) },
         },
-        PopupModal: { display: ({ content }) => w.document.body.appendChild(content), hide: () => {} },
+        PopupModal: ctx.modal.api, // как настоящий: закрывается, если кликнутое пропало из окна
         ContextMenu: { Item: function (n, cb) { ctx.menuCb = cb; this.register = () => {}; } },
         Topbar: { Button: function () {} },
         URI: { isPlaylistV1OrV2: (u) => /^spotify:playlist:/.test(u) },
@@ -74,6 +75,7 @@ async function waitFor(fn, ms = 3000) {
         const removedFromB = ctx.removeCalls.filter((c) => c.uri === B).flatMap((c) => c.chunk.map((r) => r.uid));
         const wrong = ctx.removeCalls.some((c) => c.chunk.some((r) => (r.uid || "").startsWith("a")));
         check("race: clean removes only B's own duplicate row", removedFromB.join() === "b2" && !wrong, JSON.stringify(ctx.removeCalls));
+        check("race: window stays open through scan, playlist switch and clean", ctx.modal.isOpen() && ctx.modal.hidden === 0, `hidden=${ctx.modal.hidden}`);
     }
 
     // ---- Test 2: API ignores offset (returns same page forever) ----
