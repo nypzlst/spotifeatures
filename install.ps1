@@ -205,7 +205,7 @@ try {
 
 try {
     $action = New-ScheduledTaskAction -Execute $installedTrayExe -WorkingDirectory $trayInstallDir
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 5
     Register-ScheduledTask -TaskName "SpotifyQuickAddTray" -Action $action -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName "SpotifyQuickAddTray"
 } catch {

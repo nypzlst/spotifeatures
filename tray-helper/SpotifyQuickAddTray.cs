@@ -31,12 +31,29 @@ namespace SpotifyQuickAdd
                     return;
                 }
 
+                RaisePrioritySafe();
                 SetProcessDPIAwareSafe();
                 EnableModernTlsSafe();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayAppContext(args));
             }
+        }
+
+        // Планировщик Windows запускает задачи с приоритетом ниже обычного: рядом с игрой на полном
+        // процессоре хоткей и HUD ждали бы своей очереди. Его же наследуют программы, которые запускает агент.
+        private static void RaisePrioritySafe()
+        {
+            try
+            {
+                using (Process me = Process.GetCurrentProcess())
+                {
+                    if (me.PriorityClass == ProcessPriorityClass.BelowNormal || me.PriorityClass == ProcessPriorityClass.Idle)
+                        me.PriorityClass = ProcessPriorityClass.Normal;
+                }
+                Thread.CurrentThread.Priority = ThreadPriority.Normal;
+            }
+            catch { }
         }
 
         [DllImport("user32.dll")]
@@ -931,7 +948,7 @@ namespace SpotifyQuickAdd
                 _phase = 1;
                 _phaseStart = DateTime.UtcNow.AddMilliseconds(-_alpha * FadeInMs);
             }
-            else
+            else if (_phase == 2) // при _phase == 1 карточка доплывёт сама: иначе застыла бы полупрозрачной
             {
                 _phase = 2;
                 _phaseStart = DateTime.UtcNow;
@@ -1547,7 +1564,8 @@ namespace SpotifyQuickAdd
             string payload = _json.Serialize(new Dictionary<string, object>
             {
                 { "seq", seq },
-                { "action", action }
+                { "action", action },
+                { "sentAt", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds }
             });
 
             if (BroadcastWebSocket(payload))
@@ -2060,6 +2078,7 @@ namespace SpotifyQuickAdd
 
         private readonly string _exeDir;
         private string _targetPlaylistName = "";
+        private Dictionary<string, object> _lastState; // что играет — чтобы ответить на F7, не дожидаясь Spotify
 
         private void WriteLog(string line)
         {
@@ -2370,15 +2389,51 @@ namespace SpotifyQuickAdd
             }
 
             _server.SendCommand(action);
+            if (action == "quick_add") ShowAdding();
+        }
+
+        // Нажатие видно сразу, даже если Spotify под нагрузкой ответит не скоро
+        private void ShowAdding()
+        {
+            ShowHud(BuildAddingHud(_lastState, _targetPlaylistName), true, 8000);
+        }
+
+        internal static HudData BuildAddingHud(Dictionary<string, object> state, string playlist)
+        {
+            var d = new HudData();
+            d.Kind = "music";
+            d.Header = !string.IsNullOrEmpty(playlist) ? "Добавляю в «" + playlist + "»…" : "Добавляю…";
+            d.Title = GetStr(state, "title");
+            d.Artist = GetStr(state, "artist");
+            d.Album = GetStr(state, "album");
+            if (string.IsNullOrEmpty(d.Title)) d.Title = GetStr(state, "currentTrack");
+            if (string.IsNullOrEmpty(d.Title)) d.Title = "Текущий трек";
+            d.CoverUrl = GetStr(state, "cover");
+            d.Accent = Color.FromArgb(56, 189, 248);
+            return d;
+        }
+
+        // Сколько шло добавление по шагам: ожидание Spotify, проверка на повтор, запись
+        internal static string FormatTimings(Dictionary<string, object> msg)
+        {
+            var sb = new StringBuilder();
+            string[] keys = { "waitMs", "checkMs", "addMs" };
+            foreach (string key in keys)
+            {
+                int ms = GetInt(msg, key, -1);
+                if (ms >= 0) sb.Append(' ').Append(key).Append('=').Append(ms);
+            }
+            return sb.ToString();
         }
 
         private void HandlePluginMessage(Dictionary<string, object> msg)
         {
             string type = GetStr(msg, "type");
-            WriteLog("PluginMsg type=" + type + " status=" + GetStr(msg, "status") + " playlist=" + GetStr(msg, "playlist") + " track=" + GetStr(msg, "track") + " msg=" + GetStr(msg, "message") + " cur=" + GetStr(msg, "currentTrack"));
+            WriteLog("PluginMsg type=" + type + " status=" + GetStr(msg, "status") + " playlist=" + GetStr(msg, "playlist") + " track=" + GetStr(msg, "track") + " msg=" + GetStr(msg, "message") + " cur=" + GetStr(msg, "currentTrack") + FormatTimings(msg));
             if (type == "state")
             {
                 _targetPlaylistName = GetStr(msg, "playlist");
+                _lastState = msg;
                 string stateCover = GetStr(msg, "cover");
                 if (CoverArtCache.IsAllowedCoverUrl(stateCover))
                 {
@@ -2405,6 +2460,7 @@ namespace SpotifyQuickAdd
                 string status = GetStr(msg, "status");
                 string playlist = GetStr(msg, "playlist");
                 string message = GetStr(msg, "message");
+                if (status == "busy") return; // F7 нажали ещё раз, пока трек добавляется: «Добавляю…» уже на экране
 
                 if (!string.IsNullOrEmpty(playlist))
                 {

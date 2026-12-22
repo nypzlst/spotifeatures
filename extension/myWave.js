@@ -2697,11 +2697,7 @@
             if (targetUri && targetUri.includes(":playlist:")) {
                 const playlistApi = Spicetify.Platform.PlaylistAPI;
                 try {
-                    const contents = await playlistApi.getContents(targetUri);
-                    const exists = (contents?.items || []).some(
-                        (r) => r?.uri === item.uri || r?.track?.uri === item.uri
-                    );
-                    if (exists) {
+                    if (await Core.playlist.has(targetUri, item.uri)) {
                         waveState.inTargetUris.add(item.uri);
                         Spicetify.showNotification?.(`Уже есть в «${targetName}»`);
                         return;

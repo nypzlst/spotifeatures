@@ -103,6 +103,41 @@ function makeWorld(opts = {}) {
         t.w.Spicetify.GraphQL.Definitions.searchTracks = { name: "native" };
         check("native definition preferred", (await C.gql.def("searchTracks")).name === "native");
     }
+    // --- «есть ли трек в плейлисте»
+    {
+        const P = "spotify:playlist:p";
+        const uri = (i) => "spotify:track:t" + i;
+        const run = async (over = {}, size = 3000) => {
+            const t = makeWorld();
+            const rows = Array.from({ length: size }, (_, i) => ({ uri: uri(i) }));
+            const calls = { full: 0, small: 0, item: 0 };
+            t.w.Spicetify.Platform.PlaylistAPI = {
+                getContents: async (_, o) => { if (o?.limit) calls.small++; else calls.full++; return { items: rows.slice(0, o?.limit || size) }; },
+                getItem: async (_, u) => { calls.item++; return rows.find((r) => r.uri === u) || null; },
+                ...over,
+            };
+            return { has: (u) => t.w.SFCore.playlist.has(P, u), warm: () => t.w.SFCore.playlist.warm(P), calls, rows };
+        };
+        const a = await run();
+        check("playlist.has: finds a track in the middle, misses a foreign one", (await a.has(uri(2500))) === true && (await a.has(uri(9999))) === false);
+        check("…and never loads the whole playlist", a.calls.full === 0 && a.calls.small === 1, JSON.stringify(a.calls));
+        a.rows.push({ uri: uri(9999) });
+        check("…a track added a moment ago is seen", (await a.has(uri(9999))) === true);
+        const w = await run();
+        await w.warm();
+        const before = w.calls.item;
+        await w.has(uri(1));
+        check("warmed up: one lookup per question", w.calls.item === before + 1 && w.calls.small === 1, JSON.stringify(w.calls));
+        const old = await run({ getItem: undefined });
+        check("no getItem in Spotify: reads the playlist", (await old.has(uri(7))) === true && (await old.has(uri(9999))) === false && old.calls.full === 2);
+        const liar = await run({ getItem: async () => null });
+        check("getItem finds nothing at all: isn't trusted", (await liar.has(uri(7))) === true && liar.calls.full === 1);
+        let n = 0;
+        const broken = await run({ getItem: async (_, u) => { if (++n > 1) throw new Error("boom"); return { uri: u }; } });
+        check("getItem breaks later: reads the playlist", (await broken.has(uri(7))) === true && broken.calls.full === 1);
+        const empty = await run({}, 0);
+        check("empty playlist", (await empty.has(uri(1))) === false);
+    }
     // --- метаданные
     {
         const t = makeWorld({ metaRejectFull: true });

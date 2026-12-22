@@ -703,6 +703,38 @@
         window.addEventListener("unhandledrejection", (e) => logPush("error", ["unhandled promise: ", e.reason instanceof Error ? e.reason : String(e.reason)]));
     }
 
+    // «Есть ли трек в плейлисте» — точечным запросом PlaylistAPI.getItem. getContents ради одного ответа грузит
+    // весь плейлист с названиями и альбомами: на большом плейлисте и занятом компьютере это секунды.
+    // Запросу верим только после проверки: он должен найти трек, который в плейлисте точно есть.
+    const lookupChecks = new Map(); // playlistUri -> Promise<boolean>
+    function playlistLookupWorks(playlistUri) {
+        const api = Spicetify.Platform?.PlaylistAPI;
+        if (typeof api?.getItem !== "function") return Promise.resolve(false);
+        let check = lookupChecks.get(playlistUri);
+        if (!check) {
+            check = (async () => {
+                const page = await api.getContents(playlistUri, { offset: 0, limit: 5 });
+                const known = (page?.items || []).find((r) => String(r?.uri || "").startsWith("spotify:track:"));
+                if (!known) { lookupChecks.delete(playlistUri); return false; } // пустой: проверим, когда что-то появится
+                return Boolean(await api.getItem(playlistUri, known.uri));
+            })().catch(() => { lookupChecks.delete(playlistUri); return false; });
+            lookupChecks.set(playlistUri, check);
+        }
+        return check;
+    }
+    async function playlistHas(playlistUri, trackUri) {
+        const api = Spicetify.Platform.PlaylistAPI;
+        if (await playlistLookupWorks(playlistUri)) {
+            try {
+                return Boolean(await api.getItem(playlistUri, trackUri));
+            } catch (_) {
+                lookupChecks.delete(playlistUri);
+            }
+        }
+        const items = (await api.getContents(playlistUri))?.items;
+        return Array.isArray(items) && items.some((r) => r?.uri === trackUri || r?.track?.uri === trackUri);
+    }
+
     window.SFCore = {
         version: 1, // версия API ядра для расширений
         release: "1.8.0", // версия SpotiFeatures — совпадает с package.json (проверяет tests/check-syntax.js)
@@ -712,6 +744,7 @@
         log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },
         meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics, descriptors, vocalShare },
         audio: { analysis },
+        playlist: { has: playlistHas, warm: playlistLookupWorks },
         health: {
             run: runChecks,
             list,
