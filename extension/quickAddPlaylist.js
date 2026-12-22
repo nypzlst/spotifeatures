@@ -847,7 +847,10 @@
                 row.onclick = () => {
                     setTargetPlaylist(pl.uri, pl.name);
                     renderCurrentTarget();
-                    renderPlaylistItems(searchInput.value);
+                    // Список перерисовываем после клика: иначе кликнутая строка пропала бы из окна раньше,
+                    // чем клик дойдёт до оверлея Spicetify.PopupModal, а тот закрывает окно, если цель
+                    // клика уже не внутри него.
+                    setTimeout(() => renderPlaylistItems(searchInput.value), 0);
                     Spicetify.showNotification(`⚡ Целевой плейлист: «${pl.name}»`);
                 };
                 listEl.appendChild(row);

@@ -3,6 +3,7 @@
 // Параллельно не больше 4: под большой нагрузкой анализ в mywave_exp упирается в таймауты.
 "use strict";
 const { spawn } = require("child_process");
+const fs = require("fs");
 const path = require("path");
 
 const root = path.join(__dirname, "..");
@@ -34,9 +35,12 @@ const TESTS = {
     "mywave_three": [ext("myWave.js")],
     "mywave_transport": [ext("myWave.js")],
     "mywave_wider": [ext("myWave.js")],
+    "popup_modal": [],
+    "quickadd_modal": [ext("quickAddPlaylist.js")],
     "splitter_core": [extDir],
     "stats": [ext("listeningStats.js")],
     "theme_layers": [ext("themeStudio.js"), ext("sfCore.js")],
+    "theme_modal": [ext("themeStudio.js")],
     "wincontrols": [ext("themeStudio.js"), ext("myWave.js")],
     "ytm_inbox": [ext("ytmInbox.js")],
 };
@@ -47,8 +51,11 @@ const DIR_READS = { core: ["sfCore.js", "settingsCenter.js"], splitter_core: ["s
 function testsForChanged(files) {
     const base = files.map((f) => path.basename(f));
     if (base.includes("sfCore.js") || base.includes("run.js") || base.includes("package.json")) return Object.keys(TESTS);
+    // Общие моки тестов (tests/*_mock.js): запускаем тесты, которые их подключают
+    const mocks = base.filter((b) => b.endsWith("_mock.js")).map((b) => `./${b.slice(0, -3)}"`);
+    const usesMock = (n) => mocks.length > 0 && mocks.some((m) => fs.readFileSync(path.join(__dirname, `${n}.test.js`), "utf8").includes(m));
     return Object.keys(TESTS).filter((n) => {
-        if (base.includes(`${n}.test.js`)) return true;
+        if (base.includes(`${n}.test.js`) || usesMock(n)) return true;
         const reads = DIR_READS[n] || TESTS[n].map((a) => path.basename(a));
         return reads.some((r) => base.includes(r));
     });
