@@ -246,55 +246,76 @@
         return { energy: Math.min(1, total / scale), bassRatio: low / total, highRatio: high / total };
     }
 
-    // Жанры и настроения трека (TRACK_DESCRIPTOR). Сам Spotify их не расшифровывает и отдаёт байты protobuf
-    // { typeUrl, value }: список меток { 1: название, 2: вес 0..1, … }. Отсюда — [{ text, weight }]
+    // Часть данных о треке Spotify сам не расшифровывает и отдаёт байты protobuf { typeUrl, value }.
+    // onField(номер, тип, начало, конец) — для каждого поля с содержимым (тип 2 — строка/байты, 5 — float)
+    function protoBytes(raw) {
+        const bytes = raw?.value;
+        if (!bytes || typeof bytes !== "object" || !(bytes.length > 0)) return null;
+        return bytes.buffer && bytes.subarray ? bytes : Uint8Array.from(bytes);
+    }
+    function protoFields(view, p, end, onField) {
+        const varint = () => {
+            let v = 0, shift = 1;
+            for (;;) {
+                if (p >= end) throw new Error("обрыв");
+                const b = view[p++];
+                v += (b & 127) * shift;
+                if (b < 128) return v;
+                shift *= 128;
+            }
+        };
+        while (p < end) {
+            const key = varint();
+            const type = key & 7;
+            if (type === 0) { varint(); continue; }
+            if (type !== 1 && type !== 2 && type !== 5) throw new Error("неизвестное поле");
+            const len = type === 2 ? varint() : type === 5 ? 4 : 8;
+            if (p + len > end) throw new Error("обрыв");
+            onField(Math.floor(key / 8), type, p, p + len);
+            p += len;
+        }
+    }
+
+    // Жанры и настроения трека (TRACK_DESCRIPTOR): список меток { 1: название, 2: вес 0..1, … } → [{ text, weight }]
     function descriptors(raw) {
         try {
             const tag = (text, weight) => ({ text: String(text || "").trim().toLowerCase(), weight: Number(weight) || 0 });
             if (Array.isArray(raw?.descriptors)) return raw.descriptors.map((d) => tag(d?.text, d?.weight)).filter((d) => d.text);
-            const bytes = raw?.value;
-            if (!bytes || typeof bytes !== "object" || !(bytes.length > 0)) return [];
-            const view = Uint8Array.from(bytes);
-            const varint = (p) => {
-                let v = 0, shift = 1;
-                for (;;) {
-                    if (p >= view.length) throw new Error("обрыв");
-                    const b = view[p++];
-                    v += (b & 127) * shift;
-                    if (b < 128) return [v, p];
-                    shift *= 128;
-                }
-            };
-            const fields = (p, end, onField) => {
-                while (p < end) {
-                    let key, len;
-                    [key, p] = varint(p);
-                    const type = key & 7;
-                    if (type === 0) [, p] = varint(p);
-                    else {
-                        if (type === 2) [len, p] = varint(p);
-                        else if (type === 5) len = 4;
-                        else if (type === 1) len = 8;
-                        else throw new Error("неизвестное поле");
-                        if (p + len > end) throw new Error("обрыв");
-                        onField(Math.floor(key / 8), type, p, p + len);
-                        p += len;
-                    }
-                }
-            };
+            const view = protoBytes(raw);
+            if (!view) return [];
             const out = [];
-            fields(0, view.length, (no, type, from, to) => {
+            protoFields(view, 0, view.length, (no, type, from, to) => {
                 if (no !== 1 || type !== 2) return;
                 let text = "", weight = 0;
-                fields(from, to, (n, t, a, b) => {
+                protoFields(view, from, to, (n, t, a, b) => {
                     if (n === 1 && t === 2) text = String.fromCharCode(...view.subarray(a, b)); // названия — латиницей
-                    else if (n === 2 && t === 5) weight = new DataView(view.buffer, a, 4).getFloat32(0, true);
+                    else if (n === 2 && t === 5) weight = new DataView(Uint8Array.from(view.subarray(a, b)).buffer).getFloat32(0, true);
                 });
                 if (text) out.push(tag(text, weight));
             });
             return out;
         } catch (_) {
             return []; // формат поменялся — жанров просто нет
+        }
+    }
+
+    // Сколько в треке вокала (VOCAL_ACTIVITY): 0..1 — доля времени, где слышен голос; null — данных нет.
+    // Внутри — кривая ~70 точек в секунду (поле 5): 13–14 — голоса нет, 64 и выше — есть
+    const VOICE_LEVEL = 64;
+    function vocalShare(raw) {
+        try {
+            const view = protoBytes(raw);
+            if (!view) return null;
+            let share = null;
+            protoFields(view, 0, view.length, (no, type, from, to) => {
+                if (no !== 5 || type !== 2 || to === from) return;
+                let voiced = 0;
+                for (let i = from; i < to; i++) if (view[i] >= VOICE_LEVEL) voiced++;
+                share = voiced / (to - from);
+            });
+            return share;
+        } catch (_) {
+            return null;
         }
     }
 
@@ -408,10 +429,15 @@
                 if (!metaApi()) return ["fail", "нет MetadataExtensionsAPI"];
                 const uri = Spicetify.Player?.data?.item?.uri || "";
                 if (!uri.startsWith("spotify:track:")) return ["skip", "включи любой трек, чтобы проверить"];
-                const resp = await fetchExtensions([uri], [EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS]);
+                const resp = await fetchExtensions([uri], [EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS, EXT.TRACK_DESCRIPTOR, EXT.VOCAL_ACTIVITY]);
                 const d = resp[uri];
                 if (!d) return ["fail", "Spotify не вернул данные о треке"];
                 if (!d[EXT.AUDIO_ATTRIBUTES_V2] && !d[EXT.THREEBAND_WAVEFORMS]) return ["warn", "данные пришли в незнакомом виде"];
+                // Расшифровываем сами: если формат сменится, фильтры волны молча перестанут работать — лучше сказать
+                const unread = [];
+                if (protoBytes(d[EXT.TRACK_DESCRIPTOR]) && !descriptors(d[EXT.TRACK_DESCRIPTOR]).length) unread.push("жанры и настроение");
+                if (protoBytes(d[EXT.VOCAL_ACTIVITY]) && vocalShare(d[EXT.VOCAL_ACTIVITY]) === null) unread.push("вокал");
+                if (unread.length) return ["warn", `не читаются: ${unread.join(", ")} — фильтры Моей волны неточны`];
                 return ["ok", ""];
             },
         },
@@ -684,7 +710,7 @@
         gql: { hashes, def, defFrom, search, searchPlaylists, entity, relatedArtists, trackName, FALLBACK_HASHES },
         css: { spotifyClasses: spotifyCssClasses, missingClasses: missingCssClasses },
         log: { recent: () => logBuf.slice(), push: (level, ...parts) => logPush(level, parts) },
-        meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics, descriptors },
+        meta: { EXT, api: metaApi, fetch: fetchExtensions, waveformMetrics, descriptors, vocalShare },
         audio: { analysis },
         health: {
             run: runChecks,

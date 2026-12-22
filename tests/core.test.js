@@ -71,7 +71,7 @@ function makeWorld(opts = {}) {
                     metaCalls.push(reqs);
                     if (opts.metaRejectFull && reqs[0].length > 3) throw new Error("unsupported ext");
                     const out = {};
-                    for (const r of reqs) out[r[0]] = { 222: { bpm: 128 }, 237: { lows: [1], mids: [1], highs: [1] } };
+                    for (const r of reqs) out[r[0]] = { 222: { bpm: 128 }, 237: { lows: [1], mids: [1], highs: [1] }, ...opts.metaExtra };
                     return out;
                 },
             },
@@ -124,6 +124,20 @@ function makeWorld(opts = {}) {
         check("descriptors: lo-fi track", lofi.map((d) => d.text).join() === "beats,relaxing,chill,chill beats", JSON.stringify(lofi));
         check("descriptors: ready list, junk and nothing", C.meta.descriptors({ descriptors: [{ text: "Phonk", weight: 0.9 }] })[0].text === "phonk"
             && [null, undefined, {}, { value: null }, { value: Uint8Array.from([10, 200, 1, 2]) }, { value: Uint8Array.from([255, 255]) }, "x"].every((x) => C.meta.descriptors(x).length === 0));
+        // Кривая вокала: заголовок настоящий (22050 Гц, шаг 315), дальше — точки: 13–14 — тихо, от 64 — голос
+        const rawVoice = (points) => { const len = [(points.length & 127) | 128, points.length >> 7]; return { typeUrl: "type.googleapis.com/spotify.playlistmixing.extensions.mixvocalactivity.VocalActivity", value: Uint8Array.from([0x0d, 0x00, 0x44, 0xac, 0x46, 0x10, 0x01, 0x20, 0xbb, 0x02, 0x2a, ...len, ...points]) }; };
+        const curve = (voiced) => Array.from({ length: 1000 }, (_, i) => (i < voiced * 1000 ? 100 : 14));
+        check("vocalShare: song, instrumental", C.meta.vocalShare(rawVoice(curve(0.55))) === 0.55 && C.meta.vocalShare(rawVoice(curve(0))) === 0, String(C.meta.vocalShare(rawVoice(curve(0.55)))));
+        check("vocalShare: junk and nothing -> null", [null, undefined, {}, { hasVocals: true }, { value: Uint8Array.from([255, 255]) }, { value: Uint8Array.from([0x2a, 200, 1, 5]) }].every((x) => C.meta.vocalShare(x) === null));
+        const metaCheck = async (kinds) => {
+            const h = makeWorld({ metaExtra: kinds });
+            await h.w.SFCore.health.run();
+            return h.w.SFCore.health.list().find((x) => x.id === "meta");
+        };
+        const good = await metaCheck({ 6: rawTags("CkMKBWJlYXRzFXzyQD8aARAiJnNwb3RpZnk6Y29uY2VwdDo1N1NiREFBcFpiZWFtVDZqUnRrNDhiKgrQoNC40YLQvNGL"), 218: rawVoice(curve(0.5)) });
+        const odd = await metaCheck({ 6: { typeUrl: "x", value: Uint8Array.from([255, 255]) }, 218: { typeUrl: "x", value: Uint8Array.from([255, 255]) } });
+        check("health: genres and vocals are read", good.status === "ok", JSON.stringify(good));
+        check("health: unknown format is reported", odd.status === "warn" && /жанры и настроение, вокал/.test(odd.detail), JSON.stringify(odd));
         check("collectStrings filters uris/urls", C.utils.collectStrings({ a: ["Phonk", "spotify:x", "http://y", "x"], b: { c: "Drift" } }).join() === "phonk,drift");
     }
     // --- аудио-анализ

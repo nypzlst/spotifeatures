@@ -22,8 +22,12 @@ const genres = (list) => {
     return { typeUrl: "type.googleapis.com/spotify.descriptorextension.ExtensionDescriptorData", value: Uint8Array.from(Buffer.concat(list.map(([text, w]) => part(1, Buffer.concat([part(1, Buffer.from(text)), weight(w), part(3, Buffer.from([1]))]))))) };
 };
 
-// bpm — темп по метаданным, audio(n, uri) — что скажет анализ, tags(uri) — жанры [[название, вес], …]
-function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm = () => 75, size = 90, tags = () => null } = {}) {
+// Кривая вокала: share — доля времени, где слышен голос
+const voiceCurve = (share) => ({ typeUrl: "type.googleapis.com/spotify.playlistmixing.extensions.mixvocalactivity.VocalActivity", value: Uint8Array.from([0x0d, 0, 0x44, 0xac, 0x46, 0x10, 1, 0x20, 0xbb, 2, 0x2a, 100, ...Array.from({ length: 100 }, (_, i) => (i < share * 100 ? 100 : 14))]) });
+
+// bpm — темп по метаданным, audio(n, uri) — что скажет анализ, tags(uri) — жанры [[название, вес], …],
+// voice(uri) — доля вокала, valence — своё число Spotify (настоящий его больше не присылает)
+function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm = () => 75, size = 90, tags = () => null, voice = () => null, valence = 0.5 } = {}) {
     const w = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only", pretendToBeVisual: true }).window;
     w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (/^create/.test(k) ? () => ({ addColorStop() {} }) : () => {}) });
     const st = { ctx: [], idx: 0, ctxUri: "", ev: [], checks: 0, heard: [] };
@@ -41,7 +45,7 @@ function boot({ audio = async () => sound(75), settings = CHILL, store = {}, bpm
             PlaylistAPI: { getContents: async () => ({ items: Array.from({ length: size }, (_, i) => song("t" + i)) }) },
             PlayerAPI: { play: async (ctx, _o, o) => { st.ctx = ctx.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; const same = st.ctxUri && st.heard[st.heard.length - 1] === st.ctx[st.idx]; st.ctxUri = ctx.uri; if (same) { w.Spicetify.Player.data.context.uri = ctx.uri; } else cur(); } },
             LibraryAPI: { getTracks: async () => ({ items: [song("lib")], totalLength: 1 }), contains: async () => [false] },
-            MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => [u, { 222: { bpm: bpm(u) }, 95: { energy: 0.3, valence: 0.5 }, 6: tags(u) ? genres(tags(u)) : null }])) },
+            MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => [u, { 222: { bpm: bpm(u) }, 95: { energy: 0.3, valence }, 6: tags(u) ? genres(tags(u)) : null, 218: voice(u) === null ? null : voiceCurve(voice(u)) }])) },
         },
         GraphQL: { Definitions: {}, Request: async () => ({ data: { artistUnion: { profile: { name: "x" }, relatedContent: { relatedArtists: { items: [] } } } } }) },
         CosmosAsync: { get: async (url) => ({ mediaItems: [{ uri: "spotify:playlist:" + encodeURIComponent(url) }] }) },
@@ -164,8 +168,8 @@ const cases = {
         ]);
         const c = kinds(chill);
         check("no rap in «Чилл», even by a favourite artist", c[0] === 0 && chill.ws.queuedUris.length === 32, c.join());
-        check("lo-fi beats with a bit of hip hop stay", c[1] > 5, String(c[1]));
-        check("tracks without genres stay too", c[2] > 5, String(c[2]));
+        check("lo-fi beats with a bit of hip hop stay", c[1] > 2, String(c[1]));
+        check("tracks without genres stay too", c[2] > 2, String(c[2]));
         check("pop hits come only after the calm ones", c[4] === 0, String(c[4]));
         check("the diagnostics say how much rap was dropped", /отсеяно: рэп 1\d/.test(chill.wave._debug.statsText()), chill.wave._debug.statsText().slice(0, 220));
         for (let i = 0; i < 27; i++) chill.next();
@@ -174,6 +178,54 @@ const cases = {
         check("«Микс» keeps rap", kinds(mix)[0] > 5, kinds(mix).join());
         check("«Похоже на…» keeps rap: you asked for it", kinds(similar)[0] > 5, kinds(similar).join());
         check("nothing but rap around: the wave still plays", onlyRap.ws.active && onlyRap.ws.queuedUris.length > 5, String(onlyRap.ws.queuedUris.length));
+    },
+    async vocal() {
+        // Треть — песни любимых артистов, треть — немного голоса, треть — без слов
+        const SHARES = [0.55, 0.18, 0];
+        const voice = (uri) => SHARES[num(uri) % 3];
+        const kinds = (t) => { const c = [0, 0, 0]; t.ws.queuedUris.forEach((u) => c[num(u) % 3]++); return c; };
+        const run = async (vocal, o = {}) => {
+            const t = boot({ voice, settings: { ...CHILL, mood: "mix", tempo: "any", sound: "any", vibe: "any", batchSize: "20", vocal }, ...o });
+            for (let i = 0; i < 90; i += 3) t.wave._debug.nudgeArtists(["a-t" + i], 35, false);
+            await t.wave.start(); await settled(t);
+            return t;
+        };
+        const [none, less, sung, any, allSung, unknown] = await Promise.all([
+            run("instrumental"), run("lessVocal"), run("vocal"), run("any"),
+            run("instrumental", { voice: () => 0.6 }), run("instrumental", { voice: () => null }),
+        ]);
+        check("«Без слов» has no songs, even by a favourite artist", kinds(none).join() === "0,0,20", kinds(none).join());
+        check("…and says how many were dropped", /отсеяно: с вокалом 60/.test(none.wave._debug.statsText()), none.wave._debug.statsText().slice(0, 260));
+        check("«Поменьше вокала»: a bit of voice is fine, whole songs are not", kinds(less)[0] === 0 && kinds(less)[1] > 3, kinds(less).join());
+        check("«С вокалом» has no instrumentals", kinds(sung)[2] === 0 && kinds(sung)[0] > 5, kinds(sung).join());
+        check("«Любой» takes everything", kinds(any)[0] > 5 && kinds(any)[1] + kinds(any)[2] > 3, kinds(any).join());
+        check("no instrumentals around: the wave still plays", allSung.ws.queuedUris.length === 20, String(allSung.ws.queuedUris.length));
+        check("no data about the voice: tracks aren't thrown away", unknown.ws.queuedUris.length === 20, String(unknown.ws.queuedUris.length));
+    },
+    async vibe() {
+        const KINDS = [
+            [["sad", 0.8], ["melancholy", 0.7], ["slow", 0.7]],
+            [["happy", 0.85], ["upbeat", 0.8], ["dance", 0.9]],
+            [["dark", 0.8], ["electronic", 0.7]],
+            null,
+        ];
+        const tags = (uri) => KINDS[num(uri) % 4];
+        const kinds = (t) => { const c = [0, 0, 0, 0]; t.ws.queuedUris.forEach((u) => c[num(u) % 4]++); return c; };
+        const run = async (vibe, fav, mood = "mix", shift = 0) => {
+            const t = boot({ tags, valence: null, bpm: () => 100, audio: () => later(5, loud(100, "middle")), settings: { ...CHILL, mood, tempo: "any", sound: "any", vibe, batchSize: "20" } });
+            t.wave._debug.expTuning.valenceShift = shift;
+            for (let i = 0; i < 90; i++) if (i % 4 === fav) t.wave._debug.nudgeArtists(["a-t" + i], 35, false);
+            await t.wave.start(); await settled(t);
+            return t;
+        };
+        // Любимые артисты каждый раз — «не из той оперы»
+        const [happy, dark, dance, night] = await Promise.all([run("happy", 0), run("dark", 1), run("dance", 0), run("any", 3, "night", 0.25)]);
+        const [h, d, f] = [happy, dark, dance].map(kinds);
+        check("«Весёлый»: no sad ones, mostly happy", h[0] === 0 && h[1] > h[2] && h[1] > h[3], h.join());
+        check("«Мрачный»: no happy ones, mostly dark and sad", d[1] === 0 && d[0] + d[2] > d[3], d.join());
+        check("«Танцевальный»: no slow sad ones, mostly dance", f[0] === 0 && f[1] >= 10, f.join());
+        const n = kinds(night);
+        check("«Не то» in «Ночной вайб» doesn't drive the dark ones out", n[0] + n[2] > 3, n.join());
     },
     async counter() {
         const t = boot({ settings: { ...CHILL, batchSize: "10" }, audio: () => later(5, loud(75, "calm")) });

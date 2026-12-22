@@ -341,6 +341,7 @@
             danceability: null,
             acousticness: null,
             isInstrumental: null,
+            vocalShare: null,
             isExplicit: t.isExplicit === true || row?.isExplicit === true,
             isPlayable: t.isPlayable !== false && row?.isPlayable !== false,
         };
@@ -626,6 +627,8 @@
         if (tg.energy) misfit += tr.energy !== null ? out(tr.energy, tg.energy, 0.15) : 0.7;
         if (tg.valence) misfit += tr.valence !== null ? out(tr.valence, tg.valence, 0.2) : 0.3;
         if (tg.prof.calmGenres && isRapTrack(tr)) misfit += 3; // радио от рэпа — это рэп, и весь он отсеется
+        if (!vocalFits(tr, tg.vocal) || isWordy(tr, tg.vocal)) misfit += 3;
+        if (againstVibe(tr, tg.vibe)) misfit += 1.5;
         return misfit;
     }
 
@@ -679,7 +682,7 @@
         }
 
         const tg = expTargets(settings);
-        const targeted = Boolean(tg.bpm || tg.energy || tg.valence);
+        const targeted = Boolean(tg.bpm || tg.energy || tg.valence || tg.vocal !== "any" || VIBE_AXIS[tg.vibe]);
         if (targeted && sample.length) {
             try { await expEnrichTracks(sample); } catch (_) {}
             calibrateWaveEnergy(sample);
@@ -789,7 +792,8 @@
             if (tr.isInstrumental === true) score += 45;
             else if (tr.isInstrumental === false) score -= 45;
         } else if (settings.vocal === "lessVocal") {
-            if (tr.isInstrumental === true) score += 22;
+            if (tr.vocalShare !== null) score += 15 - 60 * Math.max(0, Math.min(0.7, tr.vocalShare) - 0.2); // немного голоса — тоже хорошо
+            else if (tr.isInstrumental === true) score += 22;
             else if (tr.isInstrumental === false) score -= 8;
         } else if (settings.vocal === "vocal") {
             if (tr.isInstrumental === false) score += 25;
@@ -913,6 +917,38 @@
     function isHitTrack(tr) {
         return tagWeight(tr, HIT_TAG) >= Math.max(tagWeight(tr, CALM_GENRE_TAG), tagWeight(tr, CALM_TAG)) + 0.2;
     }
+
+    // Настроение, танцевальность и «живость»: своих чисел для них Spotify больше не присылает, поэтому считаем
+    // по меткам: 0.5 — поровну, ближе к 1 — перевешивает первое, ближе к 0 — второе, null — меток нет
+    const HAPPY_TAG = /^(happy|upbeat|funny|happy hardcore|bubblegum pop)$/;
+    const SAD_TAG = /^(sad|melancholy|dark|spooky|angst|angry|moody)$/;
+    const DANCE_TAG = /^(dance|dance pop|club|disco|edm|house|.* house|techno|reggaeton|dancehall|afrobeats)$/;
+    const STILL_TAG = /^(calm|relaxing|soothing|peaceful|tranquil|quiet|gentle|slow|ambient|lullaby)$/;
+    const LIVE_TAG = /^(acoustic|singer-songwriter|folk|.* folk|folk (rock|pop)|classical|classical piano|orchestral|symphony|jazz|smooth jazz|bossa nova|bluegrass|country|americana|a cappella)$/;
+    const SYNTH_TAG = /^(electronic|electronica|electro|electropop|edm|house|.* house|techno|minimal techno|trance|dubstep|drum and bass|synthwave|synthpop|hardstyle|happy hardcore|chillstep)$/;
+    function tagBalance(tr, plus, minus) {
+        const a = tagWeight(tr, plus), b = tagWeight(tr, minus);
+        return a || b ? 0.5 + (a - b) / 2 : null;
+    }
+    // Вайб, которому трек прямо противоречит: грустный — «Весёлому» (злой и тёмный лишь теряет очки: «Энергия» тоже
+    // «Весёлая», а бодрое часто злое), весёлый — «Мрачному», спокойный — «Танцевальному»
+    const VIBE_AXIS = {
+        happy: (tr) => tagWeight(tr, /^(sad|melancholy)$/) > tagWeight(tr, HAPPY_TAG),
+        dark: (tr) => tr.valence !== null && tr.valence > 0.65,
+        dance: (tr) => tr.danceability !== null && tr.danceability < 0.35,
+    };
+    const againstVibe = (tr, vibe) => Boolean(VIBE_AXIS[vibe]?.(tr));
+
+    // Вокал. Доля времени с голосом: у инструментала — до 5% (сэмплы, вздохи), в обычной песне — около половины
+    const WORDLESS_SHARE = 0.05;
+    const SUNG_SHARE = 0.12;
+    const WORDY_SHARE = 0.35;
+    function vocalFits(tr, vocal) {
+        if (vocal === "instrumental") return tr.isInstrumental !== false;
+        if (vocal === "vocal") return tr.isInstrumental !== true;
+        return true;
+    }
+    const isWordy = (tr, vocal) => vocal === "lessVocal" && tr.vocalShare !== null && tr.vocalShare > WORDY_SHARE;
 
     // «Быстрый/медленный» — открытые диапазоны: «Быстрый» = от 130 и выше
     const TEMPO_RANGES = {
@@ -1176,6 +1212,7 @@
         let terms = prof.terms.slice();
         if (settings.tempo === "veryFast" && !terms.length) terms = ["drum and bass", "breakcore", "speed metal"];
         if (settings.tempo === "verySlow" && !terms.length) terms = ["slow jams", "ambient", "downtempo"];
+        const wordless = settings.vocal === "instrumental" ? shuffleArray(["instrumental beats", "instrumental electronic", "instrumental rock", "ambient instrumental"]) : [];
         if (noTaste) {
             // Без вкуса: добавляем запросы по выбранному звучанию/вайбу, а для «Микса» — общие подборки
             const AXIS_TERMS = {
@@ -1185,10 +1222,11 @@
                 calm: ["calm", "peaceful"], epic: ["epic music", "epic"],
             };
             for (const k of [settings.sound, settings.vibe]) for (const t of AXIS_TERMS[k] || []) if (!terms.includes(t)) terms.push(t);
-            if (!terms.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
+            if (!terms.length && !wordless.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
         }
-        if (!terms.length) return [];
+        if (!terms.length && !wordless.length) return [];
         const picked = shuffleArray(terms).slice(0, noTaste ? 5 : 3);
+        if (wordless.length) picked.push(...wordless.slice(0, picked.length ? 1 : 3)); // «Без слов»: в обычных плейлистах такого мало
         const lists = await Promise.all(picked.map((t) => expSearchPlaylists(t, 8)));
         const playlistUris = [];
         for (const l of lists) for (const u of shuffleArray(l.slice(0, 5)).slice(0, noTaste ? 3 : 2)) playlistUris.push(u);
@@ -1236,11 +1274,18 @@
                         tr.highRatio = wm.highRatio;
                     }
                     if (voc && typeof voc === "object" && tr.isInstrumental === null) {
-                        if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
+                        const share = Core.meta.vocalShare(voc);
+                        if (share !== null) {
+                            tr.vocalShare = share;
+                            tr.isInstrumental = share < WORDLESS_SHARE ? true : share >= SUNG_SHARE ? false : null;
+                        } else if (typeof voc.hasVocals === "boolean") tr.isInstrumental = !voc.hasVocals;
                         else if (Array.isArray(voc.segments)) tr.isInstrumental = voc.segments.length === 0;
                     }
                     const tags = Core.meta.descriptors(desc);
                     if (tags.length) tr.tags = tags;
+                    tr.valence = tr.valence ?? tagBalance(tr, HAPPY_TAG, SAD_TAG);
+                    tr.danceability = tr.danceability ?? tagBalance(tr, DANCE_TAG, STILL_TAG);
+                    tr.acousticness = tr.acousticness ?? tagBalance(tr, LIVE_TAG, SYNTH_TAG);
                 }
             }
         }
@@ -1298,11 +1343,12 @@
         else if (expTuning.energyShift > 0) energy = [Math.min(0.9, 0.3 + expTuning.energyShift), 1];
         else if (expTuning.energyShift < 0) energy = [0, Math.max(0.3, 0.8 + expTuning.energyShift)];
         let valence = prof.valence ? prof.valence.slice() : null;
-        if (valence) valence = [clamp01(valence[0] + expTuning.valenceShift), clamp01(valence[1] + expTuning.valenceShift)];
+        // Нижний край «от нуля» не двигаем: иначе несколько «Не то» в «Ночном вайбе» выгнали бы оттуда всё мрачное
+        if (valence) valence = [valence[0] > 0 ? clamp01(valence[0] + expTuning.valenceShift) : 0, clamp01(Math.max(0.2, valence[1] + expTuning.valenceShift))];
         if (settings.sound === "loud") energy = [Math.max(energy ? energy[0] : 0, 0.6), 1];
         if (settings.sound === "soft") energy = [0, Math.min(energy ? energy[1] : 1, 0.55)];
         if (settings.vibe === "calm") energy = [0, Math.min(energy ? energy[1] : 1, 0.5)];
-        return { prof, bpm, energy, valence };
+        return { prof, bpm, energy, valence, vocal: settings.vocal || "any", vibe: settings.vibe };
     }
 
     function expRejectReason(tr, tg, level) {
@@ -1615,7 +1661,7 @@
 
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
         // Сколько тянуть из жанровых плейлистов: «Любимое» — меньше, «Незнакомое» — больше
-        const wantGenre = !ref && (noTaste || prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow");
+        const wantGenre = !ref && (noTaste || prof.terms.length || settings.tempo === "veryFast" || settings.tempo === "verySlow" || settings.vocal === "instrumental");
         const radiosReady = Promise.all(seeds.map(fetchRadioPlaylistForSeed));
         const noRelated = { artists: [], tracks: [] };
         const relatedCount = ref ? RELATED_RADIOS_REF : noTaste || !seeds.length ? 0 : RELATED_RADIOS[settings.familiarity] ?? RELATED_RADIOS.balanced;
@@ -1671,15 +1717,16 @@
 
         const tg = expTargets(settings);
         // Почему треки отсеиваются (для диагностики)
-        const reasons = { bpm: 0, energy: 0, valence: 0, genre: 0 };
-        // «Похоже на…» с рэпером — просьба прямая, её жанром не режем. И пустая волна хуже рэпа
-        if (tg.prof.calmGenres && !ref) {
-            const calm = candidates.filter((t) => !isRapTrack(t));
-            if (calm.length >= Math.min(desiredCount, 5)) {
-                reasons.genre = candidates.length - calm.length;
-                candidates = calm;
-            }
-        }
+        const reasons = { bpm: 0, energy: 0, valence: 0, genre: 0, vocal: 0 };
+        // Убираем совсем, если есть из чего играть: пустая волна хуже рэпа в «Чилле» или пары слов
+        const keepOnly = (reason, fits) => {
+            const left = candidates.filter(fits);
+            if (left.length < Math.min(desiredCount, 5)) return;
+            reasons[reason] = candidates.length - left.length;
+            candidates = left;
+        };
+        if (tg.prof.calmGenres && !ref) keepOnly("genre", (t) => !isRapTrack(t)); // «Похоже на…» с рэпером — просьба прямая
+        keepOnly("vocal", (t) => vocalFits(t, tg.vocal));
         for (const t of candidates) {
             const r = expRejectReason(t, tg, 0);
             if (r) reasons[r]++;
@@ -1705,8 +1752,9 @@
             preArtist.set(a, c + 1);
             ranked.push(x);
         }
-        // Хиты — после всех спокойных, даже если артист любимый: очками их не сдвинуть, места любимых артистов идут отдельно
-        const isLast = (x) => Boolean(tg.prof.calmGenres && !ref && isHitTrack(x.tr));
+        // После всех остальных, даже если артист любимый (очками их не сдвинуть, места любимых артистов идут отдельно):
+        // хиты в «Чилле», сплошной вокал в «Поменьше вокала», грустное в «Весёлом» и так далее
+        const isLast = ({ tr }) => Boolean((tg.prof.calmGenres && !ref && isHitTrack(tr)) || isWordy(tr, tg.vocal) || againstVibe(tr, tg.vibe));
         const ordered = weaveNewArtists(ranked.filter((x) => !isLast(x)), NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced)
             .concat(ranked.filter(isLast).map((x) => x.tr));
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
@@ -1750,6 +1798,7 @@
             level,
             bpm: tg.bpm,
             energy: tg.energy,
+            vocal: tg.vocal,
             ref: ref ? ref.label : "",
             noTaste,
         };
@@ -1814,8 +1863,9 @@
         if (s.nearest) parts.push("под фильтры не прошёл никто — взяты самые близкие");
         else if (s.level === 1) parts.push("фильтры ослаблены");
         else if (s.level === 2) parts.push("фильтры ослаблены, добавлены треки без данных");
-        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence || s.reasons.genre)) {
+        if (s.reasons && (s.reasons.bpm || s.reasons.energy || s.reasons.valence || s.reasons.genre || s.reasons.vocal)) {
             const r = [];
+            if (s.reasons.vocal) r.push(`${s.vocal === "vocal" ? "без слов" : "с вокалом"} ${s.reasons.vocal}`);
             if (s.reasons.genre) r.push(`рэп ${s.reasons.genre}`);
             if (s.reasons.bpm) r.push(`темп ${s.reasons.bpm}`);
             if (s.reasons.energy) r.push(`энергия ${s.reasons.energy}`);
@@ -1842,7 +1892,7 @@
         if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
         const cached = waveState.expTrackInfo.get(uri);
         if (cached && (cached.bpm > 0 || cached.energy !== null)) return cached;
-        const tr = cached || { uri, artists: [], bpm: 0, energy: null, valence: null, isInstrumental: null };
+        const tr = cached || { uri, artists: [], bpm: 0, energy: null, valence: null, danceability: null, acousticness: null, isInstrumental: null, vocalShare: null };
         try { await expEnrichTracks([tr]); } catch (_) {}
         waveState.expTrackInfo.set(uri, tr);
         return tr;
