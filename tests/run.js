@@ -61,7 +61,10 @@ const TESTS = {
 // проверяем и с ней. Тест получает один файл, где ядро waveBrain.js стоит перед myWave.js
 const superDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-super-"));
 const superWave = path.join(superDir, "myWave.js");
-fs.writeFileSync(superWave, fs.readFileSync(ext("waveBrain.js"), "utf8") + "\n" + fs.readFileSync(ext("myWave.js"), "utf8"));
+// «Супер-волна» включается кнопкой, а здесь она включена сразу
+const superSource = fs.readFileSync(ext("myWave.js"), "utf8").replace('engine: "classic",', 'engine: "super",');
+if (!superSource.includes('engine: "super",')) throw new Error("run.js: в myWave.js не нашёлся engine по умолчанию");
+fs.writeFileSync(superWave, fs.readFileSync(ext("waveBrain.js"), "utf8") + "\n" + superSource);
 process.on("exit", () => { try { fs.unlinkSync(superWave); fs.rmdirSync(superDir); } catch (_) {} });
 for (const [n, args] of Object.entries(TESTS)) if (n === "mywave" || n.startsWith("mywave_")) TESTS[`super:${n}`] = [superWave, ...args.slice(1)];
 TESTS["wave_brain"] = [ext("waveBrain.js"), superWave];

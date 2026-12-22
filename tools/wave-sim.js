@@ -3,6 +3,10 @@
 // векторов, которых алгоритм не видит. Обычный и новый подбор получают один и тот же мир и слушателя.
 // Слушатели считаются параллельно (SIM_JOBS процессов). ENGINES — что сравниваем: classic, super, super-like (без признака,
 // см. FEATURES в waveBrain.js), oracle (знает вкус слушателя — потолок для тех же кандидатов).
+// ideal — «Супер-волна» с лучшими весами именно для этого слушателя, подобранными по его настоящему вкусу: потолок обучения.
+// Слушатели разные (PEOPLE=same — почти одинаковые, для них учить нечего): кому-то важен артист, кому-то новизна, настроение, популярность.
+// LEARN=1 — проверка самих весов, почти без шума: на одних и тех же кандидатах (после 60 реакций) сравнивает выбор
+// «16 знакомых + 8 новых» по стартовым, выученным и идеальным весам. Так проверяй любую правку обучения.
 // Это проверка логики, а не обещание: настоящий вкус сложнее. Веса подбирай на одних seed, проверяй на других.
 "use strict";
 const fs = require("fs");
@@ -24,6 +28,7 @@ const JOBS = Math.min(USERS, Number(process.env.SIM_JOBS) || Math.max(1, Math.mi
 // Свои варианты: VARIANTS='{"super+смелее": [["строка в waveBrain.js", "замена"]]}' (и имя — в ENGINES);
 // третьим — другой файл: ["строка", "замена", "myWave.js"]. OLD=папка + вариант old — расширения оттуда (сравнить с прошлой версией)
 const VARIANTS = JSON.parse(process.env.VARIANTS || "{}");
+const SAME = process.env.PEOPLE === "same";
 const probe = [];
 const sources = new Map();
 const source = (f) => sources.get(f) || sources.set(f, new (require("vm").Script)(read(f), { filename: f })).get(f);
@@ -48,6 +53,8 @@ const GENRES = [
 function makeWorld(seed) {
     const r = rng(seed);
     const gv = GENRES.map(() => unit(Array.from({ length: DIM }, () => r.n())));
+    // У настоящего трека Spotify до дюжины меток: жанр, поджанры, настроение. Поджанр — точка рядом с жанром
+    const styles = GENRES.flatMap((G, g) => Array.from({ length: 6 }, (_, k) => ({ name: `${G[0]} ${["wave", "core", "gaze", "classic", "southern", "nu"][k]}`, v: unit(gv[g].map((x) => x + 0.35 * r.n())) })));
     const artists = Array.from({ length: 900 }, (_, i) => {
         const g = Math.floor(r() * GENRES.length), g2 = r() < 0.25 ? Math.floor(r() * GENRES.length) : g;
         return { name: "Artist " + i, uri: "spotify:artist:a" + i, g, g2, pop: r() * r(), v: unit(gv[g].map((x, k) => 0.7 * x + 0.3 * gv[g2][k] + 0.2 * r.n())) };
@@ -56,14 +63,15 @@ function makeWorld(seed) {
     for (const a of artists) for (let k = 0; k < 10; k++) {
         const g = r() < 0.7 ? a.g : a.g2, G = GENRES[g];
         const energy = Math.max(0.03, Math.min(0.97, G[3] + 0.13 * r.n()));
-        const tags = [];
+        const tags = [], v = unit(a.v.map((x) => x + 0.13 * r.n()));
         if (r() > 0.15) {
+            for (const { s, c } of styles.map((s) => ({ s, c: dot(s.v, v) + 0.12 * r.n() })).sort((x, y) => y.c - x.c).slice(0, 2 + Math.floor(r() * 5))) tags.push([s.name, Math.max(0.2, Math.min(0.95, c))]);
             tags.push([r() < 0.1 ? r.pick(GENRES)[0] : G[0], 0.5 + 0.4 * r()]);
             if (r() < 0.6) tags.push([G[1], 0.3 + 0.4 * r()]);
             if (r() < 0.5) tags.push([energy > 0.65 ? "energetic" : energy < 0.35 ? "calm" : r.pick(["happy", "sad", "romantic"]), 0.3 + 0.4 * r()]);
         }
         const uri = `spotify:track:${a.uri.slice(15)}x${k}`;
-        tracks.set(uri, { uri, i: tracks.size + 1, name: `Song ${a.name}-${k}`, a, energy, bpm: Math.round(G[2] * (1 + 0.08 * r.n())), tags, v: unit(a.v.map((x) => x + 0.13 * r.n())), pop: a.pop * (0.4 + 0.6 * r()) });
+        tracks.set(uri, { uri, i: tracks.size + 1, name: `Song ${a.name}-${k}`, a, energy, bpm: Math.round(G[2] * (1 + 0.08 * r.n())), tags, v, pop: a.pop * (0.4 + 0.6 * r()) });
     }
     return { gv, artists, tracks, list: Array.from(tracks.values()), byUri: new Map(artists.map((a) => [a.uri, a])), lists: new Map(), related: new Map() };
 }
@@ -73,16 +81,20 @@ function makeUser(world, seed) {
     while (loved.length < 3) { const g = Math.floor(r() * GENRES.length); if (!loved.includes(g)) loved.push(g); }
     const centers = loved.map((g, i) => ({ v: unit(world.gv[g].map((x) => x + 0.22 * r.n())), w: [1, 0.92, 0.85][i] }));
     // Люди разные: одному важен артист, другому — звучание, третьему — конкретная песня
-    const artistWeight = 0.05 + 0.25 * r(), soundWeight = 0.75 + 0.5 * r(), trackNoise = 0.05 + 0.2 * r();
+    const artistWeight = SAME ? 0.05 + 0.25 * r() : 0.5 * r() ** 1.5, soundWeight = 0.75 + 0.5 * r(), trackNoise = 0.05 + 0.2 * r();
+    const novelty = SAME ? 0 : 0.15 * r.n(), crowd = SAME ? 0 : 0.25 * r.n(), moody = SAME ? 0.12 : 0.35 * r();
+    // Громкость: одному всё равно, другой терпеть не может тихое (или наоборот)
+    const loudness = SAME ? 0 : 0.8 * r.n();
     const artistBias = new Map(world.artists.map((a) => [a.name, artistWeight * r.n()]));
-    const raw = (t) => soundWeight * Math.max(...centers.map((c) => c.w * dot(c.v, t.v))) + artistBias.get(t.a.name) + trackNoise * (noise(seed * 7717, t.i) * 2 - 1);
+    const raw = (t) => soundWeight * Math.max(...centers.map((c) => c.w * dot(c.v, t.v))) + artistBias.get(t.a.name) + crowd * t.pop + loudness * (t.energy - 0.5) + trackNoise * (noise(seed * 7717, t.i) * 2 - 1);
     // Порог свой у каждого: нравится (больше 50%) примерно каждый десятый трек мира
     const all = Float64Array.from(world.list.map(raw)).sort(), bar = all[Math.floor(all.length * 0.9)];
     const taste = (t) => raw(t) - bar + 0.8;
     const ranked = world.list.map((t) => ({ t, u: taste(t) + 0.12 * r.n() })).sort((a, b) => b.u - a.u);
     const library = [];
     while (library.length < 240) { const x = r() < 0.9 ? ranked[Math.floor(r() * r() * 1300)].t : r.pick(world.list); if (!library.includes(x)) library.push(x); }
-    return { centers, taste, library };
+    const known = new Set(library.map((t) => t.a.name)); // новизна — отношение к артистам, которых нет в лайках
+    return { centers, taste: (t) => taste(t) + (known.has(t.a.name) ? 0 : novelty), library, moody };
 }
 
 const taster = (() => { // настоящая computeTaste из «Моей статистики»
@@ -96,7 +108,32 @@ function top(items, n, score) {
     const s = items.map(score), sorted = Float64Array.from(s).sort(), edge = sorted[Math.max(0, sorted.length - n)];
     return items.map((t, i) => ({ t, s: s[i] })).filter((x) => x.s >= edge).sort((a, b) => b.s - a.s).slice(0, n).map((x) => x.t);
 }
-async function run(variant, world, user, seed) {
+// Логистическая регрессия на настоящем вкусе по всем кандидатам — веса, лучше которых для слушателя не бывает
+function idealWeights(rows) {
+    const K = rows[0].length - 1, m = Array.from({ length: K }, (_, k) => avg(rows, (r) => r[k]));
+    const X = rows.map((r) => r.slice(0, K).map((v, k) => (k ? v - m[k] : 1))), y = rows.map((r) => 1 / (1 + Math.exp(-9 * (r[K] - 0.8))));
+    let w = new Array(K).fill(0);
+    for (let it = 0; it < 8; it++) {
+        const A = Array.from({ length: K }, (_, a) => [...Array.from({ length: K }, (_, b) => (a === b ? 1 : 0)), -w[a]]);
+        X.forEach((x, i) => {
+            const p = 1 / (1 + Math.exp(-dot(x, w))), h = p * (1 - p);
+            for (let a = 0; a < K; a++) { A[a][K] += x[a] * (y[i] - p); for (let b = 0; b < K; b++) A[a][b] += h * x[a] * x[b]; }
+        });
+        for (let i = 0; i < K; i++) { const q = A[i][i]; A[i] = A[i].map((v) => v / q); for (let j = 0; j < K; j++) if (j !== i) { const f = A[j][i]; if (f) A[j] = A[j].map((v, k) => v - f * A[i][k]); } }
+        w = w.map((v, i) => v + A[i][K]);
+    }
+    return w;
+}
+function checkWeights(pools) {
+    const like = (u) => 1 / (1 + Math.exp(-9 * (u - 0.8)));
+    const ideal = idealWeights(pools.flatMap((b) => b.items.map((e) => [...e.x, e.u])));
+    const pick = (b, w) => {
+        const best = (fresh, n) => b.items.filter((e) => Boolean(e.fresh) === fresh).map((e) => [dot(e.x, w), e.u]).sort((p, q) => q[0] - p[0]).slice(0, n);
+        return avg([...best(false, 16), ...best(true, 8)], (e) => like(e[1]));
+    };
+    return { start: avg(pools, (b) => pick(b, b.start)), learned: avg(pools, (b) => pick(b, b.learned)), ideal: avg(pools, (b) => pick(b, ideal)), idealWeights: ideal };
+}
+async function run(variant, world, user, seed, ideal = null) {
     const [engine, ...off] = variant.split("+")[0].split("-");
     const from = engine === "old" ? process.env.OLD : DIR;
     const r = rng(seed * 31 + 5); // случайность слушателя — одна для обоих алгоритмов
@@ -118,7 +155,7 @@ async function run(variant, world, user, seed) {
         return lists.get(uri);
     };
     const store = { "sf:myWaveSettings_v1": JSON.stringify({ mood: MOOD, batchSize: "20", engine: engine === "classic" ? "classic" : "super" }) };
-    const records = [];
+    const records = [], pools = [];
     w.fetch = async () => ({ ok: false });
     w.__sfStats = { taste: async ({ affinityFrom }) => taster(records, now, affinityFrom) };
     w.Spicetify = {
@@ -150,10 +187,15 @@ async function run(variant, world, user, seed) {
     if (has("waveBrain.js")) {
         let brain = read("waveBrain.js", from);
         const patch = (a, b) => { const next = brain.replace(a, b); if (next === brain) throw new Error("не нашёл в waveBrain.js: " + a); brain = next; };
-        for (const name of off) patch(new RegExp(`\\["${name}", [^\\]]+\\]`), `["${name}", 0, 0, 0]`);
+        for (const name of off) patch(new RegExp(`\\["${name}", [^\\]]+\\]`), `["${name}", 0, 0, 0, 0.001]`);
+        if (process.env.LEARN && engine !== "ideal") {
+            w.__pool = (items, learned, start) => { if (records.length >= 60) pools.push({ items: Array.from(items, ([x, fresh, uri]) => ({ x: Array.from(x), fresh, u: user.taste(world.tracks.get(uri)) })), learned: Array.from(learned), start: Array.from(start) }); };
+            patch("scored.sort(", "window.__pool(scored.map((e) => [e.tr.brain.x, e.fresh, e.tr.uri]), " + (brain.includes("function fit(") ? "fit().weights" : "weights") + ", FEATURES.map((f) => f[1])); scored.sort(");
+        }
         if (engine === "oracle") { w.__taste = (uri) => user.taste(world.tracks.get(uri)); patch("score: (points || 0) + POINTS *", "score: 200 * window.__taste(tr.uri) + 0 *"); }
         for (const [a, b, file] of VARIANTS[variant] || []) if (!file) patch(a, b);
-        if (process.env.PROBE && engine === "super") { // признаки всех кандидатов рядом с настоящим вкусом
+        if (ideal) { w.__ideal = ideal; patch("start = FEATURES.map((f) => f[1])", "start = Array.from(window.__ideal)"); patch("if (tr.brain?.x) {", "if (false) {"); }
+        if ((process.env.PROBE && engine === "super") || engine === "ideal" && !ideal) { // признаки всех кандидатов рядом с настоящим вкусом
             w.__probe = (x, tr) => probe.push([...Array.from(x), user.taste(world.tracks.get(tr.uri))]);
             patch("tr.brain = {", "window.__probe(x, tr); tr.brain = {");
         }
@@ -184,7 +226,7 @@ async function run(variant, world, user, seed) {
             if (ws.playedUris.has(uri)) continue;
             n++; session.push(uri);
             const days = lastPlayed.has(uri) ? (now - lastPlayed.get(uri)) / 86400000 : 99;
-            const u = user.taste(t) + 0.12 * dot(focus.v, t.v) - (days < 3 ? 0.25 : 0);
+            const u = user.taste(t) + user.moody * dot(focus.v, t.v) - (days < 3 ? 0.25 : 0);
             const p = 1 / (1 + Math.exp(-9 * (u - 0.8)));
             const x = r(), y = r();
             const good = x < p;
@@ -204,13 +246,16 @@ async function run(variant, world, user, seed) {
     }
     const learned = dbg.brain?.()?.weights?.();
     w.close();
-    return { learned, out, ms: buildMs / builds };
+    return { learned, out, ms: buildMs / builds, check: pools.length ? checkWeights(pools) : null };
 }
 
 const avg = (a, f) => (a.length ? a.reduce((s, x) => s + f(x), 0) / a.length : 0);
 async function listener(i) {
     const seed = SEED0 * 1000 + i, world = makeWorld(seed), user = makeUser(world, seed), res = {};
-    for (const e of ENGINES) res[e] = await run(e, world, user, seed);
+    for (const e of ENGINES) {
+        res[e] = await run(e, world, user, seed);
+        if (e.startsWith("ideal")) res[e] = await run(e, world, user, seed, idealWeights(probe.splice(0)));
+    }
     if (process.env.PROBE) fs.writeFileSync(path.join(process.env.PROBE, `probe-${i}.json`), JSON.stringify(probe.splice(0)));
     res.library = avg(user.library, (t) => 1 / (1 + Math.exp(-9 * (user.taste(t) - 0.8))));
     return res;
@@ -247,6 +292,10 @@ if (process.send) {
             `разных артистов ${avg(runs, (x) => new Set(x.out.map((y) => y.artist)).size / x.out.length * 100).toFixed(0)}/100`,
             `сборка ${avg(runs, (x) => x.ms).toFixed(0)} мс`,
         ].join(" · "));
+    }
+    if (process.env.LEARN) for (const e of ENGINES.filter((x) => total[x][0].check)) {
+        const c = total[e].map((x) => x.check), d = c.map((x) => x.learned - x.start), m = avg(d, (x) => x);
+        console.log(`${e.padEnd(16)} выбор по весам: стартовые ${pct(avg(c, (x) => x.start))}, выученные ${pct(avg(c, (x) => x.learned))}, идеальные ${pct(avg(c, (x) => x.ideal))}; обучение ${(100 * m).toFixed(1)} п.п. ± ${(196 * Math.sqrt(avg(d, (x) => (x - m) ** 2) / Math.max(1, d.length - 1))).toFixed(1)}, лучше у ${d.filter((x) => x > 0).length} из ${d.length}`);
     }
     if (process.env.WEIGHTS) for (const e of ENGINES.filter((x) => !x.startsWith("classic"))) console.log(e, "веса:", Object.keys(total[e][0].learned).map((k) => `${k} ${avg(total[e], (x) => x.learned[k]).toFixed(2)}`).join(", "));
     for (const e of ENGINES.slice(1)) { // каждый против первого, на тех же слушателях

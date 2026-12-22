@@ -128,11 +128,8 @@
         { id: "clean", label: "Без explicit" },
     ];
 
-    const ENGINES = [
-        { id: "super", label: "Супер-волна (эксперимент)" },
-        { id: "classic", label: "Обычный" },
-        { id: "compare", label: "Сравнить вслепую" }, // каждая подборка — случайным алгоритмом; счёт — в строке подбора
-    ];
+    // settings.engine: classic — обычный подбор, super — «Супер-волна» (кнопка под сферой), compare — «Сравнить вслепую»:
+    // каждая подборка случайным алгоритмом, счёт — в строке подбора
     const COMPARE_MIN = 40; // меньше реакций на каждый алгоритм — счёт ещё случайность
     const BATCH_SIZES = [
         { id: "20", label: "20 треков" },
@@ -185,7 +182,7 @@
             batchSize: "32",
             visualizer: "orb",
             experimental: true,
-            engine: "super",
+            engine: "classic",
             expRef: null,
             tasteMemory: "on",
         };
@@ -1131,7 +1128,7 @@
     // ---- «Супер-волна» (waveBrain.js): подбор, который учится. Без файла или с «Обычным» работает прежний ----
     let brainInstance = null;
     function superWave(settings = waveState.settings) {
-        if (settings.engine === "classic" || !window.SFWaveBrain) return null;
+        if ((settings.engine !== "super" && settings.engine !== "compare") || !window.SFWaveBrain) return null;
         if (!brainInstance) {
             brainInstance = window.SFWaveBrain.create();
             if (waveState.settings.tasteMemory !== "off") {
@@ -2838,7 +2835,7 @@
     // После «Не то» очередь меняем, пока новый трек в самом начале; иначе — на следующей смене трека,
     // чтобы не дёргать песню посреди.
     const SOFT_RELOAD_EARLY_MS = 15000;
-    async function softReloadWave(anchorUri) {
+    async function softReloadWave(anchorUri, reason = "Волна перестроена под отзыв") {
         if (!waveState.active || !anchorUri) return false;
         if (!isWaveContextActive()) {
             // Волна идёт запасным путём (playUri + очередь) — заменить очередь нельзя, просто подкачиваем
@@ -2860,8 +2857,8 @@
                 await applyWaveReplacement(Number(Spicetify.Player.getProgress?.()) || 0);
             }
             waveState.statusText = waveState.pendingReplace
-                ? "Волна перестроена под отзыв — свежие треки через один"
-                : "Волна перестроена под отзыв — свежие треки со следующего";
+                ? `${reason} — свежие треки через один`
+                : `${reason} — свежие треки со следующего`;
             if (typeof batch.continueInBackground === "function") {
                 batch.continueInBackground(async (more) => {
                     if (stale()) return false;
@@ -2881,6 +2878,31 @@
             console.warn("[MyWave] soft reload failed:", err);
             return false;
         } finally {
+            if (overlayRefreshFn) overlayRefreshFn();
+        }
+    }
+
+    // Кнопка «Супер-волна». Если волна играет, треки впереди сразу подбираются заново, а текущий доигрывает
+    let engineToken = 0;
+    async function setWaveEngine(engine) {
+        const s = waveState.settings;
+        if (s.engine === engine) return;
+        const token = ++engineToken; // нажали ещё раз — прежняя перестройка уже не важна
+        s.engine = engine;
+        saveSettings(s);
+        // Есть неприменённые фильтры или подборка уже собирается — включится вместе с «Применить»
+        const wait = waveState.active && (waveState.dirty || waveState.loading);
+        if (wait) waveState.dirty = true;
+        if (overlayRefreshFn) overlayRefreshFn();
+        if (!waveState.active || wait) return;
+        const name = engine === "super" ? "Супер-волна включена" : engine === "compare" ? "Сравниваю вслепую" : "Обычный подбор";
+        waveState.statusText = `${name}: подбираю треки…`;
+        if (overlayRefreshFn) overlayRefreshFn();
+        await new Promise((r) => setTimeout(r, 250)); // щёлкают туда-сюда — подбираем один раз, для последнего
+        if (token !== engineToken || !waveState.active) return;
+        // Не вышло перестроить на ходу — остаётся «Применить»
+        if (!(await softReloadWave(Spicetify.Player.data?.item?.uri || "", name)) && waveState.active && token === engineToken) {
+            waveState.dirty = true;
             if (overlayRefreshFn) overlayRefreshFn();
         }
     }
@@ -3400,6 +3422,29 @@
             }
             .sf-mw-top-btn:hover { background: rgba(255, 255, 255, 0.16); }
             .sf-mw-top-btn:active { transform: scale(0.97); }
+            .sf-mw-super {
+                display: inline-flex;
+                align-items: center;
+                gap: 10px;
+                height: 40px;
+                padding: 0 18px;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                background: rgba(255, 255, 255, 0.07);
+                color: #fff;
+                font-size: 14.5px;
+                font-weight: 700;
+                cursor: pointer;
+                -webkit-app-region: no-drag;
+                transition: background 0.2s, border-color 0.2s, box-shadow 0.2s;
+            }
+            .sf-mw-super:hover { background: rgba(255, 255, 255, 0.14); }
+            .sf-mw-super:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+            .sf-mw-super small { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.6); }
+            .sf-mw-super-dot { width: 10px; height: 10px; border-radius: 50%; background: rgba(255, 255, 255, 0.3); }
+            .sf-mw-super.on { background: linear-gradient(100deg, rgba(124, 58, 237, 0.85), rgba(219, 39, 119, 0.85)); border-color: rgba(255, 255, 255, 0.4); box-shadow: 0 4px 22px rgba(168, 85, 247, 0.4); }
+            .sf-mw-super.on small { color: rgba(255, 255, 255, 0.9); }
+            .sf-mw-super.on .sf-mw-super-dot { background: #fff; box-shadow: 0 0 8px #fff; }
             .sf-mw-exp-line {
                 max-width: 360px;
                 margin-top: 6px;
@@ -4511,6 +4556,15 @@
         orbWrap.title = "Нажми на сферу, чтобы запустить / обновить волну";
         orbWrap.addEventListener("click", () => startOrRefreshWave());
         orbBtn.addEventListener("click", () => startOrRefreshWave());
+        // Режим «Супер-волна»
+        const superBtn = el("button", "sf-mw-super");
+        superBtn.type = "button";
+        superBtn.setAttribute("role", "switch");
+        superBtn.title = "Подбор, который учится на твоих реакциях: лайках, дослушанных и пропущенных треках";
+        const superState = el("small", null, "");
+        superBtn.append(el("i", "sf-mw-super-dot"), el("span", null, "Супер-волна"), superState);
+        superBtn.addEventListener("click", () => setWaveEngine(waveState.settings.engine === "super" ? "classic" : "super"));
+        if (!window.SFWaveBrain) superBtn.style.display = "none";
         const statusEl = el("div", "sf-mw-status", waveState.statusText);
         const summaryEl = el("div", "sf-mw-summary");
         const expLine = el("div", "sf-mw-exp-line");
@@ -4590,7 +4644,7 @@
         // одиночный клик закрывает, двойной — во весь монитор (ждём, не двойной ли это клик)
         let fsClickTimer = 0;
 
-        orbCol.append(orbWrap, orbBtn, vizBar, statusEl, expLine, summaryEl);
+        orbCol.append(orbWrap, orbBtn, superBtn, vizBar, statusEl, expLine, summaryEl);
 
         const nowBox = el("div", "sf-mw-now");
         const nowHead = el("div", "sf-mw-now-head");
@@ -5027,7 +5081,18 @@
         advanced.className = "sf-mw-advanced";
         advanced.appendChild(el("summary", null, "Тонкая настройка"));
         const advGrid = el("div", "sf-mw-grid");
-        if (window.SFWaveBrain) advGrid.append(buildOptionCard("Алгоритм подбора", ENGINES, "engine"));
+        if (window.SFWaveBrain) {
+            const card = el("div", "sf-mw-card");
+            const pills = el("div", "sf-mw-pills");
+            const blind = el("button", "sf-mw-pill", "Сравнить вслепую");
+            blind.type = "button";
+            blind.title = "Каждую подборку делает случайный алгоритм — обычный или «Супер-волна», а волна считает, чьи треки ты чаще дослушиваешь";
+            blind.addEventListener("click", () => setWaveEngine(waveState.settings.engine === "compare" ? "super" : "compare"));
+            allRefreshers.push(() => blind.classList.toggle("active", waveState.settings.engine === "compare"));
+            pills.append(blind);
+            card.append(el("div", "sf-mw-card-title", "Супер-волна или обычная?"), pills);
+            advGrid.append(card);
+        }
         advGrid.append(
             buildOptionCard("Разнообразие артистов", ARTIST_VARIETY, "artistVariety"),
             buildOptionCard("Порядок треков", ORDERS, "order"),
@@ -5129,6 +5194,9 @@
                 : waveState.active
                 ? "Обновить волну"
                 : "▶ Моя волна";
+            superBtn.classList.toggle("on", s.engine === "super");
+            superBtn.setAttribute("aria-checked", String(s.engine === "super"));
+            superState.textContent = s.engine === "super" ? "вкл" : s.engine === "compare" ? "сравнение" : "выкл";
             orbSub.textContent = waveState.loading ? "подбираю треки" : mood.label;
             statusEl.textContent = waveState.dirty
                 ? "Настройки изменены — нажми на сферу, чтобы обновить волну"

@@ -57,8 +57,27 @@ const ranked = (b, items, taste) => b.rank(items, { explore: 0, ...taste }).scor
     const c = make();
     c.restore(JSON.parse(JSON.stringify(b.dump())));
     check("everything learned survives a restart", JSON.stringify(c.dump()) === JSON.stringify(b.dump()) && c.seen === 150);
-    c.restore({ v: 1, weights: { artist: ["x", null], like: [999, 5] }, examples: "junk", seeds: [[1, 2]] });
+    c.restore({ v: 2, features: B.FEATURES, samples: [[["x"], 1, 1, 1], "junk", [Array(B.FEATURES.length).fill(0), 7, 1, 1]], examples: "junk", seeds: [[1, 2]] });
     check("a broken save doesn't break the wave", c.weights().artist === start.artist && c.weights().like <= 2.5 && c.remembered("mix").length === 0);
+    c.restore({ ...b.dump(), features: ["other"] });
+    check("features changed in an update: weights start over, liked tracks stay", c.weights().consensus === start.consensus && c.remembered("mix").length > 0);
+    // «Громче» и «любимый артист» ходят вместе, но слушателю важна только громкость
+    const both = (n) => {
+        const e = make();
+        for (let i = 0; i < n; i++) {
+            const pair = [0.9, 0.2].map((loud, k) => ({ tr: track(`q${i}-${k}`, POP, { loud }), points: 0, artist: (k === 0) === (i % 5 > 0) ? 1 : 0 }));
+            e.rank([...pair, ...many(4, `f${i}-`, POP).map((tr) => ({ tr, points: 0 }))], { explore: 0 });
+            pair.forEach(({ tr }, k) => e.learn(tr, k ? "finish" : "skip", "mix"));
+        }
+        return e.weights();
+    };
+    const quiet = both(60);
+    check("someone who likes it quiet gets a minus for loudness", quiet.loud < -0.8, quiet.loud.toFixed(2));
+    check("it is learned within an evening, not a month", both(15).loud < -0.35, both(15).loud.toFixed(2));
+    const known = track("kn", POP), fresh1 = track("fr1", POP), fresh2 = track("fr2", POP);
+    make().rank([{ tr: known, circle: 0.9, artist: 1 }, { tr: fresh1, circle: 0.8, fresh: true }, { tr: fresh2, circle: 0.1, fresh: true }], { explore: 0 });
+    const circleAt = B.FEATURES.indexOf("circle");
+    check("artist circles only judge new artists", known.brain.x[circleAt] === 0 && fresh1.brain.x[circleAt] > fresh2.brain.x[circleAt]);
     const bad = make();
     for (let i = 0; i < 60; i++) { const tr = track("z" + i, METAL); tr.from = [{ key: "good", rank: 0 }]; bad.rank([{ tr, artist: 1, points: 0 }], {}); bad.learn(tr, "dislike", "mix"); }
     check("no streak of dislikes makes a loved artist a minus", bad.weights().artist >= 0 && bad.weights().like >= 0);
@@ -200,9 +219,9 @@ const BRAIN = "sf:myWaveBrain_v1";
     const real = duel.w.Math.random;
     const batch = async (r) => { let n = 0; duel.w.Math.random = () => (n++ ? real() : r); const b = await duel.dbg.build(duel.ws.settings, 8, {}); duel.w.Math.random = real; return b; };
     await duel.wave.start(); await until(() => !duel.ws.refillInFlight);
-    const a1 = await batch(0.1), a2 = await batch(0.9);
-    const infoOf = (x) => duel.ws.expTrackInfo.get(x.uri || x);
-    const engines = [a1, a2].map((b) => Array.from(new Set((b.tracks || b).map((x) => infoOf(x)?.engine))).join());
+    // сразу после подборки: следующая может взять те же треки
+    const madeBy = (b) => Array.from(new Set((b.tracks || b).map((x) => duel.ws.expTrackInfo.get(x.uri || x)?.engine))).join();
+    const e1 = madeBy(await batch(0.1)), a2 = await batch(0.9), engines = [e1, madeBy(a2)];
     check("«Сравнить вслепую»: a batch is made by one engine", engines.join("|") === "super|classic", engines.join("|"));
     check("the panel doesn't give away which one", duel.ws.expStats.engine === "compare" && /сравниваю вслепую/.test(duel.dbg.statsText()), duel.dbg.statsText().slice(0, 90));
     const votes = () => { const d = duel.dbg.brain().duel; return d.super.concat(d.classic); };
@@ -217,12 +236,27 @@ const BRAIN = "sf:myWaveBrain_v1";
     t.wave.open();
     const doc = t.w.document;
     const pill = (text) => Array.from(doc.querySelectorAll(".sf-mw-pill")).find((x) => x.textContent === text);
-    check("the switch is in the panel", pill("Супер-волна (эксперимент)")?.classList.contains("active") && !pill("Обычный")?.classList.contains("active"));
+    const button = () => doc.querySelector(".sf-mw-super");
+    check("the button shows it is on", button()?.classList.contains("on") && button().getAttribute("aria-checked") === "true" && /вкл$/.test(button().textContent), button()?.textContent);
     pill("Забыть всё").click(); pill("Точно? Нажми ещё раз").click();
     await sleep(400);
     check("«Забыть всё» forgets it too", !store[BRAIN] && t.dbg.brain().seen === 0);
-    pill("Обычный").click();
-    check("switching is saved", JSON.parse(store["sf:myWaveSettings_v1"]).engine === "classic");
+    const engineSaved = () => JSON.parse(store["sf:myWaveSettings_v1"]).engine;
+    const playing = t.w.Spicetify.Player.data.item.uri, ahead = () => t.ws.pendingReplace?.uris.length || 0;
+    button().click();
+    check("the button turns it off and remembers", engineSaved() === "classic" && !button().classList.contains("on") && /выкл$/.test(button().textContent));
+    check("the wave ahead is rebuilt at once, no «Применить»", await until(() => ahead() > 0) && !t.ws.dirty && /^Обычный подбор/.test(t.ws.statusText), t.ws.statusText);
+    check("the current track plays on", t.w.Spicetify.Player.data.item.uri === playing);
+    t.ws.pendingReplace = null;
+    button().click(); button().click(); button().click();
+    check("quick clicks: the last one wins", await until(() => ahead() > 0) && engineSaved() === "super" && t.ws.expStats.engine === "super" && !t.ws.dirty, `${engineSaved()} ${t.ws.dirty}`);
+    t.ws.dirty = true;
+    t.ws.pendingReplace = null;
+    button().click(); await sleep(150);
+    check("unapplied filters are not applied behind your back", ahead() === 0 && t.ws.dirty && engineSaved() === "classic");
+    pill("Сравнить вслепую").click();
+    check("blind comparison is in the fine tuning", engineSaved() === "compare" && pill("Сравнить вслепую").classList.contains("active") && /сравнение$/.test(button().textContent));
+    check("a new user starts with the usual wave", /\n\s+engine: "classic",/.test(fs.readFileSync(path.join(__dirname, "..", "extension", "myWave.js"), "utf8")));
     console.log(fail ? `\n${fail} FAILED` : "\nALL OK");
     process.exit(fail ? 1 : 0);
 })();
