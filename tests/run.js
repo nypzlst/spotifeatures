@@ -42,6 +42,7 @@ const TESTS = {
     "theme_layers": [ext("themeStudio.js"), ext("sfCore.js")],
     "theme_modal": [ext("themeStudio.js")],
     "wincontrols": [ext("themeStudio.js"), ext("myWave.js")],
+    "wincontrols_startup": [ext("themeStudio.js")],
     "ytm_inbox": [ext("ytmInbox.js")],
 };
 
