@@ -742,6 +742,11 @@
         openDropdown(inputEl);
         const query = (inputEl.value || "").trim();
 
+        // Текст изменился — прежний выбор стрелками недействителен: иначе Enter до прихода
+        // новых подсказок открывал строку от старого запроса
+        selectedIndex = -1;
+        updateHighlight();
+
         if (debounceTimer) {
             clearTimeout(debounceTimer);
             debounceTimer = null;

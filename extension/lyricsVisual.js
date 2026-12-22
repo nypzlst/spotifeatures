@@ -1074,23 +1074,57 @@
         }
     }
 
-    // Классы строк текста у Spotify хэшированные и меняются при обновлениях.
-    // Если родные строки есть, а нашего класса нет — сообщаем в самопроверку (sfCore.js), а не ломаемся молча.
-    let lastLyricsHealth = "";
+    // Сторож для «Совместимость со Spotify»: оформление держится на хэшированных классах Spotify, а они
+    // меняются при обновлениях. Проверяем их по стилям Spotify сразу после запуска, не дожидаясь, пока
+    // откроют текст. Новый хэшированный класс в этом файле — добавить сюда (следит tests/lyrics_health).
+    // core: без этого класса оформление не работает совсем; остальные — отдельные детали.
+    const LYRICS_CLASSES = [
+        { cls: "J4_kkGYm5hjbZlztykxr", part: "строки текста", core: true },
+        { cls: "SOT5gG00YqnGQ4uR7PwQ", part: "активная строка", core: true },
+        { cls: "Root__cinema-view", part: "окно Cinema Mode", core: true },
+        { cls: "y45YX8smwP4lW13IQulz", part: "спетые строки" },
+        { cls: "l_p6nU70V4sJ7XaycCp3", part: "будущие строки" },
+        { cls: "tTJvSBNfeQLp4kyD7ULO", part: "текст без таймкодов" },
+        { cls: "bYKUVT7r4f49BUfLyTHQ", part: "строка перевода" },
+        { cls: "lyrics-lyricsContent-text", part: "слова строки" },
+        { cls: "wtCMUhX_QmNKSCghbq4h", part: "фон Cinema Mode" },
+        { cls: "Ke_cNZcH3Yvd2QEbgKJk", part: "затемнение сверху" },
+        { cls: "wYWhVPZoG93lR7ogMIug", part: "цвет фона от Spotify" },
+    ];
+    const LYRICS_HEALTH = { id: "lyricsLayout", label: "Оформление текста песен", features: "Cinema Mode и /lyrics" };
+    const LYRICS_DOM_BROKEN = "Spotify поменял вёрстку строк — подсветка активной строки не работает, текст показывается как обычно";
+    let lyricsDomBroken = false; // текст на экране есть, а строк с нашим классом нет
+
+    async function checkLyricsClasses() {
+        if (getVisualMode() === "classic") return ["skip", "выбран стиль «Классика»"];
+        if (lyricsDomBroken) return ["fail", LYRICS_DOM_BROKEN];
+        // Лимит самопроверки — 8 с. На слабом ПК стили могут читаться дольше: это не поломка, а «не проверено»
+        const have = await Promise.race([
+            window.SFCore.css.spotifyClasses().catch(() => null),
+            new Promise((r) => setTimeout(() => r(null), 6000)),
+        ]);
+        if (!have) return ["skip", "стили Spotify ещё не загрузились"];
+        const missing = LYRICS_CLASSES.filter((x) => !have.has(x.cls));
+        if (!missing.length) return ["ok", ""];
+        return [
+            missing.some((x) => x.core) ? "fail" : "warn",
+            `Spotify переименовал ${missing.length} из ${LYRICS_CLASSES.length} классов: ${missing.map((x) => x.part).join(", ")}`,
+        ];
+    }
+    function registerLyricsHealthCheck() {
+        const core = window.SFCore;
+        if (!core?.health?.register || !core.css?.spotifyClasses) return false;
+        core.health.register({ ...LYRICS_HEALTH, run: checkLyricsClasses });
+        return true;
+    }
+
+    // Второй рубеж, когда текст открыт: слова на экране есть, а строк с нашим классом нет — Spotify сменил
+    // вёрстку, хотя сам класс в стилях мог остаться. (data-testid у строк в Spotify 1.3.14 пустой.)
     function reportLyricsLayout(root) {
-        const native = root.querySelector('[data-testid="fullscreen-lyric"]');
-        if (!native) return; // текста нет вообще — проверять нечего
-        const ok = Boolean(root.querySelector(".J4_kkGYm5hjbZlztykxr"));
-        const state = ok ? "ok" : "warn";
-        if (state === lastLyricsHealth) return;
-        lastLyricsHealth = state;
-        window.SFCore?.health?.report(
-            "lyricsLayout",
-            "Оформление текста песен",
-            state,
-            ok ? "" : "Spotify поменял вёрстку строк — подсветка активной строки не работает, текст показывается как обычно",
-            "Cinema Mode и /lyrics"
-        );
+        if (lyricsDomBroken || !root.querySelector(".lyrics-lyricsContent-text")) return;
+        if (root.querySelector(".J4_kkGYm5hjbZlztykxr")) return;
+        lyricsDomBroken = true;
+        window.SFCore?.health?.report(LYRICS_HEALTH.id, LYRICS_HEALTH.label, "fail", LYRICS_DOM_BROKEN, LYRICS_HEALTH.features);
     }
 
     function markCinemaLyricsState(cinemaEl) {
@@ -1150,6 +1184,7 @@
 
     // Инициализация
     injectLyricsStyles();
+    if (!registerLyricsHealthCheck()) window.addEventListener("sfcore-ready", registerLyricsHealthCheck, { once: true });
     applyRootAttributes();
     bindUnlockedLyricsClick();
     watchPlayerBarLyricsButton();

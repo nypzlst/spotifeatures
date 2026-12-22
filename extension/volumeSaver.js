@@ -128,17 +128,33 @@
         return { volume: vol, muted };
     }
 
+    // Spotify запустился уже без звука: прежней громкости он не помнит и при включении дал бы свои 35%.
+    // Подсказываем ему нашу — только запись в памяти Spotify, сам звук не включается.
+    function rememberVolumeBehindMute(volume) {
+        const helper = Spicetify.Platform?.PlaybackAPI?.getMuteHelper?.();
+        if (!(volume > 0) || typeof helper?.onVolumeChange !== "function") return;
+        helper.onVolumeChange(volume);
+        helper.onVolumeChange(0);
+    }
+
     function applyVolumeState(target) {
         if (!target || typeof target.volume !== "number") return;
         try {
             const cur = getCurrentPlayerState();
             if (target.muted) {
                 if (!cur.muted && typeof Spicetify.Player.setMute === "function") {
+                    // Сначала громкость, потом mute: Spotify вернёт её, когда звук включат обратно
+                    if (cur.volume === null || Math.abs(cur.volume - target.volume) > EPSILON) {
+                        Spicetify.Player.setVolume(target.volume);
+                    }
                     Spicetify.Player.setMute(true);
+                } else if (cur.muted) {
+                    rememberVolumeBehindMute(target.volume);
                 }
                 return;
             }
-            if (cur.muted && typeof Spicetify.Player.setMute === "function") {
+            // Громкость больше нуля сама включает звук; setMute(false) вернул бы прежнюю громкость Spotify поверх нашей
+            if (cur.muted && target.volume === 0 && typeof Spicetify.Player.setMute === "function") {
                 Spicetify.Player.setMute(false);
             }
             if (cur.volume === null || Math.abs(cur.volume - target.volume) > EPSILON) {
