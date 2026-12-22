@@ -26,7 +26,7 @@
         ["react", 0.9, 0, 2.5],       // как ты реагировал на похожую музыку: дослушивал или пропускал
         ["session", 0.6, 0, 2.5],     // похож на то, что заходит прямо сейчас
         ["seed", 0.8, 0, 2.5],        // пришёл от трека, чьё радио тебе обычно нравится
-        ["fresh", -0.4, -2, 1],     // артист тебе незнаком
+        ["fresh", -0.4, -2, 1],       // артист тебе незнаком
         ["related", -0.1, -1.5, 1],   // из радио похожего артиста
         ["genre", -0.3, -1.5, 1],     // из жанрового плейлиста
     ];
@@ -37,6 +37,7 @@
     const POINTS = 20;             // очков за единицу «логита» — в одной шкале с фильтрами волны
     const BOLDNESS = 0.4;          // доля неуверенности, которая идёт в пробы: больше — чаще мимо, меньше — волна замыкается
     const UNKNOWN_NEAR = 0.8;
+    const SAMPLE_TRUST = 2;
     const RELATED_SHARE = 0.5;     // из мест для новых артистов — похожим на твоих
     const EXAMPLES_MAX = 300;
     const EXAMPLE_HALF_LIFE = 60;  // дней
@@ -85,6 +86,9 @@
             return Math.max(k === TEMPO_AT ? 0.08 : 0.02, Math.sqrt(v.reduce((a, x) => a + (x - m) ** 2, 0) / v.length));
         });
         const cache = new Map();
+        const ids = new Map();
+        const idOf = (name) => ids.get(name) ?? ids.set(name, ids.size).get(name);
+        // Метки трека — номера и веса, длина вектора приведена к 1: сравнение сводится к сложению нескольких чисел
         const vector = (tr) => {
             let v = cache.get(tr);
             if (v) return v;
@@ -95,13 +99,24 @@
                 if (x > (tags.get(text) || 0)) tags.set(text, x);
             }
             for (const x of tags.values()) norm += x * x;
-            v = { tags, norm: Math.sqrt(norm), sound: sound(tr) };
+            norm = Math.sqrt(norm);
+            v = { ids: Array.from(tags.keys(), idOf), values: Array.from(tags.values(), (x) => x / norm), sound: sound(tr) };
             cache.set(tr, v);
             return v;
         };
+        // Кандидатов под тысячу, примеров сотни: метки одного трека раскладываем по номерам и сравниваем со всеми разом
+        let opened = null, slots = [];
+        const open = (v) => {
+            if (opened === v) return;
+            if (opened) for (const id of opened.ids) slots[id] = 0;
+            while (slots.length < ids.size) slots.push(0);
+            v.ids.forEach((id, i) => { slots[id] = v.values[i]; });
+            opened = v;
+        };
+        const unknownIsNull = tagged > tracks.length * 0.3;
         // 0 — ничего общего, 1 — то же самое, null — сравнить нечего
         const similarity = (a, b) => {
-            const x = vector(a), y = vector(b);
+            const y = vector(b), x = vector(a);
             let sum = 0, known = 0;
             for (let k = 0; k < spread.length; k++) {
                 if (x.sound[k] === null || y.sound[k] === null) continue;
@@ -112,11 +127,10 @@
             }
             const close = known ? Math.exp(-sum / known / 2) : null;
             // Без меток судим только по звуку. Но если у остальных метки есть, то «не знаем» — это не «похож»
-            if (!x.norm || !y.norm) return close === null || tagged > tracks.length * 0.3 ? null : close;
-            const [small, big] = x.tags.size <= y.tags.size ? [x.tags, y.tags] : [y.tags, x.tags];
-            let dot = 0;
-            for (const [name, v] of small) dot += v * (big.get(name) || 0);
-            const cos = dot / (x.norm * y.norm);
+            if (!x.ids.length || !y.ids.length) return close === null || unknownIsNull ? null : close;
+            open(x);
+            let cos = 0;
+            for (let i = 0; i < y.ids.length; i++) cos += y.values[i] * (slots[y.ids[i]] || 0);
             return close === null ? cos : 0.7 * cos + 0.3 * close;
         };
         return { similarity };
@@ -169,7 +183,7 @@
 
     function create({ now = () => Date.now(), random = () => Math.random() } = {}) {
         const gauss = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-        let weights, precision, served, examples, seeds, session, seen;
+        let weights, precision, served, examples, seeds, session, seen, duel;
         function reset() {
             weights = FEATURES.map((f) => f[1]);
             precision = FEATURES.map((_, i) => (i ? PRIOR_PRECISION : BASE_PRECISION));
@@ -178,6 +192,7 @@
             seeds = new Map();    // от чего оттолкнулись -> { good, bad, ts }
             session = [];         // последние реакции: { tr, s, mood, ts }
             seen = 0;
+            duel = { super: [0, 0], classic: [0, 0] }; // понравилось / нет
         }
         reset();
 
@@ -185,7 +200,7 @@
             const round = (x) => Number(x.toFixed(4));
             const last = (map, max) => Array.from(map.entries()).sort((a, b) => a[1].ts - b[1].ts).slice(-max);
             return {
-                v: 1, seen,
+                v: 1, seen, duel,
                 weights: Object.fromEntries(FEATURES.map(([name], i) => [name, [round(weights[i]), round(precision[i])]])),
                 served: served && served.map(round),
                 examples: last(examples, EXAMPLES_MAX).map(([u, e]) => [u, e.y, e.mood, e.ts]),
@@ -196,6 +211,7 @@
             reset();
             if (!d || d.v !== 1) return;
             seen = Number(d.seen) || 0;
+            for (const e of Object.keys(duel)) if (Array.isArray(d.duel?.[e]) && d.duel[e].every(Number.isFinite)) duel[e] = [d.duel[e][0] || 0, d.duel[e][1] || 0];
             FEATURES.forEach(([name, , lo, hi], i) => {
                 const [w, q] = Array.isArray(d.weights?.[name]) ? d.weights[name] : [];
                 if (!Number.isFinite(w) || !Number.isFinite(q)) return;
@@ -234,11 +250,17 @@
             if (!o || !tr?.uri) return false;
             const ts = now();
             seen++;
+            if (tr.engine && !tr.counted) { // «Сравнить вслепую»: один трек — один голос
+                tr.counted = true;
+                duel[tr.engine][o.y ? 0 : 1]++;
+            }
             if (tr.brain?.x) learnWeights(tr.brain.x, o.y, o.w);
             for (const key of new Set((tr.from || []).map((f) => f.key))) {
                 const s = seedStats(key, ts);
                 const share = o.w / (tr.from.length || 1);
+                seeds.delete(key); // самые свежие — в конце, старые вытесняются
                 seeds.set(key, { good: s.good + (o.y ? share : 0), bad: s.bad + (o.y ? 0 : share), ts });
+                if (seeds.size > SEEDS_MAX) seeds.delete(seeds.keys().next().value);
             }
             if (o.keep) {
                 const old = examples.get(tr.uri);
@@ -246,12 +268,21 @@
                 if (!(old && Math.abs(old.y) > 1 && Math.abs(o.keep) < 1)) {
                     examples.delete(tr.uri);
                     examples.set(tr.uri, { y: o.keep, mood, ts });
-                    if (examples.size > EXAMPLES_MAX) examples.delete(examples.keys().next().value);
+                    trimExamples(ts);
                 }
             }
             session.push({ tr, s: o.mood, mood, ts });
             if (session.length > SESSION_MAX) session.shift();
             return true;
+        }
+        // Первыми забываем слабые и старые: сотня дослушанных треков не должна вытеснить «Больше такого»
+        const exampleWeight = (e, ts) => Math.max(0.6, Math.abs(e.y)) * Math.pow(0.5, Math.max(0, ts - e.ts) / DAY_MS / EXAMPLE_HALF_LIFE);
+        function trimExamples(ts) {
+            while (examples.size > EXAMPLES_MAX) {
+                let worst = null, least = Infinity;
+                for (const [uri, e] of examples) { const v = exampleWeight(e, ts); if (v < least) { least = v; worst = uri; } }
+                examples.delete(worst);
+            }
         }
         // Два пропуска подряд похожей музыки: настроение сменилось, и треки впереди пора пересобрать
         function sessionTurned(mood = "mix") {
@@ -259,8 +290,12 @@
             const bad = last.filter((e) => e.s <= -1);
             if (bad.length < 2 || last[last.length - 1].s > -1) return false;
             if (bad.some((e) => !e.tr.tags?.length)) return false; // жанр неизвестен — по одному звуку не судим
-            const sim = buildSpace(last.map((e) => e.tr)).similarity(bad[bad.length - 1].tr, bad[bad.length - 2].tr);
-            return sim !== null && sim >= 0.45;
+            const pair = bad.slice(-2);
+            if (pair.some((e) => e.told)) return false; // из-за этого пропуска уже перестраивали: каждый следующий — не повод
+            const sim = buildSpace(last.map((e) => e.tr)).similarity(pair[1].tr, pair[0].tr);
+            if (sim === null || sim < 0.45) return false;
+            for (const e of pair) e.told = true;
+            return true;
         }
 
         // ---- Отправные точки ----
@@ -306,13 +341,14 @@
         // items: { tr, points, artist, fresh } — points: попадание в твои фильтры и недавние повторы (не обучается),
         // artist: 0…1 любовь к артисту, circle: 0…1 — насколько его окружение твоё.
         // likes: { tr, w } — что нравится; reacts: { tr, y, w } — как реагировал, y от −1 до 1
-        function rank(items, { likes = [], reacts = [], mood = "mix", explore = 1 } = {}) {
+        // sample: likes — это образец из «Похоже на…», а не вкус целиком: одного примера достаточно, и весит он больше
+        function rank(items, { likes = [], reacts = [], mood = "mix", explore = 1, sample = false } = {}) {
             const ts = now();
             const recent = session.filter((e) => e.mood === mood && ts - e.ts < SESSION_GAP_MS);
             const space = buildSpace([...items.map((x) => x.tr), ...likes.map((e) => e.tr), ...reacts.map((e) => e.tr), ...recent.map((e) => e.tr)]);
             const near = items.map(({ tr }) => closeness(tr, likes, space.similarity));
             const liked = likes.reduce((a, e) => a + Math.min(1, e.w), 0);
-            const trust = liked / (liked + 6); // пара лайков — ещё не портрет
+            const trust = sample ? SAMPLE_TRUST : liked / (liked + 6); // пара лайков — ещё не портрет
             const like = standardize(near.map((n) => n.value)).map((v) => v * trust);
             const reactWeight = reacts.reduce((a, e) => a + e.w, 0);
             const average = reactWeight ? reacts.reduce((a, e) => a + e.y * e.w, 0) / reactWeight : 0;
@@ -431,7 +467,7 @@
             const ts = now();
             return Array.from(examples.entries()).map(([uri, e]) => {
                 const other = e.mood !== mood && mood !== "mix" && e.mood !== "mix";
-                return { uri, y: clamp(e.y, -1, 1), strong: Math.abs(e.y) > 1, w: Math.max(0.6, Math.abs(e.y)) * (other ? 0.3 : 1) * Math.pow(0.5, Math.max(0, ts - e.ts) / DAY_MS / EXAMPLE_HALF_LIFE) };
+                return { uri, y: clamp(e.y, -1, 1), strong: Math.abs(e.y) > 1, w: exampleWeight(e, ts) * (other ? 0.3 : 1) };
             }).filter((e) => e.w >= 0.1);
         }
         // Что волна о тебе поняла: признаки, вес которых заметно ушёл от стартового
@@ -444,6 +480,7 @@
         return {
             rank, compose, sequence, pickSeeds, learn, sessionTurned, remembered, insights, seedLuck, dump, restore, reset,
             get seen() { return seen; },
+            get duel() { return duel; },
             weights: () => Object.fromEntries(FEATURES.map(([name], i) => [name, weights[i]])),
         };
     }

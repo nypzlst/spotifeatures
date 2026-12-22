@@ -222,13 +222,15 @@ const cases = {
         const target = ids("s", 3000);
         const num = (x) => Number(x.slice(1));
         const seeds = [];
+        let perWave = 4;
         for (let i = 0; i < 6; i++) {
             const t = boot({ settings: { source: "target" }, target, radio: ids("r", 40) });
+            perWave = t.w.SFWaveBrain ? 6 : 4; // «Супер-волна» отталкивается от большего числа треков
             await t.w.__sfMyWave.start();
             seeds.push(...t.st.seeds);
         }
         const fresh = seeds.filter((x) => num(x) >= 2900).length;
-        check("big playlist: freshest additions are used most", seeds.length === 24 && seeds.every((x) => x.startsWith("s")) && fresh >= 5, `${fresh} of ${seeds.length}: ${seeds.join(",")}`);
+        check("big playlist: freshest additions are used most", seeds.length === 6 * perWave && seeds.every((x) => x.startsWith("s")) && fresh >= 5, `${fresh} of ${seeds.length}: ${seeds.join(",")}`);
         check("big playlist: older tracks are used too", seeds.some((x) => num(x) < 2900));
         const p = boot({ settings: { familiarity: "strict" }, target, pageCap: 700, library: ["lib0"], radio: [...ids("n", 20), "s5", "s1500", "s2999"] });
         const q = await p.start();

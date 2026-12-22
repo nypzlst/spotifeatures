@@ -77,9 +77,27 @@ const ranked = (b, items, taste) => b.rank(items, { explore: 0, ...taste }).scor
     check("one skip doesn't rebuild the wave", !t.sessionTurned("mix"));
     t.learn(track("b", METAL), "skip", "mix");
     check("two skips of the same music do", t.sessionTurned("mix"));
+    t.learn(track("c", METAL), "skip", "mix");
+    check("the third one is not a reason to rebuild again", !t.sessionTurned("mix"));
     const u = make();
     u.learn(track("a", METAL), "skip", "mix"); u.learn(track("b", LOFI, { loud: 0.1, bpm: 85 }), "skip", "mix");
     check("two skips of different music don't", !u.sessionTurned("mix"));
+}
+// память
+{
+    const b = make();
+    b.learn(track("loved", METAL), "more", "mix");
+    for (let i = 0; i < 400; i++) b.learn({ ...track("p" + i, POP), from: [{ key: "seed" + i, rank: 0 }] }, "finish", "mix");
+    const kept = b.remembered("mix");
+    check("«Больше такого» outlives hundreds of ordinary listens", kept.length === 300 && kept.some((e) => e.uri.endsWith(":loved")), String(kept.length));
+    check("radio memory is limited, the fresh ones stay", b.dump().seeds.length === 300 && b.seedLuck("seed399") > 0 && b.seedLuck("seed0") === 0);
+}
+// «Похоже на…»: образец всего один, но это прямая просьба
+{
+    const items = () => [...many(10, "m", METAL, { loud: 0.9 }).map((tr) => ({ tr, points: 0 })), ...many(10, "p", POP).map((tr) => ({ tr, points: 8 }))];
+    const likes = [{ tr: track("ref", METAL, { loud: 0.9 }), w: 2 }];
+    const top = (sample) => share(ranked(make(), items(), { likes, sample }).slice(0, 10), "m");
+    check("a sample leads the wave, a single like doesn't", top(true) === 10 && top(false) === 0, `${top(true)} / ${top(false)}`);
 }
 // подборка
 {
@@ -105,7 +123,7 @@ const ranked = (b, items, taste) => b.rank(items, { explore: 0, ...taste }).scor
 }
 
 // ---- вместе с волной ----
-function boot(store, settings = {}) {
+function boot(store, settings = {}, { liked = ["l1", "l2", "l3"], libraryMs = 0 } = {}) {
     const w = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only", pretendToBeVisual: true }).window;
     w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (/^create/.test(k) ? () => ({ addColorStop() {} }) : () => {}) });
     const KEY = "sf:myWaveSettings_v1";
@@ -119,7 +137,7 @@ function boot(store, settings = {}) {
         Platform: {
             PlaylistAPI: { getContents: async (uri) => ({ items: [...(uri.includes("dups") ? [] : ["dup1", "dup2"]), ...Array.from({ length: 40 }, (_, i) => (i < 15 ? "both" + i : decodeURIComponent(uri).split(":").pop().replace(/\W/g, "") + i))].map(song) }) },
             PlayerAPI: { play: async (c, _o, o) => { st.ctx = c.pages[0].items.map((x) => x.uri); st.idx = o.skipTo.index; st.uri = c.uri; cur(); } },
-            LibraryAPI: { getTracks: async ({ offset }) => ({ items: offset ? [] : ["l1", "l2", "l3"].map(song), totalLength: 3 }), contains: async () => [false] },
+            LibraryAPI: { getTracks: async ({ offset, limit }) => { if (limit > 200 && libraryMs) await sleep(libraryMs); return { items: offset ? [] : liked.map(song), totalLength: liked.length }; }, contains: async () => [false] },
             MetadataExtensionsAPI: { fetch: async (...a) => { st.fetched += a.length; return Object.fromEntries(a.map(([u]) => [u, { 222: { bpm: 110 }, 237: { lows: [90], mids: [80], highs: [70] }, 6: { descriptors: [{ text: "pop", weight: 0.8 }] } }])); } },
         },
         GraphQL: { Definitions: {}, Request: async () => ({ data: { artistUnion: { profile: { name: "x" }, relatedContent: { relatedArtists: { items: [] } } } } }) },
@@ -167,6 +185,34 @@ const BRAIN = "sf:myWaveBrain_v1";
     const off = boot({}, { tasteMemory: "off" });
     await off.wave.start(); off.dbg.feedback(true); await sleep(400);
     check("«Только эта сессия»: nothing is saved", off.dbg.brain().seen === 1 && !off.store[BRAIN]);
+
+    // Полная медиатека ещё грузится, а волна уже стартует
+    const slow = boot({}, {}, { liked: ["both0", "both1", "both2", "l1"], libraryMs: 60000 });
+    await slow.wave.start();
+    const circle = slow.w.SFWaveBrain.FEATURES.indexOf("circle"), artist = slow.w.SFWaveBrain.FEATURES.indexOf("artist");
+    const xs = Array.from(slow.ws.expTrackInfo.values()).map((x) => x.brain?.x).filter(Boolean);
+    check("a slow library: the first tracks already know your artists", xs.length > 0 && xs.some((x) => x[circle] !== 0) && xs.some((x) => x[artist] > 0), `${xs.length} tracks`);
+    // Громкость сыгравшего не должна попасть в следующую подборку как «место в прошлой»
+    const cached = Array.from(t.dbg.featureCache.values()).filter((x) => x.energySrc === "wave");
+    check("cached loudness is raw", cached.length > 0 && cached.every((x) => x.energy === x.waveEnergy), String(cached.length));
+
+    const duel = boot({}, { engine: "compare" });
+    const real = duel.w.Math.random;
+    const batch = async (r) => { let n = 0; duel.w.Math.random = () => (n++ ? real() : r); const b = await duel.dbg.build(duel.ws.settings, 8, {}); duel.w.Math.random = real; return b; };
+    await duel.wave.start(); await until(() => !duel.ws.refillInFlight);
+    const a1 = await batch(0.1), a2 = await batch(0.9);
+    const infoOf = (x) => duel.ws.expTrackInfo.get(x.uri || x);
+    const engines = [a1, a2].map((b) => Array.from(new Set((b.tracks || b).map((x) => infoOf(x)?.engine))).join());
+    check("«Сравнить вслепую»: a batch is made by one engine", engines.join("|") === "super|classic", engines.join("|"));
+    check("the panel doesn't give away which one", duel.ws.expStats.engine === "compare" && /сравниваю вслепую/.test(duel.dbg.statsText()), duel.dbg.statsText().slice(0, 90));
+    const votes = () => { const d = duel.dbg.brain().duel; return d.super.concat(d.classic); };
+    const was = votes(), uri = (x) => x.uri || x;
+    duel.dbg.trackLeft(uri((a2.tracks || a2)[0]), 200000);
+    duel.dbg.trackLeft(uri((a2.tracks || a2)[0]), 200000);
+    duel.dbg.trackLeft(uri((a2.tracks || a2)[1]), 12000);
+    check("one track — one vote, for the engine that chose it", votes().map((v, i) => v - was[i]).join() === "0,0,1,1", votes().join());
+    await until(() => duel.store[BRAIN]);
+    check("the score survives a restart", (await sleep(350), JSON.parse(duel.store[BRAIN]).duel.classic.join()) === votes().slice(2).join());
 
     t.wave.open();
     const doc = t.w.document;

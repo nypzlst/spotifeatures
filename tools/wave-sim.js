@@ -10,16 +10,19 @@ const path = require("path");
 const os = require("os");
 const { fork } = require("child_process");
 const { JSDOM } = require("jsdom");
-const read = (f) => fs.readFileSync(path.join(__dirname, "..", "extension", f), "utf8");
-const has = (f) => fs.existsSync(path.join(__dirname, "..", "extension", f));
+const DIR = path.join(__dirname, "..", "extension");
+const read = (f, dir = DIR) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n");
+const has = (f) => fs.existsSync(path.join(DIR, f));
 
 const USERS = Number(process.argv[2]) || 12;
 const MOOD = process.argv[3] || "mix";
 const SEED0 = Number(process.argv[4]) || 1;
-const SESSIONS = 6, PER_SESSION = 30, DIM = 10;
+const SESSIONS = Number(process.env.SESSIONS) || 6, PER_SESSION = 30, DIM = 10;
+const LAG = Number(process.env.LAG ?? 400); // мс до ответа с полной медиатекой: у настоящей первая подборка её не дожидается
 const ENGINES = (process.env.ENGINES || "classic,super").split(",");
 const JOBS = Math.min(USERS, Number(process.env.SIM_JOBS) || Math.max(1, Math.min(4, os.cpus().length - 2)));
-// Свои варианты: VARIANTS='{"super+смелее": [["строка в waveBrain.js", "замена"]]}' (и имя — в ENGINES)
+// Свои варианты: VARIANTS='{"super+смелее": [["строка в waveBrain.js", "замена"]]}' (и имя — в ENGINES);
+// третьим — другой файл: ["строка", "замена", "myWave.js"]. OLD=папка + вариант old — расширения оттуда (сравнить с прошлой версией)
 const VARIANTS = JSON.parse(process.env.VARIANTS || "{}");
 const probe = [];
 const sources = new Map();
@@ -95,6 +98,7 @@ function top(items, n, score) {
 }
 async function run(variant, world, user, seed) {
     const [engine, ...off] = variant.split("+")[0].split("-");
+    const from = engine === "old" ? process.env.OLD : DIR;
     const r = rng(seed * 31 + 5); // случайность слушателя — одна для обоих алгоритмов
     const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only" }), w = dom.window;
     const algo = rng(seed * 101 + 7);
@@ -122,7 +126,7 @@ async function run(variant, world, user, seed) {
         Player: { data: { item: null, context: { uri: "" } }, isPlaying: () => true, getProgress: () => 0, addEventListener() {}, removeEventListener() {}, next() {}, back() {}, playUri: async () => {} },
         Platform: {
             PlaylistAPI: { getContents: async (uri) => ({ items: playlist(uri).map(row) }) }, PlayerAPI: { play: async () => {} },
-            LibraryAPI: { getTracks: async ({ offset, limit }) => ({ items: user.library.slice(offset, offset + limit).map(row), totalLength: user.library.length }), contains: async () => [false] },
+            LibraryAPI: { getTracks: async ({ offset, limit }) => (limit > 200 && LAG ? await new Promise((r) => setTimeout(r, LAG)) : 0, { items: user.library.slice(offset, offset + limit).map(row), totalLength: user.library.length }), contains: async () => [false] },
             MetadataExtensionsAPI: { fetch: async (...args) => Object.fromEntries(args.map(([u]) => { const t = world.tracks.get(u); const e = Math.round(40 + 140 * t.energy); return [u, { 222: { bpm: t.bpm }, 237: { lows: [e], mids: [e], highs: [e * 0.8] }, 6: { descriptors: t.tags.map(([text, weight]) => ({ text, weight })) } }]; })) },
         },
         GraphQL: { Definitions: {}, Request: async (def, vars) => {
@@ -144,18 +148,20 @@ async function run(variant, world, user, seed) {
     const ctx = dom.getInternalVMContext();
     load("sfCore.js");
     if (has("waveBrain.js")) {
-        let brain = read("waveBrain.js");
+        let brain = read("waveBrain.js", from);
         const patch = (a, b) => { const next = brain.replace(a, b); if (next === brain) throw new Error("не нашёл в waveBrain.js: " + a); brain = next; };
         for (const name of off) patch(new RegExp(`\\["${name}", [^\\]]+\\]`), `["${name}", 0, 0, 0]`);
         if (engine === "oracle") { w.__taste = (uri) => user.taste(world.tracks.get(uri)); patch("score: (points || 0) + POINTS *", "score: 200 * window.__taste(tr.uri) + 0 *"); }
-        for (const [a, b] of VARIANTS[variant] || []) patch(a, b);
+        for (const [a, b, file] of VARIANTS[variant] || []) if (!file) patch(a, b);
         if (process.env.PROBE && engine === "super") { // признаки всех кандидатов рядом с настоящим вкусом
             w.__probe = (x, tr) => probe.push([...Array.from(x), user.taste(world.tracks.get(tr.uri))]);
             patch("tr.brain = {", "window.__probe(x, tr); tr.brain = {");
         }
         w.eval(brain);
     }
-    load("myWave.js");
+    let waveSrc = read("myWave.js", from);
+    for (const [a, b, file] of VARIANTS[variant] || []) if (file === "myWave.js") { if (!waveSrc.includes(a)) throw new Error("не нашёл в myWave.js: " + a); waveSrc = waveSrc.replace(a, b); }
+    w.eval(waveSrc);
     const wave = w.__sfMyWave, ws = wave.state, dbg = wave._debug;
     const tick = () => new Promise((res) => setImmediate(res));
     const settle = async () => { for (let i = 0; i < 12; i++) await tick(); };
