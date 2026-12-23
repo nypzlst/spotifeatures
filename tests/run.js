@@ -12,6 +12,12 @@ const root = path.join(__dirname, "..");
 const ext = (f) => path.join(root, "extension", f);
 const extDir = path.join(root, "extension");
 
+// «Моя волна» — два файла: сама волна (myWave.js) и её окно (myWaveUi.js). Тесты получают их одним файлом
+const waveDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-wave-"));
+const WAVE = path.join(waveDir, "myWave.js");
+const windowSource = fs.readFileSync(ext("myWaveUi.js"), "utf8");
+fs.writeFileSync(WAVE, windowSource + "\n" + fs.readFileSync(ext("myWave.js"), "utf8"));
+
 // тест -> аргументы (какой файл расширения он проверяет)
 const TESTS = {
     "autoskip": [ext("autoSkip.js")],
@@ -25,24 +31,24 @@ const TESTS = {
     "hub": [ext("buttonHub.js")],
     "lyrics_health": [ext("lyricsVisual.js"), ext("sfCore.js")],
     "lyrics_unlock": [ext("lyricsVisual.js")],
-    "mywave": [ext("myWave.js")],
-    "mywave_add": [ext("myWave.js")],
-    "mywave_card": [ext("myWave.js")],
-    "mywave_queue": [ext("myWave.js")],
-    "mywave_precision": [ext("myWave.js")],
-    "mywave_reload": [ext("myWave.js")],
-    "mywave_versions": [ext("myWave.js")],
-    "mywave_axes": [ext("myWave.js")],
-    "mywave_back": [ext("myWave.js")],
-    "mywave_beat": [ext("myWave.js")],
-    "mywave_exp": [ext("myWave.js")],
-    "mywave_learning": [ext("myWave.js"), ext("listeningStats.js")],
-    "mywave_restore": [ext("myWave.js")],
-    "mywave_shuffle": [ext("myWave.js")],
-    "mywave_skips": [ext("myWave.js")],
-    "mywave_three": [ext("myWave.js")],
-    "mywave_transport": [ext("myWave.js")],
-    "mywave_wider": [ext("myWave.js")],
+    "mywave": [WAVE],
+    "mywave_add": [WAVE],
+    "mywave_card": [WAVE],
+    "mywave_queue": [WAVE],
+    "mywave_precision": [WAVE],
+    "mywave_reload": [WAVE],
+    "mywave_versions": [WAVE],
+    "mywave_axes": [WAVE],
+    "mywave_back": [WAVE],
+    "mywave_beat": [WAVE],
+    "mywave_exp": [WAVE],
+    "mywave_learning": [WAVE, ext("listeningStats.js")],
+    "mywave_restore": [WAVE],
+    "mywave_shuffle": [WAVE],
+    "mywave_skips": [WAVE],
+    "mywave_three": [WAVE],
+    "mywave_transport": [WAVE],
+    "mywave_wider": [WAVE],
     "popup_modal": [],
     "quickadd_modal": [ext("quickAddPlaylist.js")],
     "search_dropdown": [ext("searchDropdown.js")],
@@ -52,21 +58,21 @@ const TESTS = {
     "theme_modal": [ext("themeStudio.js")],
     "ui_tweaks": [ext("uiTweaks.js")],
     "volume_saver": [ext("volumeSaver.js")],
-    "wincontrols": [ext("themeStudio.js"), ext("myWave.js")],
+    "wincontrols": [ext("themeStudio.js"), WAVE],
     "wincontrols_startup": [ext("themeStudio.js")],
     "ytm_inbox": [ext("ytmInbox.js")],
 };
 
 // У волны два подбора, обычный и «Супер-волна»: все обещания волны (очередь, фильтры, вокал, новые артисты…)
-// проверяем и с ней. Тест получает один файл, где ядро waveBrain.js стоит перед myWave.js
-const superDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-super-"));
-const superWave = path.join(superDir, "myWave.js");
+// проверяем и с ней. Тест получает один файл, где ядро waveBrain.js стоит перед окном и myWave.js
+const superWave = path.join(waveDir, "superWave.js");
 // «Супер-волна» включается кнопкой, а здесь она включена сразу
 const superSource = fs.readFileSync(ext("myWave.js"), "utf8").replace('engine: "classic",', 'engine: "super",');
 if (!superSource.includes('engine: "super",')) throw new Error("run.js: в myWave.js не нашёлся engine по умолчанию");
-fs.writeFileSync(superWave, fs.readFileSync(ext("waveBrain.js"), "utf8") + "\n" + superSource);
-process.on("exit", () => { try { fs.unlinkSync(superWave); fs.rmdirSync(superDir); } catch (_) {} });
+fs.writeFileSync(superWave, [fs.readFileSync(ext("waveBrain.js"), "utf8"), windowSource, superSource].join("\n"));
+process.on("exit", () => { try { fs.unlinkSync(WAVE); fs.unlinkSync(superWave); fs.rmdirSync(waveDir); } catch (_) {} });
 for (const [n, args] of Object.entries(TESTS)) if (n === "mywave" || n.startsWith("mywave_")) TESTS[`super:${n}`] = [superWave, ...args.slice(1)];
+TESTS["wave_window"] = [ext("myWave.js"), ext("myWaveUi.js")];
 TESTS["wave_brain"] = [ext("waveBrain.js"), superWave];
 TESTS["mywave_presets"] = [superWave, ext("listeningStats.js")]; // только «Супер-волна»: у обычной пресеты прежние
 const fileOf = (n) => path.join(__dirname, `${n.replace("super:", "")}.test.js`);
@@ -83,6 +89,7 @@ function testsForChanged(files) {
     return Object.keys(TESTS).filter((n) => {
         if (base.includes(path.basename(fileOf(n))) || usesMock(n)) return true;
         if (base.includes("waveBrain.js") && TESTS[n].includes(superWave)) return true;
+        if ((base.includes("myWave.js") || base.includes("myWaveUi.js")) && (TESTS[n].includes(WAVE) || TESTS[n].includes(superWave))) return true;
         const reads = DIR_READS[n] || TESTS[n].map((a) => path.basename(a));
         return reads.some((r) => base.includes(r));
     });
