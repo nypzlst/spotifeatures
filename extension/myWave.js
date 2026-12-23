@@ -42,7 +42,7 @@
         { id: "rave", label: "Рейв / Разнос", colors: ["#ec4899", "#f97316", "#a855f7"], desc: "Максимальная энергия, жёсткий бас и скорость" },
     ];
 
-    // settings.engine: classic — обычный подбор, super — «Супер-волна» (кнопка под сферой), compare — «Сравнить вслепую»:
+    // settings.engine: super — «Супер-волна» (основной), classic — обычный подбор (кнопка под сферой), compare — «Сравнить вслепую»:
     // каждая подборка случайным алгоритмом, счёт — в строке подбора
     const COMPARE_MIN = 40; // меньше реакций на каждый алгоритм — счёт ещё случайность
     // Пометки особых версий в названии трека
@@ -91,7 +91,7 @@
             visualizer: "off",
             stillOrb: true, // анимация выключена по умолчанию (отметка разового переключения, см. ниже)
             experimental: true,
-            engine: "classic",
+            engine: "super",
             expRef: null,
             tasteMemory: "on",
         };
@@ -3344,7 +3344,7 @@
     // Для «Моей статистики»: из какого пресета и от какого подбора трек. Не из волны — null
     function trackTag(uri) {
         const preset = waveMoodOf(uri);
-        return preset ? { preset, engine: waveState.expTrackInfo?.get(uri)?.engine || waveState.settings.engine } : null;
+        return preset ? { preset, engine: waveState.expTrackInfo?.get(uri)?.engine || (superWave() ? waveState.settings.engine : "classic") } : null;
     }
 
     window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, trackTag, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { brain: superWave, featureCache, build: buildWaveBatch, trackLeft: recordTrackLeft, saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText, feedback: recordWaveFeedback } };
