@@ -35,7 +35,7 @@ function boot() {
 const btn = (w, text) => [...w.document.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
 
 (async () => {
-    store["sf:myWaveSettings_v1"] = JSON.stringify({ mood: "gaming", tempo: "fast", experimental: true });
+    store["sf:myWaveSettings_v1"] = JSON.stringify({ mood: "gaming", tempo: "fast", experimental: true, visualizer: "orb", stillOrb: true });
     // ---- 1. taste memory
     const A = boot();
     A.w.__sfMyWave.open(); await sleep(30);

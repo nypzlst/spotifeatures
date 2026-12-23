@@ -17,6 +17,10 @@
     const DB_NAME = "spotifeatures_stats_db";
     const DB_STORE = "plays";
     const PENDING_KEY = "sf:statsPending_v1"; // текущий трек, чтобы не терять прослушивание при перезапуске
+    const REPAIR_KEY = "sf:statsRepair_v1";    // старые ложные пропуски уже исправлены (сколько)
+    const REPAIR_NEAR_MS = 10000;
+    const REPAIR_PAUSE_MS = 600000;
+    const MAX_GAP_MS = 600000;                 // длина трека неизвестна
     const MAX_RECORDS = 60000;
     const MIN_RECORD_MS = 5000;  // короче — не пишем вообще (случайные клики)
     const PLAY_MS = 30000;       // прослушивание засчитывается с 30 с (или с половины короткого трека)
@@ -55,6 +59,7 @@
             tx.onerror = () => reject(tx.error);
         });
         cache = null;
+        if (totals) totals.book.add(rec);
         recordsSinceTrim++;
         if (recordsSinceTrim > 200) {
             recordsSinceTrim = 0;
@@ -110,6 +115,7 @@
             tx.onerror = () => resolve();
         });
         cache = null;
+        dropTotals();
     }
 
     // Для бэкапа в «Центре управления»
@@ -136,6 +142,9 @@
             tx.onerror = () => reject(tx.error);
         });
         cache = null;
+        dropTotals();
+        // В старом бэкапе могут быть ложные пропуски: при следующем запуске Spotify проверим записи ещё раз
+        if (added) try { Spicetify.LocalStorage.set(REPAIR_KEY, ""); } catch (_) {}
         return added;
     }
 
@@ -153,6 +162,12 @@
         return /^https:\/\//.test(url) ? url : "";
     }
 
+    // Трек из «Моей волны»: какой пресет и какой подбор его поставил
+    function waveTag(uri) {
+        if (!String(Spicetify.Player.data?.context?.uri || Spicetify.Player.data?.context_uri || "").includes("spotifeatures-wave")) return {};
+        try { return window.__sfMyWave?.trackTag?.(uri) || {}; } catch (_) { return {}; }
+    }
+
     function snapshotItem(item) {
         const uri = item?.uri || "";
         if (!uri.startsWith("spotify:track:")) return null; // подкасты и локальные файлы не считаем
@@ -168,27 +183,36 @@
             image: imageUrl(item),
             durationMs: dur,
             context: String(Spicetify.Player.data?.context?.uri || Spicetify.Player.data?.context_uri || ""),
+            ...waveTag(uri),
         };
     }
 
-    let current = null; // { ...snapshot, startedAt, listenedMs, lastTick }
+    let current = null; // { ...snapshot, startedAt, listenedMs, lastTick, playing } — playing: играл ли трек с прошлого замера
+
+    function isPlayingNow() {
+        try {
+            return Boolean(Spicetify.Player.isPlaying());
+        } catch (_) {
+            return false;
+        }
+    }
 
     function startTrack() {
         const snap = snapshotItem(Spicetify.Player.data?.item);
-        current = snap ? { ...snap, startedAt: Date.now(), listenedMs: 0, lastTick: Date.now() } : null;
+        current = snap ? { ...snap, startedAt: Date.now(), listenedMs: 0, lastTick: Date.now(), playing: isPlayingNow() } : null;
     }
 
+    // Время считаем между событиями (старт, пауза, смена трека), таймер только подстраховывает: пока Spotify закрыт
+    // другим окном, например игрой, его таймеры срабатывают раз в минуту и реже.
     function tick() {
         if (!current) return;
         const now = Date.now();
         const dt = now - current.lastTick;
+        const wasPlaying = current.playing;
         current.lastTick = now;
-        let playing = false;
-        try {
-            playing = Spicetify.Player.isPlaying();
-        } catch (_) {}
-        // dt > 5 с — спали/вкладка зависла: такое время не засчитываем
-        if (playing && dt > 0 && dt < 5000) current.listenedMs += dt;
+        current.playing = isPlayingNow();
+        // Промежуток длиннее самого трека — компьютер спал, а не играл
+        if (wasPlaying && dt > 0 && dt <= (current.durationMs || MAX_GAP_MS)) current.listenedMs += dt;
     }
 
     function finishTrack() {
@@ -197,6 +221,8 @@
         current = null;
         try { Spicetify.LocalStorage.set(PENDING_KEY, ""); } catch (_) {}
         if (!c || c.listenedMs < MIN_RECORD_MS) return;
+        // В момент старта волна могла ещё не узнать свой трек (первый в очереди, запуск Spotify)
+        if (!c.preset && /spotifeatures-wave/.test(c.context)) try { Object.assign(c, window.__sfMyWave?.trackTag?.(c.uri)); } catch (_) {}
         const listened = Math.min(c.listenedMs, c.durationMs > 0 ? c.durationMs * 1.5 : c.listenedMs);
         const threshold = c.durationMs > 0 ? Math.min(PLAY_MS, c.durationMs * 0.5) : PLAY_MS;
         const d = new Date(c.startedAt);
@@ -210,6 +236,7 @@
             image: c.image,
             durationMs: c.durationMs,
             context: c.context,
+            ...(c.preset ? { preset: c.preset, engine: c.engine } : {}),
             ts: c.startedAt,
             hour: d.getHours(),
             weekday: (d.getDay() + 6) % 7, // 0 = понедельник
@@ -226,23 +253,63 @@
         try { Spicetify.LocalStorage.set(PENDING_KEY, ""); } catch (_) {}
         if (!p || typeof p.uri !== "string" || !(p.listenedMs > 0)) return;
         if (Date.now() - (p.savedAt || 0) > 6 * 3600 * 1000) return;
-        current = { ...p, lastTick: Date.now() };
+        current = { ...p, lastTick: Date.now(), playing: false }; // пока Spotify был закрыт, ничего не играло
         finishTrack();
     }
 
     function savePending() {
         if (!current) return;
+        tick();
         try {
             Spicetify.LocalStorage.set(PENDING_KEY, JSON.stringify({ ...current, savedAt: Date.now() }));
         } catch (_) {}
     }
 
+    // Прежние версии (до 1.8.1 включительно) теряли время, пока Spotify был закрыт другим окном: дослушанный трек попадал в историю как
+    // пропуск на 5-й секунде. Один раз исправляем записи, где видно, что трек доиграл: следующий начался ровно через
+    // его длину, или «Супер-волна» запомнила его дослушанным. Прежнее время остаётся в записи (was).
+    async function repairOldRecords() {
+        if (Spicetify.LocalStorage.get(REPAIR_KEY)) return 0;
+        const finished = new Map(); // uri -> когда доиграл
+        try {
+            for (const [uri, liked, , ts] of JSON.parse(Spicetify.LocalStorage.get("sf:myWaveBrain_v1") || "{}").examples || []) if (liked > 0) finished.set(uri, ts);
+        } catch (_) {}
+        const records = (await allRecords()).slice();
+        const played = (r, end) => end - r.ts;
+        const wrong = records.filter((r, i) => {
+            if (!(r.durationMs > 60000) || r.listenedMs >= r.durationMs * 0.6) return false;
+            const next = records[i + 1];
+            if (next && Math.abs(played(r, next.ts) - r.durationMs) <= REPAIR_NEAR_MS) return true;
+            const end = finished.get(r.uri);
+            return end > 0 && played(r, end) >= r.durationMs * 0.8 && played(r, end) <= r.durationMs + REPAIR_PAUSE_MS;
+        });
+        if (wrong.length) {
+            const db = await openDb();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(DB_STORE, "readwrite");
+                const st = tx.objectStore(DB_STORE);
+                for (const r of wrong) st.put({ ...r, was: r.listenedMs, listenedMs: r.durationMs, counted: true, skipped: false });
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+            });
+            dropTotals();
+        }
+        cache = null;
+        Spicetify.LocalStorage.set(REPAIR_KEY, String(wrong.length));
+        return wrong.length;
+    }
+
+    const repaired = repairOldRecords().catch((err) => {
+        console.warn("[ListeningStats] repair failed:", err);
+        return 0;
+    });
     restorePending();
     startTrack();
     setInterval(tick, 1000);
     setInterval(savePending, 15000);
     Spicetify.Player.addEventListener("songchange", () => {
         const nextUri = Spicetify.Player.data?.item?.uri || "";
+        tick();
         if (current && current.uri === nextUri) {
             // тот же трек пошёл заново (повтор) — это новое прослушивание, только если старое уже набрало время
             if (current.listenedMs < PLAY_MS) return;
@@ -250,6 +317,7 @@
         finishTrack();
         startTrack();
     });
+    Spicetify.Player.addEventListener("onplaypause", tick);
     window.addEventListener("beforeunload", () => savePending());
 
     // ------------------------------------------------------------------
@@ -427,11 +495,11 @@
     // affinityFrom — «Забыть всё» в волне: вкус (plays/skips/артисты) считаем только после этого момента,
     // а сам факт «уже слышал» (seen/heard/lastTs) остаётся — иначе «Только новое» снова принесёт старое.
     const TASTE_HALF_LIFE_DAYS = 60;
-    function computeTaste(records, now = Date.now(), affinityFrom = 0) {
+    function tasteBook(affinityFrom = 0, start = Date.now()) {
         const tracks = new Map();
-        const sums = new Map(); // артист (строчными) -> { pos, neg } с затуханием по времени
-        for (const r of records) {
-            if (!r.uri || !r.uri.startsWith("spotify:track:")) continue;
+        const sums = new Map(); // артист (строчными) -> { pos, neg } на момент start; затухание применяем при чтении
+        function add(r) {
+            if (!r.uri || !r.uri.startsWith("spotify:track:")) return;
             let t = tracks.get(r.uri);
             if (!t) {
                 t = { uri: r.uri, name: r.name || "", artists: r.artists || [], durationMs: r.durationMs || 0, seen: 0, heard: 0, plays: 0, skips: 0, lastTs: 0, lastSkipTs: 0 };
@@ -440,13 +508,17 @@
             t.seen++;
             if (r.counted) t.heard++;
             if (r.ts > t.lastTs) t.lastTs = r.ts;
-            if (r.ts < affinityFrom || (!r.counted && !r.skipped)) continue;
+            if (r.ts < affinityFrom || (!r.counted && !r.skipped)) return;
             if (r.counted) t.plays++;
             else {
                 t.skips++;
                 if (r.ts > t.lastSkipTs) t.lastSkipTs = r.ts;
             }
-            const w = Math.pow(0.5, Math.max(0, now - r.ts) / DAY / TASTE_HALF_LIFE_DAYS);
+            if (r.preset) { // пресет волны -> [послушал, пропустил]
+                const m = ((t.moods = t.moods || {})[r.preset] = t.moods[r.preset] || [0, 0]);
+                m[r.counted ? 0 : 1]++;
+            }
+            const w = Math.pow(0.5, (start - r.ts) / DAY / TASTE_HALF_LIFE_DAYS);
             for (const name of r.artists || []) {
                 const key = String(name).toLowerCase();
                 const s = sums.get(key) || { pos: 0, neg: 0 };
@@ -456,21 +528,60 @@
             }
         }
         // Оценка артиста −25…+20: растёт с прослушиваниями, падает с долей пропусков (один пропуск не в счёт)
-        const artists = new Map();
-        for (const [key, s] of sums) {
-            const ratio = s.neg / (s.pos + s.neg);
-            const good = Math.min(20, 6 * Math.log2(1 + s.pos)) * (1 - ratio);
-            const bad = s.neg >= 1.5 ? Math.min(25, 5 * s.neg) * ratio : 0;
-            const score = good - bad;
-            if (Math.abs(score) >= 1) artists.set(key, score);
+        function read(now = Date.now()) {
+            const artists = new Map();
+            const fade = Math.pow(0.5, (now - start) / DAY / TASTE_HALF_LIFE_DAYS);
+            for (const [key, s] of sums) {
+                const pos = s.pos * fade, neg = s.neg * fade;
+                const ratio = neg / (pos + neg);
+                const good = Math.min(20, 6 * Math.log2(1 + pos)) * (1 - ratio);
+                const bad = neg >= 1.5 ? Math.min(25, 5 * neg) * ratio : 0;
+                const score = good - bad;
+                if (Math.abs(score) >= 1) artists.set(key, score);
+            }
+            return { tracks, artists };
         }
-        return { tracks, artists };
+        return { add, read };
+    }
+    function computeTaste(records, now = Date.now(), affinityFrom = 0) {
+        const book = tasteBook(affinityFrom, now);
+        for (const r of records) book.add(r);
+        return book.read(now);
+    }
+    // Итоги для волны держим готовыми: всю историю читаем один раз за запуск Spotify, порциями, чтобы интерфейс не
+    // замирал, а потом только дописываем новые прослушивания
+    const TOTALS_PAGE = 2000;
+    let totals = null;        // { from, book }
+    let totalsLoad = null;    // { from, promise }
+    function dropTotals() { totals = null; totalsLoad = null; }
+    async function loadTotals(from) {
+        const db = await openDb();
+        const book = tasteBook(from);
+        const mine = totalsLoad;
+        for (let last = 0; ;) {
+            const page = await new Promise((resolve, reject) => {
+                const r = db.transaction(DB_STORE).objectStore(DB_STORE).getAll(IDBKeyRange.lowerBound(last, true), TOTALS_PAGE);
+                r.onsuccess = () => resolve(r.result);
+                r.onerror = () => reject(r.error);
+            });
+            for (const r of page) book.add(r);
+            // Последняя порция: итоги готовы в тот же миг, и запись, которая придёт следом, не потеряется и не задвоится
+            if (page.length < TOTALS_PAGE) {
+                if (totalsLoad === mine) totals = { from, book };
+                return book;
+            }
+            last = page[page.length - 1].id;
+            await new Promise((r) => setTimeout(r, 0));
+        }
     }
     async function taste({ affinityFrom = 0 } = {}) {
-        const hadCache = Boolean(cache);
-        const res = computeTaste(await allRecords(), Date.now(), affinityFrom);
-        if (!hadCache) cache = null; // окно статистики закрыто — не держим всю историю в памяти
-        return res;
+        if (totals && totals.from === affinityFrom) return totals.book.read();
+        if (!totalsLoad || totalsLoad.from !== affinityFrom) {
+            totals = null;
+            const load = (totalsLoad = { from: affinityFrom, promise: null });
+            load.promise = loadTotals(affinityFrom).finally(() => { if (totalsLoad === load) totalsLoad = null; });
+        }
+        return (await totalsLoad.promise).read();
     }
 
     // Запасной вариант, пока истории мало: давно лайкнутые треки, которые ты ни разу не слушал за время статистики
@@ -1061,6 +1172,6 @@
         computeForgotten,
         computeTaste,
         taste,
-        _debug: { allRecords, finishTrack, startTrack, tick, current: () => current },
+        _debug: { repaired, allRecords, addRecord, finishTrack, startTrack, tick, current: () => current },
     };
 })();

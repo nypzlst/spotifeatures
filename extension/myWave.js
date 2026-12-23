@@ -180,7 +180,8 @@
             versions: "all",
             explicit: "allow",
             batchSize: "32",
-            visualizer: "orb",
+            visualizer: "off",
+            stillOrb: true, // анимация выключена по умолчанию (отметка разового переключения, см. ниже)
             experimental: true,
             engine: "classic",
             expRef: null,
@@ -196,6 +197,10 @@
                 else if (saved.texture === "bass" || saved.texture === "soft") saved.sound = saved.sound || saved.texture;
             }
             delete saved.texture;
+            // Анимация сферы теперь по умолчанию выключена: у старых настроек гасим её один раз,
+            // дальше решает переключатель под сферой
+            if (!saved.stillOrb) saved.visualizer = "off";
+            saved.stillOrb = true;
             return { ...defaults, ...saved, experimental: true }; // новый подбор — основной
         } catch (_) {
             return defaults;
@@ -988,7 +993,7 @@
     const tasteKey = (settings) => (settings?.expRef?.here ? "here" : settings?.mood) || "mix";
     function moodTaste(mood) {
         const m = mood || tasteKey(waveState.settings);
-        if (!tasteByMood[m]) tasteByMood[m] = { bpmShift: 0, energyShift: 0, valenceShift: 0, liked: [], disliked: [], seeds: [], artists: new Map() };
+        if (!tasteByMood[m]) tasteByMood[m] = { bpmShift: 0, energyShift: 0, valenceShift: 0, liked: [], disliked: [], seeds: [], artists: new Map(), loved: new Map() };
         return tasteByMood[m];
     }
     // Самая низкая оценка артиста: общая вместе с минусом того пресета, где он не подошёл сильнее всего
@@ -1019,7 +1024,7 @@
         if (days < 0) tasteAt = now; // часы перевели назад
         if (days < 1 / 24) return;
         const decay = Math.pow(0.97, days);
-        for (const scores of [waveState.artistScores, waveState.nearScores, ...Object.values(tasteByMood).map((t) => t.artists)]) {
+        for (const scores of [waveState.artistScores, waveState.nearScores, ...Object.values(tasteByMood).flatMap((t) => [t.artists, t.loved])]) {
             for (const [k, v] of scores) {
                 if (Math.abs(v * decay) < 1) scores.delete(k);
                 else scores.set(k, v * decay);
@@ -1044,7 +1049,7 @@
             for (const [m, t] of Object.entries(tasteByMood)) {
                 moods[m] = {
                     bpmShift: t.bpmShift, energyShift: t.energyShift, valenceShift: t.valenceShift,
-                    liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10), artists: strongest(t.artists),
+                    liked: t.liked.slice(-6), disliked: t.disliked.slice(-6), seeds: t.seeds.slice(-10), artists: strongest(t.artists), loved: strongest(t.loved),
                 };
             }
             const artists = strongest(waveState.artistScores);
@@ -1074,6 +1079,7 @@
                 cur.disliked = Array.isArray(t.disliked) ? t.disliked : [];
                 cur.seeds = Array.isArray(t.seeds) ? t.seeds.filter((u) => typeof u === "string") : [];
                 for (const [k, v] of Array.isArray(t.artists) ? t.artists : []) if (Number.isFinite(v)) cur.artists.set(k, v);
+                for (const [k, v] of Array.isArray(t.loved) ? t.loved : []) if (Number.isFinite(v)) cur.loved.set(k, v);
             }
             tasteAt = Number(d.savedAt) || Date.now();
             decayTaste();
@@ -1143,11 +1149,75 @@
         if (!brainInstance || waveState.settings.tasteMemory === "off") return;
         try { Spicetify.LocalStorage.set(BRAIN_KEY, JSON.stringify(brainInstance.dump())); } catch (_) {}
     }
+    // ---- Пресеты «Супер-волны» ----
+    // «Микс» — про твой вкус. Остальные пресеты — про настроение: отталкиваются от жанровых плейлистов и от того, что
+    // зашло в этом же пресете, а лайки и целевой плейлист только подсказывают знакомых артистов. Выбрал базу вкуса,
+    // «Любимое» или «Похоже на…» сам — волна слушается. withLibrary — запасной ход: плейлисты Spotify не нашлись
+    const isPresetMood = (settings) => (settings.mood || "mix") !== "mix" && !settings.expRef;
+    function presetWave(settings) {
+        return isPresetMood(settings) && settings.source === "taste" && settings.familiarity !== "familiar"
+            && !settings.withLibrary && Boolean(superWave(settings));
+    }
+    // «Мой вкус» в пресете «Супер-волны» значит другое — так и называем
+    const sourceLabel = (settings) => (presetWave(settings) ? "По настроению" : SOURCES.find((x) => x.id === settings.source)?.label || "");
+    const PRESET_GUESTS = 1 / 5;    // не больше стольких мест — знакомым артистам, которых этот пресет ещё не проверил
+    const PRESET_NEW = 0.4;         // доля новых артистов против «Микса»
+    const PRESET_SEEDS = 5;         // от скольких удачных треков пресета берём радио
+    const PRESET_PROVEN = 8;        // с такой оценкой в пресете артист здесь уже свой: сохранил трек или дважды дослушал
+    const PRESET_LOVE_FULL = 15;    // с такой оценкой артист в пресете любимый
+    const PRESET_HINT = 0.8;        // насколько любовь к артисту в целом помогает ему в пресете
+    // Оценка артиста внутри пресета: минус, поставленный здесь, и общий минус. Общий плюс не считаем — это про «Микс»
+    const presetMinus = (artists, settings) => artists.reduce((sum, a) => sum + (moodTaste(tasteKey(settings)).artists.get(a.toLowerCase()) || 0)
+        + Math.min(0, waveState.artistScores.get(a.toLowerCase()) || 0), 0);
+    const presetLove = (artists, settings) => Math.max(0, ...artists.map((a) => moodTaste(tasteKey(settings)).loved.get(a.toLowerCase()) || 0));
+    function isGuest(tr, settings) {
+        return (isKnownTrack(tr.uri) || tr.artists.some((a) => waveState.knownArtists.has(a.toLowerCase())))
+            && presetLove(tr.artists, settings) < PRESET_PROVEN;
+    }
+    // Из какого пресета трек. Не из волны — «Микс»: лайк посреди чужого альбома ничего не говорит о «Чилле»
+    function waveMoodOf(uri) {
+        const mood = waveState.expTrackInfo?.get(uri)?.waveMood;
+        if (mood) return mood;
+        return waveState.contextUris.includes(uri) || waveState.queuedUris.includes(uri) ? tasteKey(waveState.settings) : "";
+    }
+    function trackByUri(uri) {
+        const h = heard.tracks.get(uri);
+        return featureCache.get(uri) || waveState.expTrackInfo?.get(uri)
+            || normalizeTrackRow({ uri, name: h?.name || "", artists: (h?.artists || []).map((name) => ({ name })), duration: h?.durationMs });
+    }
+    // Отправные точки пресета — то, что здесь зашло. Пока ничего не зашло, хватит жанровых плейлистов
+    async function pickPresetSeeds(settings, brain) {
+        const mood = tasteKey(settings);
+        const hits = new Map(moodTaste(mood).seeds.map((u) => [u, 2]));
+        for (const e of brain.remembered(mood, { own: true })) if (e.y > 0) hits.set(e.uri, e.strong ? 2 : 1);
+        const list = shuffleArray(Array.from(hits).filter(([u]) => !isRejectedTrack(u))).sort((a, b) => b[1] - a[1]).slice(0, SEED_SAMPLE)
+            .map(([u, w]) => ({ tr: trackByUri(u), w })).filter((x) => x.tr).map((x) => ({ ...x, tr: { ...x.tr } }));
+        if (!list.length) return [];
+        await enrichFromCache(list.map((x) => x.tr));
+        calibrateWaveEnergy(list.map((x) => x.tr));
+        const tg = expTargets(settings);
+        return brain.pickSeeds(list.map(({ tr, w }) => ({ tr, cost: seedMisfit(tr, tg) * 10 + Math.random() * 6 - 3 * w })), PRESET_SEEDS, [], mood).map((t) => t.uri);
+    }
+
+    // Знакомые артисты под настроение: из библиотеки берём подходящие треки, из их радио — только твоих же артистов.
+    // Остальное из этих радио не берём: иначе лайки снова вели бы весь пресет
+    const GUEST_SAMPLE = 150;
+    const GUEST_RADIOS = 3;
+    async function fetchPresetGuests(settings) {
+        const sample = mixEvenly([likedRows(), targetList.rows], GUEST_SAMPLE).filter((t) => !isRejectedTrack(t.uri)).map((t) => ({ ...t }));
+        await enrichFromCache(sample);
+        calibrateWaveEnergy(sample);
+        const tg = expTargets(settings);
+        const fits = shuffleArray(sample.filter((t) => expPasses(t, tg, 0) && seedMisfit(t, tg) < 0.5));
+        const radios = await Promise.all(fits.slice(0, GUEST_RADIOS).map((t) => fetchRadioPlaylistForSeed(t.uri)));
+        return fits.concat(radios.flat().filter((t) => t.artists.some((a) => waveState.knownArtists.has(a.toLowerCase()))));
+    }
+
     // Реакция на трек. Возвращает true, если настроение сменилось и треки впереди пора пересобрать
     function brainLearn(uri, kind) {
         const brain = superWave();
         if (!brain || !uri) return false;
-        const mood = tasteKey(waveState.settings);
+        const mood = waveMoodOf(uri) || "mix";
         const tr = waveState.expTrackInfo?.get(uri) || featureCache.get(uri) || { uri, artists: trackArtists(uri) };
         brain.learn(tr, kind, mood);
         // energy у сыгравшего — место в его подборке; следующей нужна сырая громкость, место она посчитает сама
@@ -1189,6 +1259,7 @@
     function artistLove(artists, settings) {
         const counts = settings.source === "none" ? null : likedArtistCounts();
         const likes = counts ? Math.max(0, ...artists.map((a) => counts.get(a.toLowerCase()) || 0)) : 0;
+        if (presetWave(settings)) return Math.min(1, presetLove(artists, settings) / PRESET_LOVE_FULL + PRESET_HINT * Math.min(1, 0.25 * Math.log2(1 + likes)));
         return Math.min(1, Math.max(0, artistTaste(artists, settings)) / ARTIST_BONUS_MAX + 0.25 * Math.log2(1 + likes));
     }
     // Кто с кем попадается в радио за этот запуск: от чего радио -> артисты каждого трека. Сами треки старых радио в
@@ -1211,7 +1282,7 @@
     // медиатека или прибавилось радио: иначе первая подборка запомнила бы, что любимых артистов у тебя нет
     function artistCircles(settings) {
         likedArtistCounts();
-        const key = `${artistCounts.key}|${radioVersion}|${settings.source === "none"}|${tasteKey(settings)}`;
+        const key = `${artistCounts.key}|${radioVersion}|${settings.source === "none"}|${presetWave(settings)}|${tasteKey(settings)}`;
         if (circles.key === key) return circles.map;
         const map = new Map();
         for (const tracks of radioMemory.values()) {
@@ -1242,6 +1313,7 @@
     const tasteSample = { key: "", at: 0, likes: [] };
     async function tasteExamples(settings, { brain, ref, seeds, radioLists, quick }) {
         const mood = tasteKey(settings);
+        const preset = presetWave(settings); // только то, как ты слушал этот пресет
         const likes = new Map(), reacts = new Map();
         const add = (map, tr, w, y) => { if (tr && (map.get(tr.uri)?.w || 0) < w) map.set(tr.uri, { tr, w, y }); };
         const byUri = (uri) => featureCache.get(uri) || waveState.expTrackInfo?.get(uri) || normalizeTrackRow({ uri, name: heard.tracks.get(uri)?.name || "", artists: [] });
@@ -1252,7 +1324,7 @@
                 const own = (radioLists[0] || []).filter((t) => artistByTrack.get(t.uri)?.uri === ref.uri);
                 for (const t of (own.length ? own : radioLists[0] || []).slice(0, 12)) add(likes, t, 1);
             }
-        } else if (settings.source !== "none") {
+        } else if (settings.source !== "none" && !preset) {
             const key = `${settings.source}|${targetPlaylistUri()}|${libraryRows.length > 0}`; // догрузилась медиатека — образцы берём из всей
             if (tasteSample.key !== key || Date.now() - tasteSample.at > LIBRARY_TTL_MS || !tasteSample.likes.length) {
                 const target = settings.source === "liked" || settings.source === "fresh" ? [] : targetList.rows;
@@ -1267,16 +1339,22 @@
             for (const { tr, w } of tasteSample.likes) if (!isRejectedTrack(tr.uri)) add(likes, tr, w);
             for (const tr of historyFavorites(50)) add(likes, tr, Math.min(1.6, 0.8 + 0.1 * (heard.tracks.get(tr.uri)?.plays || 0)));
         }
-        if (settings.source !== "none" && !ref) {
+        if (preset) {
+            const here = Array.from(heard.tracks.values()).filter((h) => h.moods?.[mood]).sort((a, b) => b.lastTs - a.lastTs).slice(0, REACTS_MAX);
+            for (const h of here) {
+                const [plays, skips] = h.moods[mood];
+                add(reacts, trackByUri(h.uri), Math.min(1.5, 0.5 + 0.25 * (plays + skips)), (plays - skips) / (plays + skips));
+            }
+        } else if (settings.source !== "none" && !ref) {
             // «Моя статистика» помнит и дослушанное, и пропуски — карта полезна с первого запуска
             const played = Array.from(heard.tracks.values()).filter((h) => h.plays + h.skips > 0).sort((a, b) => b.lastTs - a.lastTs).slice(0, REACTS_MAX);
             for (const h of played) add(reacts, byUri(h.uri), Math.min(1.5, 0.5 + 0.25 * (h.plays + h.skips)), (h.plays - h.skips) / (h.plays + h.skips));
             for (const uri of Array.from(waveState.blockedUris.keys()).slice(-40)) add(reacts, byUri(uri), 0.4, -1); // из старой памяти: настроение неизвестно
         }
-        for (const e of brain.remembered(mood)) {
+        for (const e of brain.remembered(mood, { own: preset })) {
             reacts.delete(e.uri); // свежий прямой ответ точнее общей статистики
             add(reacts, byUri(e.uri), e.w, e.y);
-            if (e.strong && e.y > 0) add(likes, byUri(e.uri), e.w);
+            if ((e.strong || preset) && e.y > 0) add(likes, byUri(e.uri), e.w); // у пресета лайков нет — хватит и дослушанного
             else if (e.strong) likes.delete(e.uri);
         }
         // Самые весомые и свежие реакции: прямые ответы, потом статистика (она идёт от новых к старым)
@@ -1319,14 +1397,16 @@
 
     // Насколько смело пробовать незнакомое
     const EXPLORE = { familiar: 0.6, balanced: 1, discovery: 1.3, strict: 1.3 };
-    function superOrder(pool, settings, tg, { brain, taste, share, isLast, recentUris, count }) {
+    function superOrder(pool, settings, tg, { brain, taste, share, isLast, recentUris, count, guests }) {
         const base = scoreSettings(settings);
+        const preset = presetWave(settings);
         const circleMap = artistCircles(settings);
         const items = pool.map((tr) => {
-            const artist = artistTaste(tr.artists, settings);
+            const artist = preset ? presetMinus(tr.artists, settings) : artistTaste(tr.artists, settings);
             const fresh = isNewArtist(tr);
+            tr.guest = preset && isGuest(tr, settings);
             return {
-                tr, fresh,
+                tr, fresh, guest: tr.guest,
                 artist: artistLove(tr.artists, settings),
                 circle: circleOf(tr, circleMap),
                 points: axisScore(tr, base) + targetScore(tr, tg) + historyScore(tr, settings) + Math.min(0, artist) - (isLast(tr) ? 1000 : 0),
@@ -1335,7 +1415,7 @@
         const ranked = brain.rank(items, { ...taste, mood: tasteKey(settings), explore: EXPLORE[settings.familiarity] ?? 1 });
         const recent = (recentUris || []).slice(-8).map((u) => waveState.expTrackInfo?.get(u)).filter(Boolean);
         const last = new Set(pool.filter(isLast));
-        const order = brain.compose({ ...ranked, scored: ranked.scored.filter((x) => !last.has(x.tr)) }, { count, share, edge: NEW_ARTIST_EDGE, recent });
+        const order = brain.compose({ ...ranked, scored: ranked.scored.filter((x) => !last.has(x.tr)) }, { count, share, edge: NEW_ARTIST_EDGE, recent, ...(preset ? { guests: PRESET_GUESTS, guestRoom: guestRoom(guests) } : {}) });
         return order.concat(ranked.scored.filter((x) => last.has(x.tr)).map((x) => x.tr));
     }
 
@@ -1444,6 +1524,13 @@
     }
 
     // Жанровые плейлисты под настроение: 3 случайных запроса × до 2 плейлистов
+    // Пресеты держатся на этих плейлистах, поэтому каждый раз берём те, что давно не брали: иначе волна пойдёт по кругу
+    const genreUse = new Map(); // запрос или плейлист -> сколько раз брали за этот запуск
+    function leastUsed(list, count) {
+        const taken = shuffleArray(list).sort((a, b) => (genreUse.get(a) || 0) - (genreUse.get(b) || 0)).slice(0, count);
+        for (const x of taken) genreUse.set(x, (genreUse.get(x) || 0) + 1);
+        return taken;
+    }
     async function fetchMoodGenrePool(settings) {
         const prof = MOOD_PROFILES[settings.mood] || MOOD_PROFILES.mix;
         const noTaste = settings.source === "none";
@@ -1451,7 +1538,7 @@
         if (settings.tempo === "veryFast" && !terms.length) terms = ["drum and bass", "breakcore", "speed metal"];
         if (settings.tempo === "verySlow" && !terms.length) terms = ["slow jams", "ambient", "downtempo"];
         const wordless = settings.vocal === "instrumental" ? shuffleArray(["instrumental beats", "instrumental electronic", "instrumental rock", "ambient instrumental"]) : [];
-        if (noTaste) {
+        if (noTaste || presetWave(settings)) {
             // Без вкуса: добавляем запросы по выбранному звучанию/вайбу, а для «Микса» — общие подборки
             const AXIS_TERMS = {
                 bass: ["bass music", "bass boosted"], soft: ["soft pop", "acoustic chill"], bright: ["indie pop", "summer hits"],
@@ -1459,15 +1546,18 @@
                 happy: ["happy hits", "feel good"], dark: ["dark", "dark electronic"], dance: ["dance hits", "dance party"],
                 calm: ["calm", "peaceful"], epic: ["epic music", "epic"],
             };
-            for (const k of [settings.sound, settings.vibe]) for (const t of AXIS_TERMS[k] || []) if (!terms.includes(t)) terms.push(t);
+            // В пресете — только то, что ты поменял сам: свои запросы у него точнее («Рейву» не нужны танцевальные хиты)
+            const usual = noTaste ? {} : MOOD_PRESETS[settings.mood] || {};
+            for (const axis of ["sound", "vibe"]) if (settings[axis] !== usual[axis]) for (const t of AXIS_TERMS[settings[axis]] || []) if (!terms.includes(t)) terms.push(t);
             if (!terms.length && !wordless.length) terms = ["top hits", "viral hits", "new music friday", "global top 50", "hot hits", "all out 2010s", "indie mix"];
         }
         if (!terms.length && !wordless.length) return [];
-        const picked = shuffleArray(terms).slice(0, noTaste ? 5 : 3);
+        const preset = presetWave(settings);
+        const picked = preset ? leastUsed(terms, 5) : shuffleArray(terms).slice(0, noTaste ? 5 : 3);
         if (wordless.length) picked.push(...wordless.slice(0, picked.length ? 1 : 3)); // «Без слов»: в обычных плейлистах такого мало
         const lists = await Promise.all(picked.map((t) => expSearchPlaylists(t, 8)));
         const playlistUris = [];
-        for (const l of lists) for (const u of shuffleArray(l.slice(0, 5)).slice(0, noTaste ? 3 : 2)) playlistUris.push(u);
+        for (const l of lists) for (const u of preset ? leastUsed(l, 2) : shuffleArray(l.slice(0, 5)).slice(0, noTaste ? 3 : 2)) playlistUris.push(u);
         const trackLists = await Promise.all(playlistUris.map((u) => expPlaylistTracks(u, 80)));
         const out = [];
         for (const l of trackLists) for (const t of l) { t.fromGenre = true; out.push(t); }
@@ -1754,16 +1844,28 @@
 
     // Финальный отбор: не больше maxPerArtist треков одного артиста — считаем всех артистов трека,
     // включая фиты (artistCount продолжается между пачками и заранее учитывает треки, что уже в волне)
-    function pickVerified(verified, desiredCount, maxPerArtist, artistCount) {
+    // Гости пресета: сколько их уже прозвучало и стоит рядом. Счёт общий на всю волну, а не на порцию: перестройки после
+    // пропусков не должны ни обнулять очередь гостя, ни пускать лишних. Первый может прийти сразу, не дожидаясь пятого места
+    function guestCount(uris) {
+        const near = (uris || []).map((u) => waveState.expTrackInfo?.get(u)).filter(Boolean);
+        return { taken: near.filter((t) => t.guest).length, total: near.length + 3 };
+    }
+    const guestRoom = (g) => PRESET_GUESTS * (g.total + 1) - g.taken; // 1 и больше — гостю пора
+    // guests — счёт из guestCount, продолжается между порциями
+    function pickVerified(verified, desiredCount, maxPerArtist, artistCount, guests = null) {
         const finalOrder = verified.accepted.concat(verified.accepted.length >= desiredCount ? [] : verified.near.concat(verified.unchecked));
-        const picked = [];
+        const picked = [], later = [];
         for (const tr of finalOrder) {
             if (picked.length >= desiredCount) break;
+            if (guests && tr.guest && guestRoom(guests) < 0.999) { later.push(tr); continue; }
             const keys = artistKeys(tr);
             if (keys.some((a) => (artistCount.get(a) || 0) >= maxPerArtist)) continue;
             for (const a of keys) artistCount.set(a, (artistCount.get(a) || 0) + 1);
             picked.push(tr);
+            if (guests) { guests.total++; if (tr.guest) guests.taken++; }
         }
+        // Кроме гостей, никого не нашлось: лучше они, чем тишина
+        if (!picked.length && later.length) return pickVerified({ accepted: later, near: [], unchecked: [] }, desiredCount, maxPerArtist, artistCount);
         return picked;
     }
 
@@ -1791,6 +1893,7 @@
         if (!waveState.expTrackInfo) waveState.expTrackInfo = new Map();
         for (const t of picked) {
             if (tg.compare) t.engine = tg.compare;
+            t.waveMood = tg.waveMood;
             waveState.expTrackInfo.set(t.uri, t);
             const eb = effectiveBpm(t, tg.bpm);
             if (eb > 0) waveState.bpmByUri.set(t.uri, Math.round(eb));
@@ -1873,6 +1976,7 @@
         const brain = superWave(settings);
         const ref = settings.expRef && typeof settings.expRef.uri === "string" ? settings.expRef : null;
         const noTaste = settings.source === "none";
+        const preset = presetWave(settings);
         await loadHistory();
         let seeds;
         if (ref) {
@@ -1882,7 +1986,11 @@
         } else if (noTaste) {
             // Без привязки к библиотеке: только то, что лайкнул прямо в этой волне
             seeds = waveState.boostedSeeds.slice(-2);
-
+        } else if (preset) {
+            // Библиотека нужна, только чтобы узнавать знакомых артистов
+            const known = Promise.all([fetchFullLibrary(), fetchTargetPlaylistTracks()]).catch(() => {});
+            seeds = await pickPresetSeeds(settings, brain);
+            await Promise.race([known, new Promise((r) => setTimeout(r, LIBRARY_WAIT_MS))]);
         } else {
             seeds = await pickSeedUris(settings);
         }
@@ -1920,11 +2028,17 @@
             }),
             radiosReady.then(() => new Promise((r) => setTimeout(() => r(noRelated), opts.quickCount && !opts.patient ? RELATED_WAIT_MS : RELATED_REFILL_MS))),
         ]);
-        const [radioLists, genrePool, related] = await Promise.all([
+        const guestsReady = !preset ? [] : Promise.race([
+            fetchPresetGuests(settings).catch((err) => { console.warn("[MyWave] preset guests failed:", err); return []; }),
+            radiosReady.then(() => new Promise((r) => setTimeout(() => r([]), opts.quickCount && !opts.patient ? RELATED_WAIT_MS : RELATED_REFILL_MS))),
+        ]);
+        const [radioLists, genrePool, related, guestPool] = await Promise.all([
             radiosReady,
             wantGenre && (noTaste || settings.familiarity !== "familiar") ? fetchMoodGenrePool(settings) : Promise.resolve([]),
             relatedReady,
+            guestsReady,
         ]);
+        if (preset && !genrePool.length && !radioLists.some((l) => l.length)) return buildWaveBatchExperimental({ ...settings, withLibrary: true }, desiredCount, opts);
         if (!seeds.length && !genrePool.length) {
             throw new Error(noTaste
                 ? "Не удалось найти плейлисты под этот пресет — попробуй другой или «Похоже на…»"
@@ -1967,6 +2081,7 @@
         for (const l of radioLists) pushAll(l);
         pushAll(related.tracks);
         pushAll(genrePool);
+        pushAll(guestPool);
         if (candidates.length < Math.min(desiredCount, 12)) candidates.push(...heardOnly);
         if (!candidates.length) throw new Error("Под такие фильтры ничего не нашлось. Ослабь «Тонкую настройку».");
 
@@ -1984,6 +2099,7 @@
 
         const tg = expTargets(settings);
         if (compare) tg.compare = settings.engine;
+        tg.waveMood = tasteKey(settings);
         // Почему треки отсеиваются (для диагностики)
         const reasons = { bpm: 0, energy: 0, valence: 0, genre: 0, vocal: 0 };
         // Убираем совсем, если есть из чего играть: пустая волна хуже рэпа в «Чилле» или пары слов
@@ -2005,9 +2121,12 @@
             level++;
             pool = candidates.filter((t) => expPasses(t, tg, level));
         }
+        // В плейлистах пресета под такие настройки почти никого — ищем и от твоей библиотеки: лучше так, чем мимо настроения
+        if (preset && level > 0) return buildWaveBatchExperimental({ ...settings, withLibrary: true }, desiredCount, opts);
         let nearest = false;
         if (pool.length < 5) { pool = candidates; nearest = true; } // никто не прошёл — берём ближайших по рейтингу
 
+        const guests = preset ? guestCount(opts.recentUris) : null;
         const taste = await tasteReady;
         const maxPerArtist = Math.max(1, parseInt(settings.artistVariety, 10) || 2);
         // Предварительный отбор с учётом артистов, затем проверка аудио-анализом
@@ -2024,10 +2143,10 @@
         // После всех остальных, даже если артист любимый (очками их не сдвинуть, места любимых артистов идут отдельно):
         // хиты в «Чилле», сплошной вокал в «Поменьше вокала», грустное в «Весёлом» и так далее
         const isLast = (tr) => Boolean((tg.prof.calmGenres && !ref && isHitTrack(tr)) || isWordy(tr, tg.vocal) || againstVibe(tr, tg.vibe));
-        const share = NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced;
+        const share = (NEW_ARTIST_SHARE[settings.familiarity] ?? NEW_ARTIST_SHARE.balanced) * (preset ? PRESET_NEW : 1);
         let ordered;
         if (brain) {
-            ordered = limitArtists(superOrder(pool, settings, tg, { brain, taste, share, isLast, recentUris: opts.recentUris, count: desiredCount * 2 }), (tr) => tr);
+            ordered = limitArtists(superOrder(pool, settings, tg, { brain, taste, share, isLast, recentUris: opts.recentUris, count: desiredCount * 2, guests }), (tr) => tr);
         } else {
             const ranked = limitArtists(pool.map((tr) => ({ tr, score: expScore(tr, settings, tg) })).sort((a, b) => b.score - a.score), (x) => x.tr);
             ordered = weaveNewArtists(ranked.filter((x) => !isLast(x.tr)), share).concat(ranked.filter((x) => isLast(x.tr)).map((x) => x.tr));
@@ -2038,11 +2157,11 @@
         const exact = (t) => t.analysed && expPasses(t, tg, 0);
         const countNear = (list) => (tg.bpm || tg.energy ? list.filter((t) => t.analysed && !exact(t)).length : 0);
         let artistCount = seedArtistCount(opts.recentUris);
-        let picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+        let picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount, guests);
         if (!picked.length && artistCount.size) {
             // Все кандидаты — артисты, что только что звучали: лучше повтор, чем оборванная волна
             artistCount = new Map();
-            picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount);
+            picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount, guests);
         }
         rememberPicked(picked, tg);
 
@@ -2076,6 +2195,9 @@
             vocal: tg.vocal,
             ref: ref ? ref.label : "",
             noTaste,
+            preset,
+            withLibrary: Boolean(settings.withLibrary),
+            guests: picked.filter((t) => t.guest).length,
             engine: compare ? "compare" : brain ? "super" : "classic",
             likes: taste?.likes.length || 0,
             reacts: taste?.reacts.length || 0,
@@ -2096,13 +2218,14 @@
             const take = (from, count) => {
                 const free = new Set(rest); // пока шла проверка, часть мог забрать запас
                 const only = (list) => list.filter((t) => free.has(t));
-                const part = pickVerified({ accepted: only(from.accepted), near: only(from.near), unchecked: only(from.unchecked) }, count, maxPerArtist, artistCount);
+                const part = pickVerified({ accepted: only(from.accepted), near: only(from.near), unchecked: only(from.unchecked) }, count, maxPerArtist, artistCount, guests);
                 left -= part.length;
                 shrink(part, from.rejectedUris);
                 rememberPicked(part, tg);
                 stats.picked += part.length;
                 stats.near += countNear(part);
                 stats.newArtists += part.filter(isNewArtist).length;
+                stats.guests += part.filter((t) => t.guest).length;
                 stats.analysed += from.checked;
                 stats.analysisRejected += from.rejected;
                 const next = orderBatch(part, settings, tailTrack);
@@ -2136,6 +2259,8 @@
             `темп известен у ${s.bpmKnown}, энергия у ${s.energyKnown}`,
             `прошли фильтр ${s.passed}`,
             ...(s.noTaste ? ["без привязки к твоей библиотеке"] : []),
+            ...(s.withLibrary ? ["в плейлистах под этот пресет подходящего мало — искал и от твоих треков"] : []),
+            ...(s.preset ? [`пресет отдельно от лайков: радио от удачных треков — ${s.seeds.length}, знакомых артистов — ${s.guests} из ${s.picked}`] : []),
             ...(s.fromLibrary ? [`${s.fromLibrary} из твоих треков`] : []),
             ...(s.fromRelated ? [`${s.fromRelated} от похожих артистов (${s.relatedNames.join(", ")})`] : []),
             ...(s.newArtists ? [`новых артистов: ${s.newArtists} из ${s.picked}`] : []),
@@ -2167,9 +2292,9 @@
             parts.push("подстройка: " + sh.join(", "));
         }
         if (s.engine === "super") {
-            parts.push(`карта вкуса: ${s.likes} любимых треков, ${s.reacts} реакций`);
+            parts.push(`карта ${s.preset ? "пресета" : "вкуса"}: ${s.likes} ${s.preset ? "удачных" : "любимых"} треков, ${s.reacts} реакций`);
             const brain = superWave();
-            const learned = (brain?.insights() || []).slice(0, 3).map((f) => `${f.change > 0 ? "+" : "−"} ${f.label}`);
+            const learned = (brain?.insights(tasteKey(waveState.settings)) || []).slice(0, 3).map((f) => `${f.change > 0 ? "+" : "−"} ${f.label}`);
             if (brain?.seen) parts.push(`учёл реакций: ${brain.seen}${learned.length ? ` (${learned.join(", ")})` : ""}`);
         }
         if (s.engine === "compare") {
@@ -2258,6 +2383,7 @@
     const SKIP_MIN_MS = 5000;       // переключил быстрее — просто листаешь, это не оценка (в «Моей статистике» порог тот же)
     const SIGNAL_SKIP_MID = -3;     // не дослушал и до половины
     const SIGNAL_PLAYLIST = 6;      // добавил в плейлист (F7, ⚡, «В плейлист») — «на потом», а не «люблю»
+    const SIGNAL_SAVED = 20;        // то же для пресета «Супер-волны»: сохраняешь то, что в нём понравилось
     const SIGNAL_LIKED = 25;        // лайкнул в Spotify (♥)
     const SIGNAL_MORE = 35;         // «Больше такого»
     const DISLIKE_STEPS = [-20, -30, -50]; // «Не то»: первый раз — про трек, а не про артиста; повторы бьют сильнее
@@ -2272,14 +2398,23 @@
         const mood = tasteKey(waveState.settings);
         return mood !== "mix" && !Object.entries(tasteByMood).some(([m, t]) => m !== mood && (t.artists.get(key) || 0) <= MOOD_CONFIRMED);
     }
-    function nudgeArtists(artists, delta, implicit) {
+    // saved — сохранил в плейлист трек из этого настроения (пусто — трек не из волны)
+    function nudgeArtists(artists, delta, implicit, { saved } = {}) {
         const local = moodTaste().artists;
+        const mood = saved ?? tasteKey(waveState.settings);
+        const loved = superWave() && mood && mood !== "mix" && mood !== "here" ? moodTaste(mood).loved : null;
+        // Дослушал в пресете — это в основном про пресет, как и пропуск. В «Микс» его находки приходят через плейлист
+        const mostlyHere = delta > 0 && implicit && saved === undefined && loved && presetWave(waveState.settings);
         for (const a of artists || []) {
             const key = String(a).toLowerCase();
+            if (loved) {
+                const next = Math.min(100, (loved.get(key) || 0) + (saved ? SIGNAL_SAVED : delta));
+                if (next > 0) loved.set(key, next); else loved.delete(key);
+            }
             const general = waveState.artistScores.get(key) || 0;
             const here = local.get(key) || 0;
             if (delta > 0) {
-                const next = Math.min(100, general + delta);
+                const next = Math.min(100, general + delta * (mostlyHere ? 1 - MOOD_SHARE : 1));
                 waveState.artistScores.set(key, implicit ? Math.min(next, Math.max(general, IMPLICIT_LIMIT[1])) : next);
                 if (here + delta < 0) local.set(key, here + delta); else local.delete(key);
                 continue;
@@ -2368,13 +2503,16 @@
             expRecordFeedback(uri, true).catch(() => {});
         }
     }
-    // Добавил в плейлист: только лёгкий плюс артисту для следующих подборок. Отправную точку, темп и энергию
-    // не меняем, треки впереди не трогаем: плейлист может быть черновиком, куда складывают всё подряд
+    // Добавил в плейлист: лёгкий плюс артисту для следующих подборок. Отправную точку, темп и энергию не меняем,
+    // треки впереди не трогаем
     function recordTrackInPlaylist(uri) {
         if (!uri || waveState.playlistUris.has(uri)) return;
         waveState.playlistUris.add(uri);
         waveState.blockedUris.delete(uri);
-        if (!waveState.explicitUris.has(uri)) nudgeArtists(trackArtists(uri), SIGNAL_PLAYLIST, true);
+        if (waveState.explicitUris.has(uri)) return;
+        const mood = waveMoodOf(uri);
+        nudgeArtists(trackArtists(uri), SIGNAL_PLAYLIST, true, { saved: mood });
+        if (mood) brainLearn(uri, "save"); // «Супер-волна»: сильный плюс тому пресету, где трек играл
     }
     // Трек волны закончился или его переключили
     function recordTrackLeft(uri, listenedMs) {
@@ -3399,6 +3537,7 @@
                 box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
                 animation: sfMwPulse 1.6s infinite;
             }
+            #${OVERLAY_ID}.still .sf-mw-live::before { animation: none; }
             @keyframes sfMwPulse {
                 0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); }
                 70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
@@ -4095,9 +4234,10 @@
     }
 
     const VISUALIZERS = [
+        { id: "off", label: "Выкл" },
         { id: "orb", label: "Сфера" },
-        { id: "rings", label: "Пульс-кольца" },
-        { id: "blob", label: "Жидкий блоб" },
+        { id: "rings", label: "Кольца" },
+        { id: "blob", label: "Блоб" },
         { id: "particles", label: "Частицы" },
     ];
 
@@ -4109,6 +4249,9 @@
         const [r, g, b] = hexToRgb(hex);
         return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
     }
+
+    const visualizerOff = () => (waveState.settings.visualizer || "off") === "off";
+    let redrawOrb = null; // перерисовать неподвижную сферу или запустить анимацию снова
 
     function startOrbAnimation(canvas) {
         if (orbAnimId) cancelAnimationFrame(orbAnimId);
@@ -4399,9 +4542,21 @@
                 orbAnimId = null;
                 return;
             }
+            const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
+            if (visualizerOff()) {
+                // Один кадр — и цикл останавливается: ни перерисовок, ни запросов анализа ради битов
+                ctx = baseCtx;
+                hd = 1;
+                ctx.clearRect(0, 0, SIZE, SIZE);
+                t = 1;
+                drawOrb(mood, 0.35, false);
+                stillMood = mood.id;
+                orbAnimId = null;
+                return;
+            }
+            stillMood = "";
             const dt = Math.min(50, now - lastFrameTs);
             lastFrameTs = now;
-            const mood = MOODS.find((m) => m.id === waveState.settings.mood) || MOODS[0];
             const isPlaying = Boolean(Spicetify.Player.isPlaying?.());
             t += (waveState.loading ? 0.08 : isPlaying ? 0.03 : 0.011) * (dt / 16.7);
 
@@ -4429,7 +4584,7 @@
                 ctx = baseCtx;
                 ctx.clearRect(0, 0, SIZE, SIZE);
             }
-            const style = waveState.settings.visualizer || "orb";
+            const style = waveState.settings.visualizer;
             if (style === "rings") drawRings(mood, smoothPulse, beat, isPlaying, bar);
             else if (style === "blob") drawBlob(mood, smoothPulse);
             else if (style === "particles") drawParticles(mood, smoothPulse, beat, isPlaying);
@@ -4440,6 +4595,11 @@
             orbAnimId = requestAnimationFrame(frame);
         }
 
+        let stillMood = ""; // пресет, чьими цветами нарисована неподвижная сфера
+        redrawOrb = () => {
+            if (orbAnimId || (visualizerOff() && stillMood === waveState.settings.mood)) return;
+            orbAnimId = requestAnimationFrame(frame);
+        };
         orbAnimId = requestAnimationFrame(frame);
     }
 
@@ -4492,6 +4652,7 @@
             cancelAnimationFrame(orbAnimId);
             orbAnimId = null;
         }
+        redrawOrb = null;
         if (escListener) {
             document.removeEventListener("keydown", escListener);
             escListener = null;
@@ -4575,13 +4736,13 @@
             const b = el("button", "sf-mw-viz-btn", v.label);
             b.type = "button";
             b.dataset.val = v.id;
+            b.title = v.id === "off" ? "Без анимации: неподвижная сфера" : "Анимация в такт музыке";
             b.addEventListener("click", (e) => {
                 e.stopPropagation();
                 waveState.settings.visualizer = v.id;
                 saveSettings(waveState.settings);
-                vizBtns.forEach((x) => x.classList.toggle("active", x.dataset.val === v.id));
+                showVisualizer();
             });
-            b.classList.toggle("active", (waveState.settings.visualizer || "orb") === v.id);
             vizBar.appendChild(b);
             return b;
         });
@@ -4591,6 +4752,13 @@
         fsBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>`;
         fsBtn.addEventListener("click", (e) => { e.stopPropagation(); openFullscreenViz(); });
         vizBar.appendChild(fsBtn);
+        function showVisualizer() {
+            const off = visualizerOff();
+            vizBtns.forEach((x) => x.classList.toggle("active", x.dataset.val === (off ? "off" : waveState.settings.visualizer)));
+            fsBtn.style.display = off ? "none" : ""; // разворачивать на весь экран нечего
+            root.classList.toggle("still", off);
+            redrawOrb?.();
+        }
 
         // ---- Полноэкранный визуалайзер ----
         let fsLayer = null;
@@ -4732,27 +4900,71 @@
         seekBar.title = "Перемотка";
         const seekTot = el("span", "sf-mw-time", "0:00");
         seekRow.append(seekCur, seekBar, seekTot);
-        let seekDragging = false;
-        let seekHoldUntil = 0;
+        // Перематываем сразу по нажатию, а не когда кнопку отпустили. Пока ползунок тащат — как только он
+        // замер, иначе звук рвался бы на каждом шаге. При отпускании то же место повторно не шлём.
+        const SEEK_REST_MS = 120;
+        const SEEK_CATCH_UP_MS = 4000;
+        const SEEK_NEAR_MS = 1500;
+        let seekHeld = false;     // кнопка мыши нажата на ползунке
+        let seekDragging = false; // и ползунок уже сдвинули
+        let seekFresh = true;    // первое движение после нажатия
+        let seekRestTimer = 0;
+        let seekTarget = null;   // { ms, at, uri } — куда перемотали, пока плеер это не подтвердил
+        let seekSentValue = "";
+        const playingUri = () => Spicetify.Player.data?.item?.uri || "";
+        const sendSeek = () => {
+            clearTimeout(seekRestTimer);
+            const dur = Number(Spicetify.Player.getDuration?.()) || 0;
+            if (dur <= 0 || seekSentValue === seekBar.value) return;
+            const ms = Math.round((Number(seekBar.value) / 1000) * dur);
+            seekSentValue = seekBar.value;
+            seekTarget = { ms, at: Date.now(), uri: playingUri() };
+            try { Spicetify.Player.seek(ms); } catch (_) { seekTarget = null; }
+        };
+        const endSeek = () => {
+            if (seekDragging) sendSeek();
+            clearTimeout(seekRestTimer);
+            seekDragging = false;
+            seekFresh = true;
+            seekSentValue = "";
+        };
+        // Spotify сообщает новое место с опозданием: до этого ползунок идёт от точки перемотки, а не прыгает назад
+        const shownPosition = (dur) => {
+            const pos = Number(Spicetify.Player.getProgress?.()) || 0;
+            if (!seekTarget) return pos;
+            const passed = Date.now() - seekTarget.at;
+            const expected = seekTarget.ms + (Spicetify.Player.isPlaying?.() ? passed : 0);
+            if (seekTarget.uri !== playingUri() || passed > SEEK_CATCH_UP_MS || Math.abs(pos - expected) < SEEK_NEAR_MS) {
+                seekTarget = null;
+                return pos;
+            }
+            return Math.min(expected, dur);
+        };
         seekBar.addEventListener("pointerdown", () => {
-            seekDragging = true;
-            // если отпустили без изменения значения — «change» не придёт
-            window.addEventListener("pointerup", () => setTimeout(() => { seekDragging = false; }, 0), { once: true });
+            seekHeld = true;
+            seekDragging = false; // пока ползунок не сдвинули, отпускание ничего не перематывает
+            seekFresh = true;
+            seekSentValue = "";
+            // «change» не придёт, если отпустили на прежнем месте или нажатие прервалось
+            const done = () => {
+                window.removeEventListener("pointerup", done);
+                window.removeEventListener("pointercancel", done);
+                setTimeout(() => { seekHeld = false; endSeek(); }, 0);
+            };
+            window.addEventListener("pointerup", done);
+            window.addEventListener("pointercancel", done);
         });
         seekBar.addEventListener("input", () => {
             seekDragging = true;
             const dur = Number(Spicetify.Player.getDuration?.()) || 0;
             seekCur.textContent = fmtTime((Number(seekBar.value) / 1000) * dur);
             setFill(seekBar);
+            clearTimeout(seekRestTimer);
+            if (seekFresh) sendSeek();
+            else seekRestTimer = setTimeout(sendSeek, SEEK_REST_MS);
+            seekFresh = false;
         });
-        seekBar.addEventListener("change", () => {
-            const dur = Number(Spicetify.Player.getDuration?.()) || 0;
-            if (dur > 0) {
-                try { Spicetify.Player.seek(Math.round((Number(seekBar.value) / 1000) * dur)); } catch (_) {}
-            }
-            seekDragging = false;
-            seekHoldUntil = Date.now() + 700; // даём плееру применить перемотку, чтобы ползунок не дёрнулся назад
-        });
+        seekBar.addEventListener("change", endSeek);
         seekBar.addEventListener("keydown", (e) => e.stopPropagation());
 
         const volRow = el("div", "sf-mw-vol");
@@ -4807,8 +5019,8 @@
         function updateTransport() {
             if (!document.getElementById(OVERLAY_ID) || transport.style.display === "none") return;
             const dur = Number(Spicetify.Player.getDuration?.()) || 0;
-            const pos = Number(Spicetify.Player.getProgress?.()) || 0;
-            if (!seekDragging && Date.now() > seekHoldUntil) {
+            if (!seekDragging && !seekHeld) {
+                const pos = shownPosition(dur);
                 seekBar.value = String(dur > 0 ? Math.round((pos / dur) * 1000) : 0);
                 seekCur.textContent = fmtTime(pos);
                 setFill(seekBar);
@@ -4869,6 +5081,7 @@
             }
             allRefreshers.push(() => btns.forEach((x, i) => {
                 x.classList.toggle("active", x.dataset.val === waveState.settings[settingKey]);
+                if (items[i].id === "taste") x.textContent = sourceLabel({ ...waveState.settings, source: "taste" });
                 if (items[i].expOnly) x.style.display = waveState.settings.experimental ? "" : "none";
                 if (settingKey === "tempo") {
                     const expLabel = EXP_TEMPO_LABELS[items[i].id];
@@ -5182,6 +5395,7 @@
             root.style.setProperty("--mw-c3", mood.colors[2]);
 
             allRefreshers.forEach((fn) => fn());
+            showVisualizer();
 
             const waveOn = isWaveTrackPlaying();
             liveBadge.classList.toggle("on", waveOn && Boolean(Spicetify.Player.isPlaying?.()));
@@ -5209,7 +5423,7 @@
                     labelOf(FAMILIARITY, s.familiarity),
                     s.experimental && EXP_TEMPO_LABELS[s.tempo] ? `Темп ${EXP_TEMPO_LABELS[s.tempo]}` : labelOf(TEMPOS, s.tempo),
                     labelOf(VOCALS, s.vocal),
-                    labelOf(SOURCES, s.source === "none" && !s.experimental ? "taste" : s.source),
+                    sourceLabel(s.source === "none" && !s.experimental ? { ...s, source: "taste" } : s),
                     s.duration !== "any" ? labelOf(DURATIONS, s.duration) : "",
                     s.sound !== "any" ? labelOf(SOUNDS, s.sound) : "",
                     s.vibe !== "any" ? labelOf(VIBES, s.vibe) : "",
@@ -5344,5 +5558,11 @@
         return true;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { brain: superWave, featureCache, build: buildWaveBatch, trackLeft: recordTrackLeft, saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText, feedback: recordWaveFeedback } };
+    // Для «Моей статистики»: из какого пресета и от какого подбора трек. Не из волны — null
+    function trackTag(uri) {
+        const preset = waveMoodOf(uri);
+        return preset ? { preset, engine: waveState.expTrackInfo?.get(uri)?.engine || waveState.settings.engine } : null;
+    }
+
+    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, trackTag, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { brain: superWave, featureCache, build: buildWaveBatch, trackLeft: recordTrackLeft, saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText, feedback: recordWaveFeedback } };
 })();

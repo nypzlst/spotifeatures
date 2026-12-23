@@ -33,15 +33,17 @@
     ];
     const SIZE = FEATURES.length;
     const INDEX = Object.fromEntries(FEATURES.map(([name], i) => [name, i]));
-    const SAMPLES_MAX = 400;       // реакций, по которым считаются веса
+    // У каждого пресета своя память и своя доля места: активный «Рейв» не вытесняет «Чилл»
+    const SAMPLES_MAX = { mood: 400, all: 800 };   // реакций, по которым считаются веса
+    const OTHER_MOOD = 0.3;        // реакция из чужого настроения: подсказка на старте, а не вкус этого пресета
     const POINTS = 20;             // очков за единицу «логита» — в одной шкале с фильтрами волны
     const BOLDNESS = 0.4;          // доля неуверенности, которая идёт в пробы: больше — чаще мимо, меньше — волна замыкается
     const UNKNOWN_NEAR = 0.8;
     const SAMPLE_TRUST = 2;
     const RELATED_SHARE = 0.5;     // из мест для новых артистов — похожим на твоих
-    const EXAMPLES_MAX = 300;
+    const EXAMPLES_MAX = { mood: 300, all: 600 };
     const EXAMPLE_HALF_LIFE = 60;  // дней
-    const SEEDS_MAX = 300;
+    const SEEDS_MAX = 600;
     const TOP_NEIGHBOURS = 6;
     const SESSION_DECAY = 0.8;
     const SESSION_MAX = 10;
@@ -52,6 +54,7 @@
         finish: { y: 1, w: 1, mood: 1, keep: 0.6 },
         like: { y: 1, w: 2, mood: 1.5, keep: 2 },
         more: { y: 1, w: 2, mood: 2, keep: 2 },
+        save: { y: 1, w: 2, mood: 1.5, keep: 2 }, // сохранил в плейлист
         middle: { y: 0, w: 0.5, mood: -0.4 },
         skip: { y: 0, w: 1, mood: -1, keep: -0.8 },
         dislike: { y: 0, w: 2, mood: -1.5, keep: -1.5 },
@@ -197,10 +200,10 @@
 
     function create({ now = () => Date.now(), random = () => Math.random() } = {}) {
         const gauss = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-        let samples, model, examples, seeds, session, seen, duel;
+        let samples, models, examples, seeds, session, seen, duel;
         function reset() {
-            samples = [];         // реакции, по которым считаются веса: { x, y, w, ts }
-            model = null;         // { weights, spread } — пересчитывается, когда понадобится
+            samples = [];         // реакции, по которым считаются веса: { x, y, w, ts, mood }
+            models = new Map();   // настроение -> { weights, spread } — пересчитывается, когда понадобится
             examples = new Map(); // uri -> { y, mood, ts } — y: насколько понравилось (минус — нет)
             seeds = new Map();    // от чего оттолкнулись -> { good, bad, ts }
             session = [];         // последние реакции: { tr, s, mood, ts }
@@ -215,8 +218,8 @@
             return {
                 v: 2, seen, duel,
                 features: FEATURES.map((f) => f[0]),
-                samples: samples.map((e) => [e.x.map((v) => Number(v.toFixed(2))), e.y, e.w, e.ts]),
-                examples: last(examples, EXAMPLES_MAX).map(([u, e]) => [u, e.y, e.mood, e.ts]),
+                samples: samples.map((e) => [e.x.map((v) => Number(v.toFixed(2))), e.y, e.w, e.ts, e.mood]),
+                examples: last(examples, EXAMPLES_MAX.all).map(([u, e]) => [u, e.y, e.mood, e.ts]),
                 seeds: last(seeds, SEEDS_MAX).map(([u, s]) => [u, round(s.good), round(s.bad), s.ts]),
             };
         }
@@ -228,10 +231,10 @@
             // Признаки поменялись — старые реакции к ним не подходят; примеры и радио остаются
             const same = Array.isArray(d.features) && d.features.join() === FEATURES.map((f) => f[0]).join();
             for (const e of same && Array.isArray(d.samples) ? d.samples : []) {
-                const [x, y, w, ts] = Array.isArray(e) ? e : [];
-                if (Array.isArray(x) && x.length === SIZE && x.every(Number.isFinite) && (y === 0 || y === 1) && w > 0 && Number.isFinite(ts)) samples.push({ x, y, w, ts });
+                const [x, y, w, ts, mood] = Array.isArray(e) ? e : [];
+                if (Array.isArray(x) && x.length === SIZE && x.every(Number.isFinite) && (y === 0 || y === 1) && w > 0 && Number.isFinite(ts)) samples.push({ x, y, w, ts, mood: String(mood || "mix") });
             }
-            samples = samples.slice(-SAMPLES_MAX);
+            samples = samples.slice(-SAMPLES_MAX.all);
             for (const [u, y, mood, ts] of Array.isArray(d.examples) ? d.examples : []) {
                 if (typeof u === "string" && Number.isFinite(y) && Number.isFinite(ts)) examples.set(u, { y, mood: String(mood || "mix"), ts });
             }
@@ -240,15 +243,27 @@
             }
         }
 
+        // Кому пора уступить место: настроение, где записей больше своей доли, а если тесно всем — самое большое
+        function crowded(list, max) {
+            const count = new Map();
+            for (const e of list) count.set(e.mood, (count.get(e.mood) || 0) + 1);
+            const [mood, n] = Array.from(count).reduce((a, b) => (b[1] > a[1] ? b : a), ["", 0]);
+            return n > max.mood || list.length > max.all ? mood : null;
+        }
+        // Радио, удачное для «Рейва», ничего не говорит о «Чилле»
+        const general = (mood) => mood === "mix" || mood === "here"; // «Волна отсюда» — тоже весь твой вкус
+        const sameMood = (a, b) => a === b || (general(a) && general(b));
+        const seedKey = (key, mood) => (general(mood) ? key : `${mood}|${key}`);
+
         // ---- Обучение ----
         // Веса — самые правдоподобные при всех последних реакциях сразу (байесовская логистическая регрессия, метод
         // Ньютона). Признаки связаны: у любимого артиста и жанр любимый. Поэтому решаем для всех вместе, а не двигаем
         // каждый вес отдельно, иначе заслугу одного получили бы все. Волна сама ставит лучшее, и признаки у всех
         // сыгравших высокие; это берёт на себя base — общий уровень
-        function fit() {
-            if (model) return model;
+        function fit(mood = "mix") {
+            if (models.has(mood)) return models.get(mood);
             const ts = now();
-            const used = samples.map((e) => ({ ...e, w: e.w * Math.pow(0.5, Math.max(0, ts - e.ts) / DAY_MS / EXAMPLE_HALF_LIFE) }));
+            const used = samples.map((e) => ({ ...e, w: e.w * (sameMood(e.mood, mood) ? 1 : OTHER_MOOD) * Math.pow(0.5, Math.max(0, ts - e.ts) / DAY_MS / EXAMPLE_HALF_LIFE) }));
             const start = FEATURES.map((f) => f[1]), pull = FEATURES.map((f) => 1 / (f[4] * f[4]));
             let weights = start.slice(), spread = null;
             for (let step = 0; step < 12; step++) {
@@ -268,7 +283,9 @@
                 weights = weights.map((v, k) => clamp(v + move[k], FEATURES[k][2], FEATURES[k][3]));
                 if (Math.max(...move.map(Math.abs)) < 0.005) break;
             }
-            return (model = { weights, spread });
+            const model = { weights, spread };
+            models.set(mood, model);
+            return model;
         }
         function learn(tr, kind, mood = "mix") {
             const o = OUTCOMES[kind];
@@ -280,11 +297,12 @@
                 duel[tr.engine][o.y ? 0 : 1]++;
             }
             if (tr.brain?.x) {
-                samples.push({ x: tr.brain.x.slice(), y: o.y, w: o.w, ts });
-                if (samples.length > SAMPLES_MAX) samples.shift();
-                model = null;
+                samples.push({ x: tr.brain.x.slice(), y: o.y, w: o.w, ts, mood });
+                const full = crowded(samples, SAMPLES_MAX);
+                if (full !== null) samples.splice(samples.findIndex((e) => e.mood === full), 1);
+                models.clear();
             }
-            for (const key of new Set((tr.from || []).map((f) => f.key))) {
+            for (const key of new Set((tr.from || []).map((f) => seedKey(f.key, mood)))) {
                 const s = seedStats(key, ts);
                 const share = o.w / (tr.from.length || 1);
                 seeds.delete(key); // самые свежие — в конце, старые вытесняются
@@ -307,9 +325,9 @@
         // Первыми забываем слабые и старые: сотня дослушанных треков не должна вытеснить «Больше такого»
         const exampleWeight = (e, ts) => Math.max(0.6, Math.abs(e.y)) * Math.pow(0.5, Math.max(0, ts - e.ts) / DAY_MS / EXAMPLE_HALF_LIFE);
         function trimExamples(ts) {
-            while (examples.size > EXAMPLES_MAX) {
+            for (let full; (full = crowded(Array.from(examples.values()), EXAMPLES_MAX)) !== null;) {
                 let worst = null, least = Infinity;
-                for (const [uri, e] of examples) { const v = exampleWeight(e, ts); if (v < least) { least = v; worst = uri; } }
+                for (const [uri, e] of examples) { if (e.mood !== full) continue; const v = exampleWeight(e, ts); if (v < least) { least = v; worst = uri; } }
                 examples.delete(worst);
             }
         }
@@ -334,15 +352,15 @@
             const k = Math.pow(0.5, Math.max(0, ts - s.ts) / DAY_MS / EXAMPLE_HALF_LIFE);
             return { good: s.good * k, bad: s.bad * k };
         }
-        function seedLuck(key) { // −0.5…0.5: насколько хорошо заходило то, что пришло отсюда
-            const s = seedStats(key);
+        function seedLuck(key, mood = "mix") { // −0.5…0.5: насколько хорошо заходило то, что пришло отсюда
+            const s = seedStats(seedKey(key, mood));
             return (s.good + 2) / (s.good + s.bad + 4) - 0.5;
         }
         // Старт волны: из подходящих (меньше cost — лучше) берём разные по звучанию, чтобы охватить разные стороны вкуса
-        function pickSeeds(list, count, taken = []) {
+        function pickSeeds(list, count, taken = [], mood = "mix") {
             const { similarity } = buildSpace(list.map((x) => x.tr).concat(taken));
             const left = list.map(({ tr, cost }) => {
-                const s = seedStats(tr.uri);
+                const s = seedStats(seedKey(tr.uri, mood));
                 const n = s.good + s.bad + 4;
                 const mean = (s.good + 2) / n;
                 return { tr, cost: cost - 8 * (mean + gauss() * Math.sqrt((mean * (1 - mean)) / (n + 1)) - 0.5) };
@@ -373,7 +391,7 @@
         // sample: likes — это образец из «Похоже на…», а не вкус целиком: одного примера достаточно, и весит он больше
         function rank(items, { likes = [], reacts = [], mood = "mix", explore = 1, sample = false } = {}) {
             const ts = now();
-            const { weights, spread } = fit();
+            const { weights, spread } = fit(mood);
             const recent = session.filter((e) => e.mood === mood && ts - e.ts < SESSION_GAP_MS);
             const space = buildSpace([...items.map((x) => x.tr), ...likes.map((e) => e.tr), ...reacts.map((e) => e.tr), ...recent.map((e) => e.tr)]);
             const near = items.map(({ tr }) => closeness(tr, likes, space.similarity));
@@ -390,7 +408,7 @@
                 const strength = e.s * Math.pow(SESSION_DECAY, recent.length - 1 - k);
                 standardize(items.map(({ tr }) => space.similarity(tr, e.tr))).forEach((v, i) => { moods[i] += v * strength; });
             });
-            const scored = items.map(({ tr, points, artist = 0, fresh = false }, i) => {
+            const scored = items.map(({ tr, points, artist = 0, fresh = false, guest = false }, i) => {
                 const from = tr.from || [];
                 const x = new Array(FEATURES.length).fill(0);
                 x[INDEX.base] = 1;
@@ -400,7 +418,7 @@
                 x[INDEX.react] = reaction(tr, reacts, average, space.similarity);
                 x[INDEX.circle] = circles[i];
                 x[INDEX.session] = clamp(moods[i] / 2, -1.5, 1.5);
-                x[INDEX.seed] = from.length ? 2 * from.reduce((a, f) => a + seedLuck(f.key), 0) / from.length : 0;
+                x[INDEX.seed] = from.length ? 2 * from.reduce((a, f) => a + seedLuck(f.key, mood), 0) / from.length : 0;
                 x[INDEX.loud] = loud[i];
                 x[INDEX.fresh] = fresh ? 1 : 0;
                 x[INDEX.related] = tr.fromRelated ? 1 : 0;
@@ -410,7 +428,7 @@
                 for (let a = 1; a < SIZE; a++) if (x[a]) for (let b = 1; b < SIZE; b++) doubt += x[a] * x[b] * spread[a][b];
                 doubt = Math.sqrt(Math.max(0, doubt));
                 tr.brain = { x, why: explain(x, near[i], from, weights) };
-                return { tr, fresh, score: (points || 0) + POINTS * (mean + BOLDNESS * explore * doubt * gauss()) };
+                return { tr, fresh, guest, score: (points || 0) + POINTS * (mean + BOLDNESS * explore * doubt * gauss()) };
             });
             scored.sort((a, b) => b.score - a.score);
             return { scored, similarity: space.similarity };
@@ -434,7 +452,8 @@
         // Лучший трек сам по себе — не всегда лучший следующий: похожее на уже выбранное теряет очки (MMR), а
         // новым артистам отдана постоянная доля мест share, и часть этих мест — из радио похожих артистов: сами они
         // проигрывают радио от твоих треков, а круг расширяют именно они. Разбирается верх списка, остальное — по рейтингу
-        function compose({ scored, similarity }, { count = 60, share = 0, edge = 20, recent = [], diversity = 22 } = {}) {
+        // guests (пресеты): гости — артисты из твоих лайков, которые в этом пресете ещё не проверены. Их не больше этой доли
+        function compose({ scored, similarity }, { count = 60, share = 0, edge = 20, recent = [], diversity = 22, guests = 1, guestRoom = 0 } = {}) {
             const size = Math.max(120, count * 3);
             // Верх списка могут целиком занять знакомые — новых добираем снизу, иначе их доля пропадёт
             const below = share > 0 ? scored.slice(size).filter((x) => x.fresh) : [];
@@ -449,14 +468,16 @@
             const lastArtists = recent.slice(-3).map((t) => String(t.artists?.[0] || "").toLowerCase());
             const value = (x) => x.score - diversity * x.near - (lastArtists.includes(String(x.tr.artists?.[0] || "").toLowerCase()) ? 18 : 0);
             const top = (fresh, related = false) => head.reduce((best, x) => {
-                if (x.used || Boolean(x.fresh) !== fresh || (related && !x.tr.fromRelated)) return best;
+                if (x.used || Boolean(x.fresh) !== fresh || (related && !x.tr.fromRelated) || (x.guest && dueGuest < 0.999)) return best;
                 const v = value(x);
                 return !best || v > best.v ? { x, v } : best;
             }, null);
             const out = [];
-            let due = 0, dueRelated = 0;
+            let due = 0, dueRelated = 0, dueGuest = clamp(guestRoom - guests, 0, 1);
             while (out.length < Math.min(count, head.length)) {
+                dueGuest = Math.min(1, dueGuest + guests);
                 const a = top(true), b = top(false);
+                if (!a && !b) break; // остались одни гости
                 due += share;
                 const takeNew = a && (!b || (share > 0 ? due > 0.999 || a.v > b.v + edge : a.v > b.v));
                 if (takeNew && share > 0) due = Math.max(0, due - 1);
@@ -464,13 +485,15 @@
                 const wide = takeNew && share > 0 && dueRelated > 0.999 ? top(true, true) : null;
                 const { x } = wide || (takeNew ? a : b);
                 if (x.fresh && x.tr.fromRelated) dueRelated = Math.max(0, dueRelated - 1);
+                if (x.guest) dueGuest = 0;
                 x.used = true;
                 out.push(x.tr);
                 push(x.tr);
                 lastArtists.push(String(x.tr.artists?.[0] || "").toLowerCase());
                 if (lastArtists.length > 3) lastArtists.shift();
             }
-            return out.concat(head.filter((x) => !x.used).map((x) => x.tr), tail.map((x) => x.tr));
+            const rest = head.filter((x) => !x.used).concat(tail);
+            return out.concat((guests < 1 ? rest.filter((x) => !x.guest).concat(rest.filter((x) => x.guest)) : rest).map((x) => x.tr));
         }
 
         // Порядок внутри порции: плавные переходы по громкости и темпу, один артист не идёт подряд
@@ -499,17 +522,18 @@
         }
 
         // Прямые ответы и пропуски из прошлых волн. Чужому настроению верим меньше: не подошло «Чиллу» — не значит плохое
-        function remembered(mood) {
+        // own — только ответы этого пресета. В «Микс» находки пресетов приходят через плейлист, а тут весят мало
+        function remembered(mood, { own = false } = {}) {
             const ts = now();
-            return Array.from(examples.entries()).map(([uri, e]) => {
-                const other = e.mood !== mood && mood !== "mix" && e.mood !== "mix";
-                return { uri, y: clamp(e.y, -1, 1), strong: Math.abs(e.y) > 1, w: exampleWeight(e, ts) * (other ? 0.3 : 1) };
+            return Array.from(examples.entries()).filter(([, e]) => !own || e.mood === mood).map(([uri, e]) => {
+                const other = !sameMood(e.mood, mood) && e.mood !== "mix";
+                return { uri, y: clamp(e.y, -1, 1), strong: Math.abs(e.y) > 1, w: exampleWeight(e, ts) * (other ? OTHER_MOOD : 1) };
             }).filter((e) => e.w >= 0.1);
         }
         // Что волна о тебе поняла: признаки, вес которых заметно ушёл от стартового
-        function insights() {
+        function insights(mood = "mix") {
             const names = { artist: "любимые артисты", consensus: "совпадения в разных радио", circle: "круг твоих артистов", like: "похожее на лайки", react: "похожее на дослушанное", session: "настроение момента", seed: "проверенные отправные точки", loud: "громкость", fresh: "новые артисты", related: "радио похожих артистов", genre: "жанровые плейлисты" };
-            const { weights } = fit();
+            const { weights } = fit(mood);
             return FEATURES.map(([name, start], i) => ({ name, label: names[name], change: weights[i] - start }))
                 .filter((f) => f.label && Math.abs(f.change) >= 0.12).sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
         }
@@ -518,7 +542,7 @@
             rank, compose, sequence, pickSeeds, learn, sessionTurned, remembered, insights, seedLuck, dump, restore, reset,
             get seen() { return seen; },
             get duel() { return duel; },
-            weights: () => Object.fromEntries(FEATURES.map(([name], i) => [name, fit().weights[i]])),
+            weights: (mood) => Object.fromEntries(FEATURES.map(([name], i) => [name, fit(mood).weights[i]])),
         };
     }
 

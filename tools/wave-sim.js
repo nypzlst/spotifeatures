@@ -7,6 +7,8 @@
 // Слушатели разные (PEOPLE=same — почти одинаковые, для них учить нечего): кому-то важен артист, кому-то новизна, настроение, популярность.
 // LEARN=1 — проверка самих весов, почти без шума: на одних и тех же кандидатах (после 60 реакций) сравнивает выбор
 // «16 знакомых + 8 новых» по стартовым, выученным и идеальным весам. Так проверяй любую правку обучения.
+// Пресеты (не mix): в настроении хочется своего. MOODTASTE=0…1 — насколько: 0 — того же, что в лайках, 1 — двух жанров
+// этого настроения, лайки ни при чём (по умолчанию 0.6). Часть удачных треков слушатель сохраняет в плейлист.
 // Это проверка логики, а не обещание: настоящий вкус сложнее. Веса подбирай на одних seed, проверяй на других.
 "use strict";
 const fs = require("fs");
@@ -50,6 +52,9 @@ const GENRES = [
     ["house", "edm", 126, .75], ["metal", "hard rock", 140, .88], ["folk", "singer-songwriter", 104, .32], ["ambient", "downtempo", 78, .2],
     ["drum and bass", "electronic", 172, .82], ["synthwave", "electropop", 112, .58], ["r&b", "soul", 94, .42], ["punk", "pop punk", 164, .85],
 ];
+// Жанры, которые подходят настроению: из них составлены жанровые плейлисты и вкус «под настроение»
+const MOOD_GENRES = { energy: [0, 4, 5, 8, 11], chill: [2, 3, 6, 7, 10], gaming: [4, 5, 8, 9], focus: [3, 7, 9], melancholy: [2, 6, 7, 10], night: [3, 7, 9, 10], rave: [4, 5, 8] };
+const MOOD_TASTE = MOOD_GENRES[MOOD] ? Number(process.env.MOODTASTE ?? 0.6) : 0;
 function makeWorld(seed) {
     const r = rng(seed);
     const gv = GENRES.map(() => unit(Array.from({ length: DIM }, () => r.n())));
@@ -86,20 +91,24 @@ function makeUser(world, seed) {
     // Громкость: одному всё равно, другой терпеть не может тихое (или наоборот)
     const loudness = SAME ? 0 : 0.8 * r.n();
     const artistBias = new Map(world.artists.map((a) => [a.name, artistWeight * r.n()]));
-    const raw = (t) => soundWeight * Math.max(...centers.map((c) => c.w * dot(c.v, t.v))) + artistBias.get(t.a.name) + crowd * t.pop + loudness * (t.energy - 0.5) + trackNoise * (noise(seed * 7717, t.i) * 2 - 1);
+    const here = []; // чего хочется в этом настроении
+    const rm = rng(seed * 31 + 5);
+    while (MOOD_TASTE && here.length < 2) { const g = rm.pick(MOOD_GENRES[MOOD]); if (!here.some((c) => c.g === g)) here.push({ g, v: unit(world.gv[g].map((x) => x + 0.22 * rm.n())) }); }
+    const sound = (t, mood) => (1 - mood) * Math.max(...centers.map((c) => c.w * dot(c.v, t.v))) + (mood && mood * Math.max(...here.map((c) => dot(c.v, t.v))));
+    const raw = (t, mood = 0) => soundWeight * sound(t, mood) + artistBias.get(t.a.name) + crowd * t.pop + loudness * (t.energy - 0.5) + trackNoise * (noise(seed * 7717, t.i) * 2 - 1);
     // Порог свой у каждого: нравится (больше 50%) примерно каждый десятый трек мира
-    const all = Float64Array.from(world.list.map(raw)).sort(), bar = all[Math.floor(all.length * 0.9)];
-    const taste = (t) => raw(t) - bar + 0.8;
+    const makeTaste = (mood) => { const all = Float64Array.from(world.list.map((t) => raw(t, mood))).sort(), bar = all[Math.floor(all.length * 0.9)]; return (t) => raw(t, mood) - bar + 0.8; };
+    const taste = makeTaste(0), wanted = MOOD_TASTE ? makeTaste(MOOD_TASTE) : taste;
     const ranked = world.list.map((t) => ({ t, u: taste(t) + 0.12 * r.n() })).sort((a, b) => b.u - a.u);
     const library = [];
     while (library.length < 240) { const x = r() < 0.9 ? ranked[Math.floor(r() * r() * 1300)].t : r.pick(world.list); if (!library.includes(x)) library.push(x); }
     const known = new Set(library.map((t) => t.a.name)); // новизна — отношение к артистам, которых нет в лайках
-    return { centers, taste: (t) => taste(t) + (known.has(t.a.name) ? 0 : novelty), library, moody };
+    return { centers: MOOD_TASTE ? here : centers, taste: (t) => wanted(t) + (known.has(t.a.name) ? 0 : novelty), library, moody };
 }
 
 const taster = (() => { // настоящая computeTaste из «Моей статистики»
     const src = read("listeningStats.js");
-    const from = src.indexOf("function computeTaste("), to = src.indexOf("async function taste(");
+    const from = src.indexOf("function tasteBook("), to = src.indexOf("async function taste(");
     return new Function(`const DAY = 86400000, TASTE_HALF_LIFE_DAYS = ${(src.match(/TASTE_HALF_LIFE_DAYS = (\d+)/) || [])[1] || 45}; ${src.slice(from, to)}; return computeTaste;`)();
 })();
 
@@ -150,7 +159,7 @@ async function run(variant, world, user, seed, ideal = null) {
         const id = decodeURIComponent(uri.replace("spotify:playlist:", ""));
         const seedTrack = world.tracks.get(id), seedArtist = world.byUri.get(id);
         const g = GENRES.findIndex((x) => id.includes(x[0]) || id.includes(x[1]));
-        const v = seedTrack ? seedTrack.v : seedArtist ? seedArtist.v : world.gv[g >= 0 ? g : Math.floor(hash01(id) * GENRES.length)];
+        const v = seedTrack ? seedTrack.v : seedArtist ? seedArtist.v : world.gv[g >= 0 ? g : MOOD_GENRES[MOOD] ? MOOD_GENRES[MOOD][Math.floor(hash01(id) * MOOD_GENRES[MOOD].length)] : Math.floor(hash01(id) * GENRES.length)];
         lists.set(uri, near(v, 50, id));
         return lists.get(uri);
     };
@@ -238,9 +247,13 @@ async function run(variant, world, user, seed, ideal = null) {
             now += listened;
             if (good && p > 0.8 && y < 0.12) { wave.state.active = false; dbg.feedback(true); await settle(); queue = []; }
             else if (!good && p < 0.2 && y > 0.8) { dbg.feedback(false); await settle(); ws.dislikeHandledUri = ""; queue = []; }
-            else dbg.trackLeft(uri, listened);
+            else {
+                if (MOOD_TASTE && good && p > 0.7 && y > 0.7) w.dispatchEvent(new w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: uri, targetUri: "spotify:playlist:any" } }));
+                dbg.trackLeft(uri, listened);
+            }
             await settle();
-            out.push({ s, good, p, lib: libUris.has(uri), newArtist: !libArtists.has(t.a.name), artist: t.a.name, g: t.a.g });
+            const info = ws.expTrackInfo?.get(uri);
+            out.push({ s, good, p, from: info?.fromGenre ? "плейлисты" : info?.fromRelated ? "похожие артисты" : "радио", lib: libUris.has(uri), newArtist: !libArtists.has(t.a.name), artist: t.a.name, g: t.a.g });
         }
         now += 2 * 86400000;
     }
@@ -289,9 +302,14 @@ if (process.send) {
             `(день 1 ${pct(avg(by((x) => x.s === 0), (x) => x.p))} → 5–6 ${pct(avg(by((x) => x.s >= 4), (x) => x.p))})`,
             `новые артисты ${pct(avg(all, (x) => x.newArtist))}, из них нравится ${pct(avg(by((x) => x.newArtist), (x) => x.p))}`,
             `не из лайков ${pct(avg(by((x) => !x.lib), (x) => x.p))}`,
+            `свои треки ${pct(avg(all, (x) => x.lib))}, артисты из лайков ${pct(avg(all, (x) => !x.newArtist))}`,
             `разных артистов ${avg(runs, (x) => new Set(x.out.map((y) => y.artist)).size / x.out.length * 100).toFixed(0)}/100`,
             `сборка ${avg(runs, (x) => x.ms).toFixed(0)} мс`,
         ].join(" · "));
+    }
+    if (process.env.SOURCES) for (const e of ENGINES) { // откуда пришли треки и как заходили
+        const all = total[e].flatMap((x) => x.out);
+        console.log(e.padEnd(16), ["радио", "похожие артисты", "плейлисты"].map((f) => { const a = all.filter((x) => x.from === f); return `${f} ${pct(a.length / all.length)}, нравится ${pct(avg(a, (x) => x.p))}`; }).join(" · "));
     }
     if (process.env.LEARN) for (const e of ENGINES.filter((x) => total[x][0].check)) {
         const c = total[e].map((x) => x.check), d = c.map((x) => x.learned - x.start), m = avg(d, (x) => x);

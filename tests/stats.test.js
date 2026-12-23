@@ -52,7 +52,7 @@ function makeWorld(opts = {}) {
     const S = w.__sfStats;
     return {
         w, S, store, created, added, played, pushed,
-        setPlaying: (v) => { playing = v; },
+        setPlaying: (v) => { playing = v; (listeners.onplaypause || []).forEach((f) => f()); },
         change: (id, dur) => { w.Spicetify.Player.data.item = track(id, dur); (listeners.songchange || []).forEach((f) => f()); },
         cur: () => S._debug.current(),
     };
@@ -76,6 +76,18 @@ async function idbAll(S) { await tick(30); return S._debug.allRecords(); }
         check("taste: affinityFrom forgets likes but not the fact of hearing", f.tracks.get("spotify:track:fav").plays === 1 && f.tracks.get("spotify:track:fav").heard === 4);
         await S.importAll(recs);
         check("taste(): reads IndexedDB", (await S.taste()).tracks.size === 4);
+        // Готовые итоги: после чтения истории новые прослушивания дописываются, база целиком больше не читается
+        const many = Array.from({ length: 4500 }, (_, i) => ({ ...rec("m" + (i % 900), "Many" + (i % 50), 2 + (i % 300) / 10, i % 4 > 0), ts: now - 2 * DAY - i * 1000, ...(i % 2 ? { preset: "chill" } : {}) }));
+        await S.importAll(many);
+        const same = (a, b) => JSON.stringify([...a.tracks].sort()) === JSON.stringify([...b.tracks].sort()) && a.artists.size === b.artists.size && [...a.artists].every(([k, v]) => Math.abs(b.artists.get(k) - v) < 1e-3);
+        const whole = async () => S.computeTaste(await S.exportAll(), Date.now());
+        const [x, y] = await Promise.all([S.taste(), S.taste()]);
+        check("taste(): a long history is read in portions, the same result", x.tracks.size === 904 && same(x, await whole()) && x.tracks === y.tracks, String(x.tracks.size));
+        await S._debug.addRecord({ ...rec("new", "Fresh", 0, true), ts: Date.now(), preset: "chill" });
+        const after = await S.taste();
+        check("taste(): a new listen is added without rereading", after.tracks === x.tracks && after.tracks.get("spotify:track:new").moods.chill[0] === 1 && same(after, await whole()));
+        const cut = await S.taste({ affinityFrom: now });
+        check("taste(): «Забыть всё» recounts", cut.tracks.get("spotify:track:fav").plays === 0 && cut.tracks.get("spotify:track:fav").heard === 4);
     }
     // --- учёт прослушиваний
     {
@@ -101,7 +113,7 @@ async function idbAll(S) { await tick(30); return S._debug.allRecords(); }
         t.cur().listenedMs = 10000;
         const before = (await idbAll(t.S)).length;
         t.change("e1");
-        check("same-track songchange under 30s: no split", (await idbAll(t.S)).length === before && t.cur().listenedMs === 10000);
+        check("same-track songchange under 30s: no split", (await idbAll(t.S)).length === before && t.cur().listenedMs >= 10000 && t.cur().listenedMs < 11000);
         // пауза не засчитывается
         t.setPlaying(false);
         const ms0 = t.cur().listenedMs;
@@ -109,6 +121,60 @@ async function idbAll(S) { await tick(30); return S._debug.allRecords(); }
         t.S._debug.tick();
         check("paused time not counted", t.cur().listenedMs === ms0);
         t.setPlaying(true);
+    }
+    // --- Spotify закрыт игрой: таймеры почти не срабатывают, есть только события плеера
+    {
+        const t = makeWorld({ idb: new (require("fake-indexeddb").IDBFactory)() });
+        const real = t.w.Date.now;
+        let shift = 0;
+        t.w.Date.now = () => real() + shift;
+        t.change("g1", 129000);
+        shift += 126000; t.change("g2", 200000);
+        shift += 60000; t.setPlaying(false);          // минута музыки
+        shift += 3600000; t.setPlaying(true);         // час на паузе
+        shift += 100000; t.change("g3", 200000);      // ещё 100 с
+        shift += 8000; t.change("g4", 200000);        // настоящий пропуск
+        shift += 8 * 3600000; t.S._debug.tick();      // компьютер спал
+        const slept = t.cur().listenedMs;
+        shift += 40000; t.change("g5", 200000);
+        const recs = await idbAll(t.S);
+        const of = (id) => recs.find((r) => r.uri === "spotify:track:" + id);
+        const near = (r, sec) => r && Math.abs(r.listenedMs - sec * 1000) < 1500;
+        check("no timers: a finished track is counted in full", near(of("g1"), 126) && of("g1").counted && !of("g1").skipped, JSON.stringify(of("g1")?.listenedMs));
+        check("no timers: only the pause is left out", near(of("g2"), 160), String(of("g2")?.listenedMs));
+        check("no timers: a real skip is still a skip", near(of("g3"), 8) && of("g3").skipped);
+        check("sleep isn't listening", slept < 1500 && near(of("g4"), 40), slept + " / " + of("g4")?.listenedMs);
+        check("internal fields stay out of the record", !("playing" in of("g1")) && !("lastTick" in of("g1")));
+    }
+    // --- старые ложные пропуски исправляются один раз
+    {
+        const idb = new (require("fake-indexeddb").IDBFactory)();
+        const t0 = Date.now() - 3 * DAY;
+        const rec = (id, at, listened, dur = 129000) => ({ uri: "spotify:track:" + id, name: id, artists: [id], durationMs: dur, listenedMs: listened, ts: t0 + at * 1000, counted: listened >= 30000, skipped: listened < 30000 });
+        const seed = makeWorld({ idb });
+        await seed.S._debug.repaired;
+        await seed.S.importAll([
+            rec("byNext", 0, 6000), rec("real", 126, 8000), rec("byWave", 134, 5000), rec("lost", 700, 6000), rec("half", 2000, 70000), rec("last", 2129, 9000),
+        ]);
+        const brain = JSON.stringify({ examples: [["spotify:track:byWave", 0.6, "chill", t0 + 265000], ["spotify:track:real", -0.8, "chill", t0 + 134000]] });
+        const t = makeWorld({ idb, storage: { "sf:myWaveBrain_v1": brain } });
+        check("repair: number of fixed records", (await t.S._debug.repaired) === 3, String(await t.S._debug.repaired));
+        const by = new Map((await idbAll(t.S)).map((r) => [r.name, r]));
+        const ok = (n) => by.get(n).listenedMs === 129000 && by.get(n).counted && !by.get(n).skipped;
+        check("repair: next track started right after its length", ok("byNext") && ok("half") && by.get("byNext").was === 6000);
+        check("repair: Super Wave remembers it finished", ok("byWave"));
+        check("repair: real and unprovable skips stay", ["real", "lost", "last"].every((n) => by.get(n).skipped && !("was" in by.get(n))));
+        const taste = await t.S.taste();
+        check("repair: taste sees a play, not a skip", taste.tracks.get("spotify:track:byNext").plays === 1 && taste.tracks.get("spotify:track:byNext").skips === 0);
+        const again = makeWorld({ idb, storage: { "sf:statsRepair_v1": t.store.get("sf:statsRepair_v1") } });
+        check("repair runs once", (await again.S._debug.repaired) === 0 && t.store.get("sf:statsRepair_v1") === "3");
+        // Старый бэкап после переустановки: отметка «исправлено» уже стоит, но ложные пропуски приехали с ним
+        const idb2 = new (require("fake-indexeddb").IDBFactory)();
+        const clean = makeWorld({ idb: idb2 });
+        await clean.S._debug.repaired;
+        await clean.S.importAll([rec("byNext", 0, 6000), rec("real", 126, 8000)]);
+        const next = makeWorld({ idb: idb2, storage: { "sf:statsRepair_v1": clean.store.get("sf:statsRepair_v1") } });
+        check("repair: an old backup is checked on the next launch", (await next.S._debug.repaired) === 1 && (await idbAll(next.S)).find((r) => r.name === "byNext").counted);
     }
     // --- переживает перезапуск
     {

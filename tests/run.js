@@ -68,6 +68,7 @@ fs.writeFileSync(superWave, fs.readFileSync(ext("waveBrain.js"), "utf8") + "\n" 
 process.on("exit", () => { try { fs.unlinkSync(superWave); fs.rmdirSync(superDir); } catch (_) {} });
 for (const [n, args] of Object.entries(TESTS)) if (n === "mywave" || n.startsWith("mywave_")) TESTS[`super:${n}`] = [superWave, ...args.slice(1)];
 TESTS["wave_brain"] = [ext("waveBrain.js"), superWave];
+TESTS["mywave_presets"] = [superWave, ext("listeningStats.js")]; // только «Супер-волна»: у обычной пресеты прежние
 const fileOf = (n) => path.join(__dirname, `${n.replace("super:", "")}.test.js`);
 
 // --changed a.js b.js … : только тесты, которые читают эти файлы (для pre-commit).
@@ -81,7 +82,7 @@ function testsForChanged(files) {
     const usesMock = (n) => mocks.length > 0 && mocks.some((m) => fs.readFileSync(fileOf(n), "utf8").includes(m));
     return Object.keys(TESTS).filter((n) => {
         if (base.includes(path.basename(fileOf(n))) || usesMock(n)) return true;
-        if (base.includes("waveBrain.js") && (n.startsWith("super:") || n === "wave_brain")) return true;
+        if (base.includes("waveBrain.js") && TESTS[n].includes(superWave)) return true;
         const reads = DIR_READS[n] || TESTS[n].map((a) => path.basename(a));
         return reads.some((r) => base.includes(r));
     });

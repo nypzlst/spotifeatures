@@ -106,10 +106,10 @@ const ranked = (b, items, taste) => b.rank(items, { explore: 0, ...taste }).scor
 {
     const b = make();
     b.learn(track("loved", METAL), "more", "mix");
-    for (let i = 0; i < 400; i++) b.learn({ ...track("p" + i, POP), from: [{ key: "seed" + i, rank: 0 }] }, "finish", "mix");
+    for (let i = 0; i < 700; i++) b.learn({ ...track("p" + i, POP), from: [{ key: "seed" + i, rank: 0 }] }, "finish", "mix");
     const kept = b.remembered("mix");
     check("«Больше такого» outlives hundreds of ordinary listens", kept.length === 300 && kept.some((e) => e.uri.endsWith(":loved")), String(kept.length));
-    check("radio memory is limited, the fresh ones stay", b.dump().seeds.length === 300 && b.seedLuck("seed399") > 0 && b.seedLuck("seed0") === 0);
+    check("radio memory is limited, the fresh ones stay", b.dump().seeds.length === 600 && b.seedLuck("seed699") > 0 && b.seedLuck("seed0") === 0);
 }
 // «Похоже на…»: образец всего один, но это прямая просьба
 {
@@ -188,9 +188,13 @@ const BRAIN = "sf:myWaveBrain_v1";
     await sleep(350);
     check("«Больше такого», finished and skipped are all learned", t.dbg.brain().seen === 3 && JSON.parse(store[BRAIN]).examples.length === 3, String(t.dbg.brain().seen));
     t.w.dispatchEvent(new t.w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: t.ws.queuedUris[6], targetUri: "spotify:playlist:any" } }));
-    check("F7 into a playlist doesn't teach it (may be a draft)", t.dbg.brain().seen === 3);
+    check("a track saved into the playlist is a strong plus", t.dbg.brain().seen === 4 && t.dbg.brain().remembered("mix").some((e) => e.uri === t.ws.queuedUris[6] && e.strong && e.y > 0));
+    t.dbg.trackLeft(t.ws.queuedUris[6], 200000);
+    t.w.dispatchEvent(new t.w.CustomEvent("sf:quickadd", { detail: { status: "added", trackUri: "spotify:track:notwave", targetUri: "spotify:playlist:any" } }));
+    check("…once, and only for tracks of the wave", t.dbg.brain().seen === 4, String(t.dbg.brain().seen));
+    await sleep(350);
     const again = boot({ ...store });
-    check("after a restart it remembers", again.dbg.brain().seen === 3);
+    check("after a restart it remembers", again.dbg.brain().seen === 4);
     const before = t.st.fetched;
     await t.dbg.build(t.ws.settings, 10, {});
     const first = t.st.fetched - before, mid = t.st.fetched;
