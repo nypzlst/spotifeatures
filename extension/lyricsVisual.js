@@ -100,6 +100,13 @@
         return;
     }
 
+    // Включён Split Zen Mode (плагин Spotify Rofls): обложку с текстом на весь экран показывает он, второе такое же
+    // оформление только мешает. Текст самого Spotify остаётся как есть. Список расширений известен до их запуска.
+    if (window.__spicetifySplitZen || (Spicetify.Config?.extensions || []).includes("split-zen-mode.js")) {
+        console.log("[LyricsVisual] Включён Split Zen Mode — оформление текста SpotiFeatures выключено.");
+        return;
+    }
+
     // ---------------------------------------------------------
     // 2. Режимы визуала текста ("cinema" | "ambient" | "classic")
     // ---------------------------------------------------------

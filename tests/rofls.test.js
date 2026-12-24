@@ -34,7 +34,7 @@ function world({ store = {}, extensions = [] } = {}) {
         Config: { extensions },
         showNotification() {},
     };
-    w.SFCore = { release: "0", version: 1, health: { register: (c) => log.health.push(c), run: async () => [] } };
+    w.SFCore = { release: "0", version: 1, health: { register: (c) => log.health.push(c), run: async () => [], list: () => [], spotifyVersion: () => "0", onChange: () => () => {} } };
     w.__sfWindowControls = { acquire: (r) => log.windows.push("+" + r), release: (r) => log.windows.push("-" + r) };
     w.overlayAlive = true;
     w.fetch = async (u) => { log.fetch.push(String(u)); if (!w.overlayAlive) throw new Error("refused"); return { ok: true }; };
@@ -102,6 +102,21 @@ function world({ store = {}, extensions = [] } = {}) {
         check("track outside the visible queue is found in the list", log.play.length === 3 && log.play[2][2].skipTo.index === 3);
         await api.play({ uri: "spotify:internal:spotifeatures-pool:9" }, {}, { skipTo: { uid: "u2" } });
         check("a context that isn't playing is left to Spotify", log.play.length === 4 && !log.play[3][0].pages);
+    }
+
+    // --- режим текста: при Split Zen Mode нашего оформления нет, выбирать стиль незачем ---
+    {
+        const lyricsRow = (extensions) => {
+            const { w } = world({ extensions });
+            let content = null;
+            w.Spicetify.PopupModal.display = (o) => { content = o.content; };
+            w.eval(support); w.eval(center);
+            w.__sfSettingsCenter.open();
+            return [...content.querySelectorAll(".sf-sc-row")].find((r) => r.textContent.includes("Режим текста"));
+        };
+        const zen = lyricsRow(["split-zen-mode.js"]), alone = lyricsRow([]);
+        check("Settings Center: with Split Zen Mode a note instead of lyrics styles", zen.querySelectorAll("button").length === 0 && zen.textContent.includes("Split Zen Mode"), zen.textContent);
+        check("Settings Center: without it the styles are there", alone.querySelectorAll("button").length === 3);
     }
 
     // --- кнопки окна ---

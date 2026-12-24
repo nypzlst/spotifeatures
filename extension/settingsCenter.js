@@ -560,9 +560,11 @@
         // Режим текста
         const lyricsRow = el("div", "sf-sc-row");
         const lyricsLabel = el("div", "sf-sc-label");
+        // При Split Zen Mode оформление текста не запускается (lyricsVisual.js) — выбирать нечего
+        const zenInstead = Boolean(window.__sfRofls?.status().some((p) => p.file === "split-zen-mode.js"));
         lyricsLabel.append(
             el("b", null, "Режим текста (Cinema / Lyrics)"),
-            el("span", null, "Живой фон из обложки и карточка трека")
+            el("span", null, zenInstead ? "Выключен: установлен Split Zen Mode, текст на весь экран показывает он" : "Живой фон из обложки и карточка трека")
         );
         const lyricsPills = el("div", "sf-sc-pills");
         const lyricsModes = [
@@ -585,7 +587,8 @@
             modeButtons.push(btn);
             lyricsPills.appendChild(btn);
         }
-        lyricsRow.append(lyricsLabel, lyricsPills);
+        lyricsRow.append(lyricsLabel);
+        if (!zenInstead) lyricsRow.append(lyricsPills);
         cardUi.appendChild(lyricsRow);
 
         // Строка нишевых жанров

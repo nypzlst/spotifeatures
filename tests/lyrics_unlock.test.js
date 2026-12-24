@@ -6,7 +6,7 @@ let fail = 0;
 const check = (n, c, x = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  — " + x : ""}`); if (!c) fail++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function world({ npvOpen, hasLyrics }) {
+function world({ npvOpen, hasLyrics, extensions }) {
     const dom = new JSDOM(`<!doctype html><body><div class="Root__top-container">
         <div class="Root__main-view"></div>
         ${npvOpen ? '<aside class="Root__right-sidebar"><button aria-label="Развернуть" id="exp"></button></aside>' : ""}
@@ -18,6 +18,7 @@ function world({ npvOpen, hasLyrics }) {
         Player: { data: { item: { uri: "spotify:track:a", name: "Alpha", artists: [{ name: "C418" }], metadata: hasLyrics === undefined ? {} : { has_lyrics: String(hasLyrics) } } }, addEventListener: (ev, f) => { if (ev === "songchange") st.songListeners.push(f); } },
         LocalStorage: { get: () => null, set() {} },
         Platform: { History: { location: { pathname: "/" }, push: (p) => st.pushed.push(p), listen() {} } },
+        Config: extensions && { extensions },
         showNotification() {},
     };
     w.HTMLCanvasElement.prototype.getContext = () => null;
@@ -73,6 +74,15 @@ function world({ npvOpen, hasLyrics }) {
     D.d.addEventListener("click", () => { reached = true; });
     D.d.getElementById("ly").click();
     check("track with lyrics: native button untouched", D.st.expandClicks === 0 && reached);
+
+    // Split Zen Mode (Spotify Rofls) is enabled: our lyrics view stays out of the way completely
+    const styled = (x) => x.d.documentElement.hasAttribute("data-sf-lyrics-mode") && x.d.head.querySelector("style") !== null;
+    const E = world({ npvOpen: true, hasLyrics: false, extensions: ["myWave.js", "split-zen-mode.js"] });
+    await sleep(50);
+    E.d.getElementById("ly").click();
+    check("with Split Zen Mode: no styles, no attributes, no click handling", !styled(E) && E.d.head.querySelector("style") === null && E.st.expandClicks === 0 && E.st.songListeners.length === 0);
+    const F = world({ npvOpen: true, hasLyrics: true, extensions: ["myWave.js", "zen-atmosphere.js"] });
+    check("other plugins don't switch it off", styled(F));
 
     console.log(fail ? `\n${fail} FAILED` : "\nALL PASSED");
     process.exit(fail ? 1 : 0);
