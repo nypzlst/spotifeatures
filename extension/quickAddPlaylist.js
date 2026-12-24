@@ -1237,7 +1237,8 @@
         if (Date.now() - loadedAt < 4000) return; // запуск Spotify — не шумим
         if (Date.now() < suppressNowPlayingUntil) return;
         // данные трека иногда приходят на долю секунды позже события
-        setTimeout(() => {
+        setTimeout(async () => {
+            if (await window.__sfRofls?.showsTrackCard()) return; // карточку уже показывает Track Overlay (Spotify Rofls)
             const cur = getCurrentTrackInfo();
             if (!cur || cur.uri !== info.uri) return;
             if (window.__sfAutoSkip?.willSkip?.(cur.uri)) return; // авто-скип сейчас его пропустит

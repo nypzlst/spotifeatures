@@ -51,6 +51,7 @@ const TESTS = {
     "mywave_wider": [WAVE],
     "popup_modal": [],
     "quickadd_modal": [ext("quickAddPlaylist.js")],
+    "rofls": [ext("roflsSupport.js"), ext("buttonHub.js"), ext("settingsCenter.js")],
     "search_dropdown": [ext("searchDropdown.js")],
     "splitter_core": [extDir],
     "stats": [ext("listeningStats.js")],

@@ -40,6 +40,25 @@
         "sf:ytmInbox_v1", // без ключа API: он хранится отдельно и в бэкап/отчёт не попадает
         "sf:ytmInboxPool_v1",
     ];
+    // Плюс настройки плагинов Spotify Rofls (roflsSupport.js)
+    const settingsKeys = () => ALLOWED_KEYS.concat(window.__sfRofls?.settingsKeys || []);
+    // Личный ключ Gemini и адрес, на который он отправляется, живут только на этом компьютере:
+    // в бэкап и отчёт не попадают, а чужой бэкап не может их подменить
+    const ZEN_KEY = "spicetify-split-zen:settings:v1";
+    const ZEN_PRIVATE = ["geminiApiKey", "geminiBaseUrl"];
+    function zenWithPrivateFrom(raw, source) {
+        try {
+            const zen = JSON.parse(raw);
+            const from = JSON.parse(source || "null") || {};
+            for (const f of ZEN_PRIVATE) {
+                if (from[f]) zen[f] = from[f];
+                else delete zen[f];
+            }
+            return JSON.stringify(zen);
+        } catch (_) {
+            return "";
+        }
+    }
 
     function injectStyles() {
         if (document.getElementById("sf-settings-center-css")) return;
@@ -268,8 +287,9 @@
 
     async function exportBackup(includeWallpapers = true) {
         const data = {};
-        for (const key of ALLOWED_KEYS) {
-            const val = Spicetify.LocalStorage.get(key);
+        for (const key of settingsKeys()) {
+            let val = Spicetify.LocalStorage.get(key);
+            if (val && key === ZEN_KEY) val = zenWithPrivateFrom(val);
             if (val !== null && val !== undefined && val !== "") {
                 data[key] = val;
             }
@@ -325,9 +345,10 @@
             throw new Error("format");
         }
         let restoredCount = 0;
-        for (const key of ALLOWED_KEYS) {
+        for (const key of settingsKeys()) {
             if (Object.prototype.hasOwnProperty.call(parsed.data, key)) {
-                const val = parsed.data[key];
+                let val = parsed.data[key];
+                if (key === ZEN_KEY && typeof val === "string") val = zenWithPrivateFrom(val, Spicetify.LocalStorage.get(key)) || null;
                 if (typeof val === "string") {
                     Spicetify.LocalStorage.set(key, val);
                     try {
@@ -398,6 +419,8 @@
         add(`Расширения в config: ${(cfg.extensions || []).join(", ") || "?"}`);
         const globals = ["SFCore", "__sfQuickAdd", "__sfMyWave", "__sfAutoSkip", "__sfStats", "__sfButtonHub", "__sfWindowControls", "__sfVolumeSaver"];
         add(`Загружены: ${globals.map((g) => `${g}${window[g] ? "✓" : "✗"}`).join(" ")}`);
+        const rofls = window.__sfRofls?.status() || [];
+        if (rofls.length) add(`Плагины Spotify Rofls: ${rofls.map((p) => `${p.title}${p.loaded ? "✓" : "✗"}`).join(" ")}`);
         try {
             const b = window.__sfQuickAdd?.bridge?.();
             add(`Трей-агент: ${b ? (b.active ? `подключён (${b.websocket ? "WebSocket" : "HTTP"})` : "не подключён") : "нет данных"}`);
@@ -413,8 +436,9 @@
         }
         add();
         add("── Настройки ──");
-        for (const key of ALLOWED_KEYS) {
+        for (const key of settingsKeys()) {
             let v = Spicetify.LocalStorage.get(key);
+            if (v && key === ZEN_KEY) v = zenWithPrivateFrom(v);
             if (v === null || v === undefined || v === "") continue;
             // Плейлист YouTube открыт всем, у кого есть ссылка, а отчёт отправляют другим
             if (key === "sf:ytmInbox_v1") v = String(v).replace(/("playlistId":")[^"]+/, "$1скрыт");

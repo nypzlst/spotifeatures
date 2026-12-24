@@ -34,7 +34,8 @@ $allExtensionFiles = @(
     "listeningStats.js",
     "autoSkip.js",
     "buttonHub.js",
-    "ytmInbox.js"
+    "ytmInbox.js",
+    "roflsSupport.js"
 )
 
 if ($spicetifyExe) {

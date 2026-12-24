@@ -35,7 +35,8 @@ $allExtensionFiles = @(
     "listeningStats.js",
     "autoSkip.js",
     "buttonHub.js",
-    "ytmInbox.js"
+    "ytmInbox.js",
+    "roflsSupport.js"
 )
 # --- Установка конкретной версии по git-тегу (откат) ---
 if ($Version) {

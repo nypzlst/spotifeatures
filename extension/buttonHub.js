@@ -16,6 +16,7 @@
         { id: "music", title: "Музыка" },
         { id: "playlists", title: "Плейлисты" },
         { id: "look", title: "Оформление и статистика" },
+        { id: "rofls", title: "Плагины Spotify Rofls" }, // roflsSupport.js; пустая группа не показывается
         { id: "settings", title: "Настройки" },
     ];
     const ICON_GRID = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.6"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.6"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.6"/><rect x="9" y="9" width="5.5" height="5.5" rx="2.75"/></svg>`;
