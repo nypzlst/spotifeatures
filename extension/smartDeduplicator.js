@@ -388,7 +388,7 @@
         } finally {
             // Возвращаем страховочную копию даже если удаление оборвалось на середине
             if (needReinsertUris.size > 0) {
-                await playlistApi.add(sourceUri, Array.from(needReinsertUris), { after: "end" });
+                await playlistApi.add(sourceUri, Array.from(needReinsertUris), { after: "end" }, { silent: true });
             }
         }
 

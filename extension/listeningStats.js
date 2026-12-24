@@ -891,7 +891,7 @@
             let uri = await rootApi.createPlaylist(name, { before: "start" });
             if (uri && typeof uri === "object") uri = uri.uri;
             if (!uri) throw new Error("no uri");
-            await playlistApi.add(uri, uris, { after: "end" }).catch(() => playlistApi.add(uri, uris, { before: "start" }));
+            await playlistApi.add(uri, uris, { after: "end" }, { silent: true }).catch(() => playlistApi.add(uri, uris, { before: "start" }, { silent: true }));
             if (typeof playlistApi.updateDetails === "function") {
                 Promise.resolve()
                     .then(() => playlistApi.updateDetails(uri, { description }))

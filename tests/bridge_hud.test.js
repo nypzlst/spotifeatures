@@ -203,16 +203,18 @@ function world(opts = {}) {
     }
     // --- F7 (quick_add): сообщает пульту волны, чтобы кнопка «В плейлист» позеленела
     {
+        const silent = [];
         const playlist = ["spotify:track:old"];
         const t = world({
             store: { "sqa:targetPlaylistUri": "spotify:playlist:target", "sqa:targetPlaylistName": "Солянка" },
-            playlistApi: { getContents: async () => ({ items: playlist.map((uri) => ({ uri })) }), add: async (pl, uris) => { playlist.push(...uris); } },
+            playlistApi: { getContents: async () => ({ items: playlist.map((uri) => ({ uri })) }), add: async (pl, uris, _, opts) => { playlist.push(...uris); silent.push(opts?.silent); } },
         });
         const events = [];
         t.w.addEventListener("sf:quickadd", (e) => events.push(e.detail));
         await sleep(20);
         await t.cmd("quick_add");
         check("F7 adds the track", playlist.includes("spotify:track:1"), playlist.join(","));
+        check("F7 asks Spotify not to show its own «added» on top of ours", silent.length === 1 && silent[0] === true, JSON.stringify(silent));
         check("F7 announces sf:quickadd «added» with track and playlist", events.length === 1 && events[0].status === "added" && events[0].trackUri === "spotify:track:1" && events[0].targetUri === "spotify:playlist:target", JSON.stringify(events));
         await t.cmd("quick_add");
         check("F7 on a track already there announces «duplicate»", events.length === 2 && events[1].status === "duplicate" && events[1].trackUri === "spotify:track:1", JSON.stringify(events[1]));

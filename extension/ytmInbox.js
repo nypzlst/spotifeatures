@@ -540,14 +540,14 @@
         if (!tracks.length) return;
         const uris = tracks.map((m) => m.uri);
         if (t.uri === LIKED_SONGS_URI) {
-            await Spicetify.Platform.LibraryAPI.add({ uris });
+            await Spicetify.Platform.LibraryAPI.add({ uris, silent: true }); // сообщение показываем сами
             if (likedLib.at) likedLib.rows.push(...tracks);
         } else {
             const api = Spicetify.Platform.PlaylistAPI;
             try {
-                await api.add(t.uri, uris, { after: "end" });
+                await api.add(t.uri, uris, { after: "end" }, { silent: true });
             } catch (_) {
-                await api.add(t.uri, uris, {});
+                await api.add(t.uri, uris, {}, { silent: true });
             }
         }
         if (targetSet.uri === t.uri) tracks.forEach((m) => remember(targetSet, m));

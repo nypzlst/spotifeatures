@@ -332,9 +332,9 @@
         }
         try {
             if (targetUri === "spotify:collection:tracks" && Spicetify.Platform.LibraryAPI?.add) {
-                await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri] });
+                await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri], silent: true }); // сообщение показываем сами
             } else {
-                await Spicetify.Platform.PlaylistAPI.add(targetUri, [item.uri], { after: "end" });
+                await Spicetify.Platform.PlaylistAPI.add(targetUri, [item.uri], { after: "end" }, { silent: true });
             }
             Spicetify.showNotification(`✅ Добавлено в «${targetName}»: ${item.title}`);
         } catch (err) {

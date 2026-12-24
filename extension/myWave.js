@@ -3107,16 +3107,16 @@
 
                 if (typeof playlistApi.add === "function") {
                     try {
-                        await playlistApi.add(targetUri, [item.uri], { after: "end" });
+                        await playlistApi.add(targetUri, [item.uri], { after: "end" }, { silent: true }); // сообщение показываем сами
                     } catch (_) {
-                        await playlistApi.add(targetUri, [item.uri], {});
+                        await playlistApi.add(targetUri, [item.uri], {}, { silent: true });
                     }
                 }
                 targetPlaylistChanged();
                 Spicetify.showNotification?.(`Добавлено в «${targetName}»: ${item.name || ""}`);
             } else {
                 if (Spicetify.Platform.LibraryAPI?.add) {
-                    await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri] });
+                    await Spicetify.Platform.LibraryAPI.add({ uris: [item.uri], silent: true });
                 } else {
                     Spicetify.Player.toggleHeart();
                 }

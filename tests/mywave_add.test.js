@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const playlist = ["spotify:track:old"];
     const st = { item: { uri: "spotify:track:new", name: "New" } };
     w.Spicetify = { Player: { get data() { return { item: st.item, context: {} }; }, isPlaying: () => true, addEventListener() {}, removeEventListener() {} },
-        Platform: { PlaylistAPI: { getContents: async () => ({ items: playlist.map((uri) => ({ uri })) }), add: async (pl, uris) => { await sleep(30); playlist.push(...uris); } }, PlayerAPI: {}, LibraryAPI: {} },
+        Platform: { PlaylistAPI: { getContents: async () => ({ items: playlist.map((uri) => ({ uri })) }), add: async (pl, uris, _, opts) => { st.silent = opts?.silent; await sleep(30); playlist.push(...uris); } }, PlayerAPI: {}, LibraryAPI: {} },
         CosmosAsync: {}, LocalStorage: { get: (k) => store[k] ?? null, set: (k, v) => { store[k] = v; } }, Topbar: { Button: function () {} }, Menu: { Item: function () { this.register = () => {}; } }, showNotification() {} };
     w.requestAnimationFrame = (f) => setTimeout(f, 50); w.cancelAnimationFrame = clearTimeout;
     w.eval(require("fs").readFileSync(require("path").join(__dirname, "..", "extension", "sfCore.js"),"utf8")); w.eval(src);
@@ -27,6 +27,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("busy state while adding", btn.textContent.includes("Добавляю"), btn.textContent);
     await sleep(80);
     check("marked as added (green + check + text)", btn.classList.contains("done") && btn.classList.contains("pop") && btn.textContent.includes("Добавлено"), btn.textContent);
+    check("only our message: Spotify is asked to stay silent", st.silent === true);
     st.item = { uri: "spotify:track:other" };
     w.__sfMyWave.open(); await sleep(30);
     const btn2 = w.document.querySelector(".sf-mw-fb-btn.add");

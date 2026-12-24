@@ -293,7 +293,7 @@
     async function insertTrackIntoTarget(targetUri, trackUri) {
         if (targetUri === LIKED_SONGS_URI) {
             if (Spicetify.Platform.LibraryAPI?.add) {
-                await Spicetify.Platform.LibraryAPI.add({ uris: [trackUri] });
+                await Spicetify.Platform.LibraryAPI.add({ uris: [trackUri], silent: true });
                 return;
             }
             Spicetify.Player.toggleHeart();
@@ -303,9 +303,10 @@
         const playlistApi = Spicetify.Platform.PlaylistAPI;
         const errors = [];
 
-        // Способ 1: актуальная сигнатура Spicetify PlaylistAPI.add(uri, tracks, options)
+        // Способ 1: актуальная сигнатура Spicetify PlaylistAPI.add(uri, tracks, options, { silent }).
+        // silent — Spotify не показывает своё «Добавлено сюда», иначе сообщений два: его и наше
         try {
-            await playlistApi.add(targetUri, [trackUri], { after: "end" });
+            await playlistApi.add(targetUri, [trackUri], { after: "end" }, { silent: true });
             return;
         } catch (e1) {
             errors.push(e1);
@@ -313,7 +314,7 @@
 
         // Способ 2: пустой объект опций
         try {
-            await playlistApi.add(targetUri, [trackUri], {});
+            await playlistApi.add(targetUri, [trackUri], {}, { silent: true });
             return;
         } catch (e2) {
             errors.push(e2);

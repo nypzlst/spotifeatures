@@ -530,9 +530,9 @@
             for (let i = 0; i < uris.length; i += 100) {
                 const chunk = uris.slice(i, i + 100);
                 try {
-                    await playlistApi.add(newUri, chunk, { after: "end" });
+                    await playlistApi.add(newUri, chunk, { after: "end" }, { silent: true }); // иначе Spotify пишет «Добавлено» на каждую сотню
                 } catch (_) {
-                    await playlistApi.add(newUri, chunk, { before: "start" });
+                    await playlistApi.add(newUri, chunk, { before: "start" }, { silent: true });
                 }
             }
 
