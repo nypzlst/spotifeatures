@@ -559,7 +559,7 @@ namespace SpotifyQuickAdd
     internal static class UpdateChecker
     {
         public const string Repo = "nypzlst/spotifeatures";
-        public const string BuiltVersion = "1.10.0"; // tools/release.js держит равным package.json
+        public const string BuiltVersion = "1.10.1"; // tools/release.js держит равным package.json
         public const string ApiUrl = "https://api.github.com/repos/" + Repo + "/releases/latest";
         public const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
         public const string PagePrefix = "https://github.com/" + Repo + "/";
