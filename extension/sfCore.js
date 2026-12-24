@@ -359,6 +359,51 @@
     }
 
     // ------------------------------------------------------------------
+    // Неполный запуск. Spicetify (2.46.7) забирает внутренние API Spotify одним проходом при старте, и что в этот
+    // момент ещё не готово, остаётся пустым до перезапуска. Без PlayerAPI нет ни данных о треке, ни CosmosAsync:
+    // F7 и статистика не видят музыку, «Моя волна» и плагины вроде Split Zen Mode не стартуют. Забираем недостающее
+    // ещё раз — остальное Spicetify и расширения дождутся сами.
+    // ------------------------------------------------------------------
+    const HEAL_EVERY_MS = 500;
+    const HEAL_FOR_MS = 120000;
+    const NEEDED_APIS = ["PlayerAPI", "PlaylistAPI", "RootlistAPI", "LibraryAPI", "PlaybackAPI", "MetadataExtensionsAPI"];
+
+    function healPlatform(startedAt) {
+        const platform = Spicetify.Platform;
+        const missing = NEEDED_APIS.filter((name) => !platform?.[name]);
+        if (!missing.length) return;
+        const registry = platform?.Registry;
+        const keys = typeof registry?._map?.keys === "function" ? Array.from(registry._map.keys()) : [];
+        for (const name of missing) {
+            const key = keys.find((k) => k?.description === name);
+            if (!key) continue;
+            try {
+                const api = registry.resolve(key);
+                if (!api) continue;
+                platform[name] = api;
+            } catch (_) {
+                continue; // ещё не готово
+            }
+            console.warn(`[SFCore] При запуске Spicetify остался без ${name} — подключил повторно.`);
+            if (name === "PlayerAPI") announceTrack();
+        }
+        if (Date.now() - startedAt < HEAL_FOR_MS) setTimeout(() => healPlatform(startedAt), HEAL_EVERY_MS);
+    }
+
+    // О треке, который уже играет, Spicetify после этого сам не сообщит — расширения узнали бы только о следующем
+    function announceTrack(attempt = 0) {
+        const data = Spicetify.Player?.data;
+        if (!data?.item) {
+            if (attempt < 12) setTimeout(() => announceTrack(attempt + 1), 250);
+            return;
+        }
+        const event = new Event("songchange");
+        event.data = data;
+        Spicetify.Player.dispatchEvent?.(event);
+    }
+    setTimeout(() => healPlatform(Date.now()), 1000); // сначала даём сделать это самому Spicetify
+
+    // ------------------------------------------------------------------
     // Выключение звука. Spicetify (2.46.7) делает setMute/toggleMute кликом по .volume-bar__icon-button,
     // а в Spotify 1.3.14 такого элемента нет: вызов молча ничего не делал (Ctrl+Alt+End, кнопка звука
     // в Моей волне, mute в Volume Saver). Кликаем по нынешней кнопке, а без неё — через MuteHelper самого Spotify

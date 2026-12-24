@@ -847,7 +847,12 @@
     //    (у .lyrics-lyrics-background в React нет дочерних узлов, поэтому нулевой конфликт с React Fiber!)
     // ---------------------------------------------------------
     function ensureHudInBackground(bgEl) {
-        if (!bgEl || bgEl.querySelector(":scope > .sf-lyrics-hud")) return;
+        const mounted = bgEl?.querySelector(":scope > .sf-lyrics-hud");
+        if (!bgEl || mounted) {
+            // Карточку создали раньше, чем появились данные о треке, — заполняем сейчас
+            if (mounted && !mounted.querySelector(".sf-lyrics-track-title")?.textContent) populateHudElement(mounted);
+            return;
+        }
 
         // Поднимаем стек для кликабельности кнопки переключателя, оставляя фон позади текста
         const hud = document.createElement("div");

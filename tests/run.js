@@ -25,6 +25,7 @@ const TESTS = {
     "bridge_hud": [ext("quickAddPlaylist.js")],
     "core": [extDir],
     "core_mute": [ext("sfCore.js")],
+    "core_platform": [ext("sfCore.js")],
     "dedup": [ext("smartDeduplicator.js")],
     "focusdj": [ext("focusDj.js")],
     "genre_explorer": [ext("genreExplorer.js")],

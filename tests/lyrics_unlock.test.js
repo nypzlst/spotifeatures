@@ -80,6 +80,22 @@ function world({ npvOpen, hasLyrics, extensions, hurry }) {
     D.d.getElementById("ly").click();
     check("track with lyrics: native button untouched", D.st.expandClicks === 0 && reached);
 
+    // The lyrics are on screen before Spicetify knows the track: the card fills in as soon as it does
+    const I = world({ npvOpen: true, hasLyrics: true });
+    const playing = I.w.Spicetify.Player.data;
+    I.w.Spicetify.Player.data = null;
+    const cinema = I.d.createElement("div");
+    cinema.className = "Root__cinema-view";
+    cinema.innerHTML = '<div><p class="J4_kkGYm5hjbZlztykxr"><span class="lyrics-lyricsContent-text">la</span></p></div>';
+    I.d.querySelector(".Root__top-container").appendChild(cinema);
+    await sleep(600);
+    const cardTitle = () => cinema.querySelector(".sf-lyrics-track-title")?.textContent;
+    check("no track data yet: the card is there, but empty", cardTitle() === "", String(cardTitle()));
+    I.w.Spicetify.Player.data = playing;
+    cinema.appendChild(I.d.createElement("i"));
+    await sleep(600);
+    check("track data arrived: the card shows the track", cardTitle() === "Alpha", String(cardTitle()));
+
     // Split Zen Mode (Spotify Rofls) is enabled: our lyrics view stays out of the way completely
     const styled = (x) => x.d.documentElement.hasAttribute("data-sf-lyrics-mode") && x.d.head.querySelector("style") !== null;
     const E = world({ npvOpen: true, hasLyrics: false, extensions: ["myWave.js", "split-zen-mode.js"] });
