@@ -100,11 +100,45 @@
         return;
     }
 
-    // Включён Split Zen Mode (плагин Spotify Rofls): обложку с текстом на весь экран показывает он, второе такое же
-    // оформление только мешает. Текст самого Spotify остаётся как есть. Список расширений известен до их запуска.
+    // Включён Split Zen Mode (плагин Spotify Rofls): обложку с текстом на весь экран показывает он, и кнопка «Текст»
+    // открывает его. Наше оформление не запускаем. Список расширений известен до их запуска.
     if (window.__spicetifySplitZen || (Spicetify.Config?.extensions || []).includes("split-zen-mode.js")) {
-        console.log("[LyricsVisual] Включён Split Zen Mode — оформление текста SpotiFeatures выключено.");
+        console.log("[LyricsVisual] Включён Split Zen Mode — кнопка «Текст» открывает его, оформление SpotiFeatures выключено.");
+        openLyricsInZen();
         return;
+    }
+
+    // Zen Mode запускается сам, в любом порядке с нами. Не запустился — кнопка открывает текст Spotify, как обычно
+    function openLyricsInZen(attempt = 0) {
+        if (!window.__spicetifySplitZen?.open) {
+            if (attempt < 120) setTimeout(() => openLyricsInZen(attempt + 1), 500);
+            return;
+        }
+        document.addEventListener("click", (e) => {
+            const btn = e.target?.closest?.("button");
+            if (!btn || !isLyricsEntry(btn)) return;
+            const zen = window.__spicetifySplitZen;
+            zen.open();
+            // Он помнит последнюю вкладку (сначала это плейлист), а нажали «Текст». Нет текста — вкладка погашена
+            const tab = zen.getOverlay?.()?.querySelector('[data-tab="lyrics"]');
+            if (tab && !tab.classList.contains("active")) tab.click();
+            // Текст Spotify уже открыт — то же нажатие закроет его, иначе он останется под Zen Mode
+            if (btn.dataset.active === "true") return;
+            e.preventDefault();
+            e.stopPropagation();
+        }, true);
+        // Zen Mode ищет текст и вне Spotify, поэтому кнопка нужна и там, где Spotify её погасил
+        watchPlayerBarLyricsButton();
+        Spicetify.Player.addEventListener("songchange", resetLyricsButtons);
+    }
+
+    // Кнопка «Текст» в плеере и «развернуть» у карточки текста в правой панели (у неё нет своего testid, только подпись)
+    function isLyricsEntry(btn) {
+        if (btn.dataset.testid === "lyrics-button") return true;
+        if (!btn.closest('[data-testid="lyrics-npv-section"]')) return false;
+        const words = Spicetify.Locale?._dictionary || {};
+        const label = btn.getAttribute("aria-label");
+        return Boolean(label) && ["fullscreen", "cinema-mode"].some((k) => words["web-player.now-playing-view.lyrics." + k] === label);
     }
 
     // ---------------------------------------------------------
@@ -947,11 +981,18 @@
                 btn.disabled = false;
                 btn.removeAttribute("disabled");
                 btn.setAttribute("aria-disabled", "false");
-                btn.title = "Открыть режим Кинотеатр / Текст";
+                btn.title = window.__spicetifySplitZen ? "Открыть текст в Split Zen Mode" : "Открыть режим Кинотеатр / Текст";
             } else if (!btn.dataset.sfWasDisabled) {
                 btn.removeAttribute("data-sf-was-disabled");
             }
         });
+    }
+
+    function resetLyricsButtons() {
+        document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
+            delete btn.dataset.sfWasDisabled;
+        });
+        unlockLyricsButtons();
     }
 
     // Spotify гасит кнопку «Текст» не сразу, а когда узнаёт, что текста нет (через долю секунды после смены трека,
@@ -1199,10 +1240,7 @@
     scanLyricsContainers();
 
     Spicetify.Player.addEventListener("songchange", () => {
-        document.querySelectorAll('button[data-testid="lyrics-button"]').forEach((btn) => {
-            delete btn.dataset.sfWasDisabled;
-        });
-        unlockLyricsButtons();
+        resetLyricsButtons();
         syncTrackArtworkToCss();
         setTimeout(() => {
             syncTrackArtworkToCss();

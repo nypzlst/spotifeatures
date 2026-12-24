@@ -564,7 +564,7 @@
         const zenInstead = Boolean(window.__sfRofls?.status().some((p) => p.file === "split-zen-mode.js"));
         lyricsLabel.append(
             el("b", null, "Режим текста (Cinema / Lyrics)"),
-            el("span", null, zenInstead ? "Выключен: установлен Split Zen Mode, текст на весь экран показывает он" : "Живой фон из обложки и карточка трека")
+            el("span", null, zenInstead ? "Кнопка «Текст» открывает Split Zen Mode, пока он установлен" : "Живой фон из обложки и карточка трека")
         );
         const lyricsPills = el("div", "sf-sc-pills");
         const lyricsModes = [
