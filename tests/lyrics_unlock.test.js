@@ -6,7 +6,7 @@ let fail = 0;
 const check = (n, c, x = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  — " + x : ""}`); if (!c) fail++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function world({ npvOpen, hasLyrics, extensions }) {
+function world({ npvOpen, hasLyrics, extensions, hurry }) {
     const dom = new JSDOM(`<!doctype html><body><div class="Root__top-container">
         <div class="Root__main-view"></div>
         ${npvOpen ? '<aside class="Root__right-sidebar"><button aria-label="Развернуть" id="exp"></button></aside>' : ""}
@@ -38,6 +38,11 @@ function world({ npvOpen, hasLyrics, extensions }) {
     });
     const exp = d.getElementById("exp");
     if (exp) exp.addEventListener("click", () => st.expandClicks++);
+    if (hurry) { // the wait for Zen Mode passes 40 times faster
+        const real = w.setTimeout.bind(w), t0 = w.Date.now(), now = w.Date.now.bind(w.Date);
+        w.setTimeout = (f, ms, ...a) => real(f, ms / 40, ...a);
+        w.Date.now = () => t0 + (now() - t0) * 40;
+    }
     w.eval(src);
     return { w, d, st };
 }
@@ -115,6 +120,35 @@ function world({ npvOpen, hasLyrics, extensions }) {
     lyE.dataset.active = "false"; lyE.disabled = true;
     E.st.songListeners.forEach((f) => f());
     check("next track: the button is unlocked again", E.st.songListeners.length === 1 && !lyE.disabled);
+
+    // the plugin is enabled but never starts: our view comes back by itself
+    const zenOn = ["myWave.js", "split-zen-mode.js"];
+    const G = world({ npvOpen: true, hasLyrics: false, extensions: zenOn, hurry: true });
+    await sleep(100);
+    check("while Zen Mode may still start, our view waits", !styled(G) && G.w.__sfLyricsVisual.ownView() === false);
+    await sleep(900);
+    check("Zen Mode didn't start: our lyrics view is on", styled(G) && G.w.__sfLyricsVisual.ownView() === true);
+    G.d.getElementById("ly").click();
+    check("and handles the lyrics button as without the plugin", G.st.expandClicks === 1);
+    let late = 0;
+    G.w.__spicetifySplitZen = { open: () => late++, isOpen: () => true };
+    G.d.getElementById("ly").click();
+    check("Zen Mode started late: the button opens it, and only it", late === 1 && G.st.expandClicks === 1, JSON.stringify([late, G.st.expandClicks]));
+
+    // it started, but breaks when opened
+    const broken = { "throws": { open: () => { throw new Error("boom"); } }, "stays closed": { open() {}, isOpen: () => false } };
+    for (const [how, api] of Object.entries(broken)) {
+        const H = world({ npvOpen: true, hasLyrics: true, extensions: zenOn });
+        let closed = 0, spotify = 0;
+        H.w.__spicetifySplitZen = { ...api, close: () => closed++ };
+        H.w.console.warn = () => {};
+        H.d.addEventListener("click", () => spotify++);
+        await sleep(50);
+        check(`Zen Mode ${how}: not styled before the click`, !styled(H));
+        H.d.getElementById("ly").click();
+        check(`Zen Mode ${how}: Spotify's lyrics open with our view`, styled(H) && spotify === 1 && closed === 1, JSON.stringify([styled(H), spotify, closed]));
+    }
+
     const F = world({ npvOpen: true, hasLyrics: true, extensions: ["myWave.js", "zen-atmosphere.js"] });
     check("other plugins don't switch it off", styled(F));
 

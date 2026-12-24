@@ -106,17 +106,19 @@ function world({ store = {}, extensions = [] } = {}) {
 
     // --- режим текста: при Split Zen Mode нашего оформления нет, выбирать стиль незачем ---
     {
-        const lyricsRow = (extensions) => {
+        const lyricsRow = (extensions, ownView) => {
             const { w } = world({ extensions });
+            w.__sfLyricsVisual = { ownView: () => ownView };
             let content = null;
             w.Spicetify.PopupModal.display = (o) => { content = o.content; };
             w.eval(support); w.eval(center);
             w.__sfSettingsCenter.open();
             return [...content.querySelectorAll(".sf-sc-row")].find((r) => r.textContent.includes("Режим текста"));
         };
-        const zen = lyricsRow(["split-zen-mode.js"]), alone = lyricsRow([]);
+        const zen = lyricsRow(["split-zen-mode.js"], false), alone = lyricsRow([], true), failed = lyricsRow(["split-zen-mode.js"], true);
         check("Settings Center: with Split Zen Mode a note instead of lyrics styles", zen.querySelectorAll("button").length === 0 && zen.textContent.includes("Split Zen Mode"), zen.textContent);
         check("Settings Center: without it the styles are there", alone.querySelectorAll("button").length === 3);
+        check("Settings Center: Zen Mode didn't start, our view works: the styles are back", failed.querySelectorAll("button").length === 3);
     }
 
     // --- кнопки окна ---

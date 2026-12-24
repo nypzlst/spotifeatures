@@ -100,36 +100,57 @@
         return;
     }
 
-    // Включён Split Zen Mode (плагин Spotify Rofls): обложку с текстом на весь экран показывает он, и кнопка «Текст»
-    // открывает его. Наше оформление не запускаем. Список расширений известен до их запуска.
-    if (window.__spicetifySplitZen || (Spicetify.Config?.extensions || []).includes("split-zen-mode.js")) {
-        console.log("[LyricsVisual] Включён Split Zen Mode — кнопка «Текст» открывает его, оформление SpotiFeatures выключено.");
-        openLyricsInZen();
-        return;
-    }
+    // ---------------------------------------------------------
+    // Split Zen Mode (плагин Spotify Rofls): обложку с текстом на весь экран показывает он, и кнопка «Текст» открывает
+    // его, а наше оформление не запускается. Не запустился за ZEN_WAIT_MS или сломался при открытии — работает наше,
+    // как без плагина. Ожил позже — кнопка снова ведёт в него
+    // ---------------------------------------------------------
+    const ZEN_WAIT_MS = 20000;
+    // Список расширений известен до их запуска, а сами они стартуют в любом порядке
+    const zenEnabled = () => Boolean(window.__spicetifySplitZen) || (Spicetify.Config?.extensions || []).includes("split-zen-mode.js");
 
-    // Zen Mode запускается сам, в любом порядке с нами. Не запустился — кнопка открывает текст Spotify, как обычно
-    function openLyricsInZen(attempt = 0) {
-        if (!window.__spicetifySplitZen?.open) {
-            if (attempt < 120) setTimeout(() => openLyricsInZen(attempt + 1), 500);
-            return;
-        }
+    function followZen() {
         document.addEventListener("click", (e) => {
             const btn = e.target?.closest?.("button");
-            if (!btn || !isLyricsEntry(btn)) return;
-            const zen = window.__spicetifySplitZen;
-            zen.open();
-            // Он помнит последнюю вкладку (сначала это плейлист), а нажали «Текст». Нет текста — вкладка погашена
-            const tab = zen.getOverlay?.()?.querySelector('[data-tab="lyrics"]');
-            if (tab && !tab.classList.contains("active")) tab.click();
+            if (!btn || !isLyricsEntry(btn) || !openZenLyrics()) return;
             // Текст Spotify уже открыт — то же нажатие закроет его, иначе он останется под Zen Mode
             if (btn.dataset.active === "true") return;
             e.preventDefault();
-            e.stopPropagation();
+            e.stopImmediatePropagation(); // наш обработчик той же кнопки мог уже включиться
         }, true);
-        // Zen Mode ищет текст и вне Spotify, поэтому кнопка нужна и там, где Spotify её погасил
-        watchPlayerBarLyricsButton();
-        Spicetify.Player.addEventListener("songchange", resetLyricsButtons);
+        const giveUpAt = Date.now() + ZEN_WAIT_MS;
+        const look = () => {
+            if (window.__spicetifySplitZen?.open) {
+                // Zen Mode ищет текст и вне Spotify, поэтому кнопка нужна и там, где Spotify её погасил
+                watchPlayerBarLyricsButton();
+                Spicetify.Player.addEventListener("songchange", resetLyricsButtons);
+            } else if (Date.now() < giveUpAt) {
+                setTimeout(look, 500);
+            } else {
+                console.warn("[LyricsVisual] Split Zen Mode включён, но не запустился — включаю оформление SpotiFeatures.");
+                startOwnView();
+            }
+        };
+        look();
+    }
+
+    // false — Zen Mode не открылся: нажатие достаётся Spotify, дальше текст оформляем мы
+    function openZenLyrics() {
+        const zen = window.__spicetifySplitZen;
+        if (!zen?.open) return false;
+        try {
+            zen.open();
+            if (zen.isOpen?.() === false) throw new Error("окно не открылось");
+        } catch (err) {
+            console.warn("[LyricsVisual] Split Zen Mode не открылся — включаю оформление SpotiFeatures.", err);
+            try { zen.close?.(); } catch (_) {}
+            startOwnView();
+            return false;
+        }
+        // Он помнит последнюю вкладку (сначала это плейлист), а нажали «Текст». Нет текста — вкладка погашена
+        const tab = zen.getOverlay?.()?.querySelector('[data-tab="lyrics"]');
+        if (tab && !tab.classList.contains("active")) tab.click();
+        return true;
     }
 
     // Кнопка «Текст» в плеере и «развернуть» у карточки текста в правой панели (у неё нет своего testid, только подпись)
@@ -997,12 +1018,15 @@
 
     // Spotify гасит кнопку «Текст» не сразу, а когда узнаёт, что текста нет (через долю секунды после смены трека,
     // иногда позже). Следим только за атрибутами disabled в нижнем плеере — дёшево и без наблюдения за всем body.
+    let barWatched = false;
     function watchPlayerBarLyricsButton(attempt = 0) {
+        if (barWatched) return;
         const bar = document.querySelector(".Root__now-playing-bar");
         if (!bar) {
             if (attempt < 60) setTimeout(() => watchPlayerBarLyricsButton(attempt + 1), 500);
             return;
         }
+        barWatched = true;
         let queued = false;
         const mo = new MutationObserver(() => {
             if (queued) return;
@@ -1230,43 +1254,51 @@
         }
     }
 
-    // Инициализация
-    injectLyricsStyles();
-    if (!registerLyricsHealthCheck()) window.addEventListener("sfcore-ready", registerLyricsHealthCheck, { once: true });
-    applyRootAttributes();
-    bindUnlockedLyricsClick();
-    watchPlayerBarLyricsButton();
-    syncTrackArtworkToCss();
-    scanLyricsContainers();
-
-    Spicetify.Player.addEventListener("songchange", () => {
-        resetLyricsButtons();
+    let ownViewStarted = false;
+    function startOwnView() {
+        if (ownViewStarted) return;
+        ownViewStarted = true;
+        injectLyricsStyles();
+        if (!registerLyricsHealthCheck()) window.addEventListener("sfcore-ready", registerLyricsHealthCheck, { once: true });
+        applyRootAttributes();
+        bindUnlockedLyricsClick();
+        watchPlayerBarLyricsButton();
         syncTrackArtworkToCss();
-        setTimeout(() => {
+        scanLyricsContainers();
+
+        Spicetify.Player.addEventListener("songchange", () => {
+            resetLyricsButtons();
             syncTrackArtworkToCss();
-            scanLyricsContainers();
-        }, 350);
-    });
-
-    // Троттлинг MutationObserver (только если открыт /lyrics или Cinema Mode — 0% нагрузки при клике на аватарку и ресайзе панелей!)
-    let scanScheduled = false;
-    const observer = new MutationObserver(() => {
-        if (scanScheduled) return;
-        if (!isOnLyricsPage() && !document.querySelector(".Root__cinema-view")) return;
-        scanScheduled = true;
-        setTimeout(() => {
-            scanScheduled = false;
-            scanLyricsContainers();
-        }, 400);
-    });
-    const topContainer = document.querySelector(".Root__top-container") || document.body;
-    observer.observe(topContainer, { childList: true, subtree: true });
-
-    if (Spicetify.Platform?.History?.listen) {
-        Spicetify.Platform.History.listen(() => {
-            setTimeout(scanLyricsContainers, 100);
+            setTimeout(() => {
+                syncTrackArtworkToCss();
+                scanLyricsContainers();
+            }, 350);
         });
+
+        // Троттлинг MutationObserver (только если открыт /lyrics или Cinema Mode — 0% нагрузки при клике на аватарку и ресайзе панелей!)
+        let scanScheduled = false;
+        const observer = new MutationObserver(() => {
+            if (scanScheduled) return;
+            if (!isOnLyricsPage() && !document.querySelector(".Root__cinema-view")) return;
+            scanScheduled = true;
+            setTimeout(() => {
+                scanScheduled = false;
+                scanLyricsContainers();
+            }, 400);
+        });
+        const topContainer = document.querySelector(".Root__top-container") || document.body;
+        observer.observe(topContainer, { childList: true, subtree: true });
+
+        if (Spicetify.Platform?.History?.listen) {
+            Spicetify.Platform.History.listen(() => {
+                setTimeout(scanLyricsContainers, 100);
+            });
+        }
+
+        console.log("[LyricsVisual] Плагин современного визуала режима «Текст» успешно загружен.");
     }
 
-    console.log("[LyricsVisual] Плагин современного визуала режима «Текст» успешно загружен.");
+    window.__sfLyricsVisual = { ownView: () => ownViewStarted };
+    if (zenEnabled()) followZen();
+    else startOwnView();
 })();

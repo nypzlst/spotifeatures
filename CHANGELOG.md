@@ -4,6 +4,8 @@
 Новая версия: `node tools/release.js 1.6.0` — см. «Как выпустить версию» в README.
 
 ## [Unreleased]
+- Если Split Zen Mode включён, но не запустился или не открывается, наш режим текста возвращается сам. В версии 1.10.0
+  в этом случае оставался обычный текст Spotify без оформления.
 
 ## [1.10.0] — 2026-12-24
 - Поддержка плагинов [Spotify Rofls](https://github.com/Sssanji/Spotify_Rofls) (Split Zen Mode, Listening Tracker, Track Overlay

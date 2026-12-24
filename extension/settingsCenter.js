@@ -560,8 +560,9 @@
         // Режим текста
         const lyricsRow = el("div", "sf-sc-row");
         const lyricsLabel = el("div", "sf-sc-label");
-        // При Split Zen Mode оформление текста не запускается (lyricsVisual.js) — выбирать нечего
-        const zenInstead = Boolean(window.__sfRofls?.status().some((p) => p.file === "split-zen-mode.js"));
+        // При Split Zen Mode оформление текста не запускается (lyricsVisual.js) — выбирать нечего. Если плагин не
+        // запустился, работает наше: стили снова на месте
+        const zenInstead = !window.__sfLyricsVisual?.ownView() && Boolean(window.__sfRofls?.status().some((p) => p.file === "split-zen-mode.js"));
         lyricsLabel.append(
             el("b", null, "Режим текста (Cinema / Lyrics)"),
             el("span", null, zenInstead ? "Кнопка «Текст» открывает Split Zen Mode, пока он установлен" : "Живой фон из обложки и карточка трека")
