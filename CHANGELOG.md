@@ -4,6 +4,8 @@
 Новая версия: `node tools/release.js 1.6.0` — см. «Как выпустить версию» в README.
 
 ## [Unreleased]
+
+## [1.10.0] — 2026-12-24
 - Поддержка плагинов [Spotify Rofls](https://github.com/Sssanji/Spotify_Rofls) (Split Zen Mode, Listening Tracker, Track Overlay
   и другие). Сами плагины ставятся из их репозитория, а SpotiFeatures теперь с ними дружит:
   - они открываются из общего меню SpotiFeatures, группа «Плагины Spotify Rofls»;
