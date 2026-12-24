@@ -20,6 +20,7 @@
     const SETTINGS_KEY = "sf:myWaveSettings_v1";
     const SESSION_KEY = "sf:myWaveSession_v1"; // пул текущей волны — переживает перезапуск Spotify
     const TASTE_KEY = "sf:myWaveTaste_v1";     // память вкуса: лайки, «не то», скипы — между запусками
+    const BATCH_LOG_KEY = "sf:waveLog_v1";     // журнал подборок для отчёта: только счётчики, без названий треков
     const BRAIN_KEY = "sf:myWaveBrain_v1";     // чему научилась «Супер-волна» (waveBrain.js)
     const EXT = {
         TRACK_DESCRIPTOR: 6,
@@ -775,7 +776,68 @@
     }
 
     async function buildWaveBatch(settings, desiredCount = 30, opts = {}) {
-        return buildWaveBatchExperimental(settings, desiredCount, opts);
+        const log = startBatchLog(settings, desiredCount, opts.why);
+        try {
+            return await buildWaveBatchExperimental(settings, desiredCount, { ...opts, log });
+        } catch (err) {
+            log.error = String(err?.message || err).slice(0, 120);
+            throw err;
+        } finally {
+            log.ms = Date.now() - log.at;
+            saveBatchLog();
+        }
+    }
+
+    // ---- Журнал подборок: сколько треков было и на каком шаге отсеялось. Нужен отчёту («Собрать отчёт»), чтобы
+    // по нему было видно, почему волна вдруг ставит одно и то же. На сам подбор не влияет.
+    const BATCH_LOG_MAX = 60;
+    let batchLog = null;
+    let batchLogTimer = 0;
+    function batchLogRows() {
+        if (batchLog) return batchLog;
+        try { batchLog = JSON.parse(Spicetify.LocalStorage.get(BATCH_LOG_KEY) || "[]"); } catch (_) {}
+        if (!Array.isArray(batchLog)) batchLog = [];
+        return batchLog;
+    }
+    function startBatchLog(settings, want, why = "подбор") {
+        const row = { at: Date.now(), why, engine: settings.engine, set: [settings.mood, settings.familiarity, settings.source].join("/"), want, picked: "" };
+        const rows = batchLogRows();
+        rows.push(row);
+        if (rows.length > BATCH_LOG_MAX) rows.splice(0, rows.length - BATCH_LOG_MAX);
+        return row;
+    }
+    function saveBatchLog() {
+        clearTimeout(batchLogTimer);
+        batchLogTimer = setTimeout(() => {
+            try { Spicetify.LocalStorage.set(BATCH_LOG_KEY, JSON.stringify(batchLogRows())); } catch (_) {}
+        }, 1000);
+    }
+    const isOwnTrack = (t) => waveState.knownLibraryUris.has(t.uri) || waveState.inTargetUris.has(t.uri);
+    const countOwn = (list) => [list.length, list.filter(isOwnTrack).length]; // [всего, из них из лайков и целевого плейлиста]
+    function logPicked(log, tracks, mark = "") {
+        if (!log || !tracks.length) return;
+        log.picked += (log.picked ? "|" : "") + mark + tracks.map((t) => (isOwnTrack(t) ? "С" : isNewArtist(t) ? "н" : ".")).join("");
+        saveBatchLog();
+    }
+    // Строки для отчёта, новые — последними
+    function batchLogText() {
+        const pad = (n) => String(n).padStart(2, "0");
+        const own = (x) => (x ? `${x[0]} (своих ${x[1]})` : "—");
+        const range = (r, digits) => r.map((x) => Number(x).toFixed(digits)).join("–");
+        return batchLogRows().map((r) => {
+            const d = new Date(r.at);
+            const parts = [
+                `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${r.why}`,
+                `${r.engine}, ${r.set}, нужно ${r.want}`,
+            ];
+            if (r.radios) parts.push(`радио ${r.radios.join("+") || 0}, от похожих ${r.related}, жанры ${r.genre}`);
+            if (r.found) parts.push(`кандидаты ${own(r.found)} → с громкостью ${own(r.loud)} → с темпом ${own(r.tempo)} → прошли ${own(r.passed)}`);
+            if (r.reasons) parts.push(`отсеяно ${r.reasons}, уровень ${r.level}`);
+            if (r.energy || r.bpm) parts.push(`фильтр${r.bpm ? ` темп ${range(r.bpm, 0)}` : ""}${r.energy ? ` энергия ${range(r.energy, 2)}` : ""}`);
+            if (r.check) parts.push(`анализ: точных ${r.check[0]}, почти ${r.check[1]}, без проверки ${r.check[2]}, мимо ${r.check[3]}`);
+            parts.push(r.error ? `ОШИБКА ${r.error}` : `взято ${r.picked || "0"}`, `${((r.ms || 0) / 1000).toFixed(1)} с`);
+            return parts.join(" · ");
+        });
     }
 
     // ==================================================================
@@ -1875,6 +1937,9 @@
             relatedReady,
             guestsReady,
         ]);
+        const log = opts.log || {};
+        Object.assign(log, { radios: radioLists.map((l) => l.length), related: related.tracks.length, genre: genrePool.length });
+        if (compare) log.engine = `compare:${settings.engine}`;
         if (preset && !genrePool.length && !radioLists.some((l) => l.length)) return buildWaveBatchExperimental({ ...settings, withLibrary: true }, desiredCount, opts);
         if (!seeds.length && !genrePool.length) {
             throw new Error(noTaste
@@ -1934,6 +1999,8 @@
         const waveE = calibrateWaveEnergy(candidates);
         const rawWaveMedian = waveE.length ? waveE[Math.floor(waveE.length / 2)].waveEnergy : null;
 
+        Object.assign(log, { found: countOwn(candidates), loud: countOwn(candidates.filter((t) => t.energy !== null)), tempo: countOwn(candidates.filter((t) => t.bpm > 0)) });
+
         const tg = expTargets(settings);
         if (compare) tg.compare = settings.engine;
         tg.waveMood = tasteKey(settings);
@@ -1958,6 +2025,7 @@
             level++;
             pool = candidates.filter((t) => expPasses(t, tg, level));
         }
+        Object.assign(log, { passed: countOwn(pool), level, energy: tg.energy, bpm: tg.bpm, reasons: Object.entries(reasons).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(", ") || "0" });
         // В плейлистах пресета под такие настройки почти никого — ищем и от твоей библиотеки: лучше так, чем мимо настроения
         if (preset && level > 0) return buildWaveBatchExperimental({ ...settings, withLibrary: true }, desiredCount, opts);
         let nearest = false;
@@ -1991,6 +2059,7 @@
         const quickCount = Math.max(0, Math.min(desiredCount, parseInt(opts.quickCount, 10) || 0));
         const firstNeed = quickCount || desiredCount;
         const verified = await verifyByAnalysis(ordered, tg, firstNeed, quickCount ? QUICK_STRICT_MS : VERIFY_LIMIT_MS);
+        log.check = [verified.accepted.length, verified.near.length, verified.unchecked.length, verified.rejected];
         const exact = (t) => t.analysed && expPasses(t, tg, 0);
         const countNear = (list) => (tg.bpm || tg.energy ? list.filter((t) => t.analysed && !exact(t)).length : 0);
         let artistCount = seedArtistCount(opts.recentUris);
@@ -2001,6 +2070,7 @@
             picked = pickVerified(verified, firstNeed, maxPerArtist, artistCount, guests);
         }
         rememberPicked(picked, tg);
+        logPicked(log, picked);
 
         const known = candidates.filter((t) => t.bpm > 0).length;
         const knownE = candidates.filter((t) => t.energy !== null).length;
@@ -2052,13 +2122,14 @@
                 const gone = new Set(taken.map((t) => t.uri));
                 rest = rest.filter((t) => !gone.has(t.uri) && !rejected.has(t.uri) && !artistKeys(t).some((a) => (artistCount.get(a) || 0) >= maxPerArtist));
             };
-            const take = (from, count) => {
+            const take = (from, count, mark) => {
                 const free = new Set(rest); // пока шла проверка, часть мог забрать запас
                 const only = (list) => list.filter((t) => free.has(t));
                 const part = pickVerified({ accepted: only(from.accepted), near: only(from.near), unchecked: only(from.unchecked) }, count, maxPerArtist, artistCount, guests);
                 left -= part.length;
                 shrink(part, from.rejectedUris);
                 rememberPicked(part, tg);
+                logPicked(log, part, mark);
                 stats.picked += part.length;
                 stats.near += countNear(part);
                 stats.newArtists += part.filter(isNewArtist).length;
@@ -2083,7 +2154,7 @@
                 }
             };
             // Очередь кончается, а проверка не успела: лучше трек без проверки, чем волна по кругу
-            batch.takeSpare = (count) => take({ ...none, accepted: rest.filter(exact).concat(rest.filter((t) => !exact(t))) }, count);
+            batch.takeSpare = (count) => take({ ...none, accepted: rest.filter(exact).concat(rest.filter((t) => !exact(t))) }, count, "запас:");
         }
         return batch;
     }
@@ -2683,7 +2754,7 @@
             const first = opts.first || "";
             if (first) waveState.playedUris.add(first); // сам трек поставим первым, в подборе он не нужен
             // Быстрый старт: играем, как только проверены первые треки; остальные дочищаем в фоне
-            const batch = await buildWaveBatch(waveState.settings, batchSize, { quickCount: QUICK_START_COUNT });
+            const batch = await buildWaveBatch(waveState.settings, batchSize, { quickCount: QUICK_START_COUNT, why: "запуск" });
             if (first) batch.unshift({ uri: first, bpm: 0 });
             // Волна от трека, который сейчас играет: он не начинается заново, а просто продолжается
             const keepPlaying = Boolean(first) && Spicetify.Player.data?.item?.uri === first;
@@ -2769,7 +2840,7 @@
         waveState.refillInFlight = true;
         try {
             const refillSize = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
-            const batch = await buildWaveBatch(waveState.settings, refillSize, { quickCount: QUICK_START_COUNT, patient: tracksAhead() > 2, recentUris: recentWaveUris(true) });
+            const batch = await buildWaveBatch(waveState.settings, refillSize, { why: "докачка", quickCount: QUICK_START_COUNT, patient: tracksAhead() > 2, recentUris: recentWaveUris(true) });
             if (!mine()) return;
             waveState.takeSpare = batch.takeSpare || null;
             await addWaveTracks(batch);
@@ -2822,7 +2893,7 @@
         const stale = () => token !== waveState.reloadToken || startToken !== waveState.startToken || !waveState.active;
         try {
             const size = Math.max(12, Math.round((parseInt(waveState.settings.batchSize, 10) || 32) * 0.6));
-            const batch = await buildWaveBatch(waveState.settings, size, { quickCount: QUICK_START_COUNT, recentUris: recentWaveUris(false) });
+            const batch = await buildWaveBatch(waveState.settings, size, { why: `перестройка (${reason})`, quickCount: QUICK_START_COUNT, recentUris: recentWaveUris(false) });
             if (stale() || !batch.length) return false;
             for (const t of batch) if (t.bpm > 0) waveState.bpmByUri.set(t.uri, t.bpm);
             waveState.pendingReplace = { anchorUri, uris: batch.map((t) => t.uri).filter((u) => u !== anchorUri) };
@@ -3347,5 +3418,5 @@
         return preset ? { preset, engine: waveState.expTrackInfo?.get(uri)?.engine || (superWave() ? waveState.settings.engine : "classic") } : null;
     }
 
-    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, trackTag, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { brain: superWave, featureCache, build: buildWaveBatch, trackLeft: recordTrackLeft, saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText, feedback: recordWaveFeedback } };
+    window.__sfMyWave = { open: openOverlay, start: () => startOrRefreshWave(), startFrom: startWaveFrom, state: waveState, feedback: feedbackFromOutside, trackTag, batchLog: batchLogText, skipGuardLeft, releaseSkipGuard: () => { waveState.skipGuard = null; }, _debug: { brain: superWave, featureCache, build: buildWaveBatch, trackLeft: recordTrackLeft, saveTaste, tasteSummary, nudgeArtists, expTuning, nearTaste, artistTaste, dislikeArtists, statsText: expStatsText, feedback: recordWaveFeedback } };
 })();

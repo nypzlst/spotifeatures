@@ -238,7 +238,9 @@
                 // часть расширений может быть недоступна — повторяем с гарантированными
                 try {
                     resp = await api.fetch(...slice.map((u) => [u, EXT.AUDIO_ATTRIBUTES_V2, EXT.THREEBAND_WAVEFORMS]));
-                } catch (_) {}
+                } catch (err) {
+                    console.warn(`[SFCore] нет данных о ${slice.length} треках:`, err); // видно в отчёте
+                }
             }
             if (!resp || typeof resp !== "object") continue;
             for (const uri of slice) if (resp[uri]) out[uri] = resp[uri];

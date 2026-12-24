@@ -315,7 +315,10 @@ function makeWorld(opts = {}) {
         t2.w.Spicetify.LocalStorage.set("sf:ytmInbox_v1", JSON.stringify({ playlistId: "PLsecret123456", autoSync: true }));
         t2.w.Spicetify.LocalStorage.set("sf:ytmInboxPool_v1", JSON.stringify({ items: [{ videoId: "vid1", title: "private song" }] }));
         t2.w.Spicetify.LocalStorage.set("sf:ytmInboxApiKey_v1", "AIzaSECRET");
+        t2.w.__sfMyWave = { batchLog: () => ["23.12 23:33:09 перестройка · взято ССС"] };
         const rep = await t2.w.__sfSettingsCenter.buildReport();
+        delete t2.w.__sfMyWave;
+        check("report: how the wave picked its batches", /── Подборки[^\n]*\n[^\n]*С — из лайков[^\n]*\n23\.12 23:33:09 перестройка · взято ССС\n/.test(rep));
         check("report: no YouTube key, playlist link or tracks", !/AIzaSECRET|PLsecret|private song/.test(rep) && /sf:ytmInbox_v1 = .*autoSync/.test(rep), rep.split("\n").filter((l) => /ytm/i.test(l)).join(" | "));
         check("report: versions", rep.includes("SpotiFeatures: " + t2.w.SFCore.release) && rep.includes("Spotify: 1.3.14.3042"), rep.split("\n").slice(0, 4).join(" | "));
         check("report: health results", rep.includes("── Самопроверка ──") && rep.includes("Поиск Spotify"));

@@ -178,6 +178,20 @@ const BRAIN = "sf:myWaveBrain_v1";
     check("the new engine is on by default", t.ws.expStats.engine === "super" && /^Супер-волна/.test(t.dbg.statsText()), t.dbg.statsText().slice(0, 80));
     check("one song in two releases plays once", ids.filter((x) => x.startsWith("dup")).length <= 1);
     const info = t.ws.expTrackInfo.get(t.ws.queuedUris[0]);
+    {
+        const LOG = "sf:waveLog_v1";
+        await until(() => store[LOG]);
+        const row = JSON.parse(store[LOG])[0], line = t.wave.batchLog()[0];
+        check("batch log: every track taken is marked", row.why === "запуск" && row.picked.replace(/\||запас:/g, "").length === t.ws.expStats.picked, `${row.picked} ${t.ws.expStats.picked}`);
+        check("batch log: shows where tracks were lost", row.found[0] === t.ws.expStats.candidates && /кандидаты \d+ \(своих \d+\) → с громкостью \d+/.test(line) && !/undefined|NaN/.test(line), line);
+        check("batch log: no track names", !/name |Twin/.test(store[LOG]));
+        const full = boot({ [LOG]: JSON.stringify(Array.from({ length: 60 }, () => ({ at: 1, why: "старая", want: 1, picked: "." }))) });
+        await full.wave.start(); await until(() => !full.ws.refillInFlight);
+        const lines = full.wave.batchLog();
+        check("batch log: survives a restart, old entries go first", lines.length === 60 && /старая/.test(lines[0]) && /запуск/.test(lines[59]), String(lines.length));
+        const broken = boot({ [LOG]: "{oops" });
+        check("batch log: broken storage doesn't stop the wave", (await broken.wave.start()) === true && broken.wave.batchLog().length === 1);
+    }
     check("every track can say why it's here", t.ws.queuedUris.every((u) => t.ws.expTrackInfo.get(u)?.brain?.why), info.brain.why);
     const both = t.ws.queuedUris.map((u) => t.ws.expTrackInfo.get(u)).find((x) => x.name.includes("both"));
     check("a track from several radios knows it", both?.from.length >= 2, String(both?.from.length));

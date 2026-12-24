@@ -422,7 +422,14 @@
             add(`${key} = ${String(v).length > 600 ? String(v).slice(0, 600) + "… (" + String(v).length + " симв.)" : v}`);
         }
         add();
-        add("── Последние ошибки и предупреждения ──");
+        add("── Подборки «Моей волны» (местное время) ──");
+        let batches = [];
+        try { batches = window.__sfMyWave?.batchLog?.() || []; } catch (_) {}
+        if (batches.length) add("взято: С — из лайков или целевого плейлиста, н — новый артист, точка — остальные; | — следующая порция");
+        else add("нет");
+        for (const line of batches) add(line);
+        add();
+        add("── Последние ошибки и предупреждения (UTC) ──");
         const log = core?.log?.recent?.() || [];
         if (!log.length) add("нет");
         for (const e of log) add(`${e.t} ${e.level === "error" ? "E" : "W"} ${e.msg}`);
