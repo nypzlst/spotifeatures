@@ -164,3 +164,10 @@ npm run check        # синтаксис, шапка // NAME:, версия, с
 
 ## Удаление
 Выполни `.\uninstall.ps1` в PowerShell — скрипт отключит расширения в Spicetify, уберёт задачу автозапуска и удалит файлы агента.
+
+---
+
+## Авторы
+- [nypzlst](https://github.com/nypzlst) — идея и проект
+- [Gemini](https://github.com/apps/gemini-code-assist) (через Google Antigravity) — первые версии плагинов и трей-агента
+- [Claude](https://github.com/claude) (через Claude Code) — дальнейшая разработка
